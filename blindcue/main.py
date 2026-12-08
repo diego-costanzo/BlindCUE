@@ -87,7 +87,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from ui.main_window import MainWindow
-from ui.output_window import OutputWindow
+from ui.output_window import OutputWindow, create_output_window
 from engine.action_cues import (
     STOP_CANCEL_START,
     STOP_SILENCE,
@@ -326,8 +326,8 @@ def main() -> int:
     # ── Output windows (Layer 0 + live rendering) ─────────────────────
     # Window A is always in use. Window B drives a second independent
     # projector and stays hidden unless the operator selects the dual mode.
-    output_win = OutputWindow()
-    output_win_b = OutputWindow()
+    output_win = create_output_window()
+    output_win_b = create_output_window()
 
     # Live players: runtime layers 1-3 → output A, 4-6 → output B.
     _ALL_RUNTIME_LAYERS = (1, 2, 3, 4, 5, 6)

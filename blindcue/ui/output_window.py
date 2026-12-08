@@ -76,6 +76,17 @@ from ui.theme import DEFAULT_LOGO_PATH
 logger = logging.getLogger(__name__)
 
 
+_GL_VIEWPORT_ENV = "BLINDCUE_GL_VIEWPORT"
+_GL_VIEWPORT_TRUTHY = frozenset({"1", "true", "yes", "on"})
+BLINDCUE_OUTPUT_BACKEND = "BLINDCUE_OUTPUT_BACKEND"
+
+
+def _is_gl_viewport_requested() -> bool:
+    """Return True only when the opt-in OpenGL viewport env var is explicitly enabled."""
+    raw = os.environ.get(_GL_VIEWPORT_ENV, "").strip().lower()
+    return raw in _GL_VIEWPORT_TRUTHY
+
+
 def _disconnect(signal) -> None:
     """Disconnect a Qt signal, safely ignoring if nothing was connected or C++ object is dead."""
     if signal is None:
@@ -398,6 +409,7 @@ class OutputWindow(QWidget):
         self._view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._view.setFrameShape(QGraphicsView.Shape.NoFrame)
         self._view.setStyleSheet("background: black; border: none;")
+        self._gl_viewport_enabled: bool = self._maybe_enable_gl_viewport()
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -487,6 +499,43 @@ class OutputWindow(QWidget):
         self._master_fade_clocks: dict[int, list] = {}
 
         logger.info("[OUTPUT] Native Wayland Output Window created")
+
+    def _maybe_enable_gl_viewport(self) -> bool:
+        """Optionally attach a QOpenGLWidget viewport when BLINDCUE_GL_VIEWPORT=1.
+
+        Opt-in only so default raster behaviour stays untouched across all
+        platforms. Falls back cleanly to the raster viewport on offscreen/headless
+        platforms or if OpenGL initialization raises.
+        """
+        if not _is_gl_viewport_requested():
+            return False
+
+        app = QGuiApplication.instance()
+        if app is not None and app.platformName() in ("offscreen", "minimal", "minimalegl"):
+            logger.info(
+                "[OUTPUT] %s requested, but platform is '%s' — keeping raster viewport",
+                _GL_VIEWPORT_ENV,
+                app.platformName(),
+            )
+            return False
+
+        try:
+            from PySide6.QtOpenGLWidgets import QOpenGLWidget
+
+            gl_vp = QOpenGLWidget(self._view)
+            self._view.setViewport(gl_vp)
+            self._view.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
+            self._view.setOptimizationFlag(
+                QGraphicsView.OptimizationFlag.DontSavePainterState, True
+            )
+            logger.info("[OUTPUT] OpenGL viewport enabled (%s=1)", _GL_VIEWPORT_ENV)
+            return True
+        except (ImportError, RuntimeError, OSError) as exc:
+            logger.warning(
+                "[OUTPUT] Could not enable OpenGL viewport (%s); falling back to raster",
+                exc,
+            )
+            return False
 
     # ── Layer 0 ───────────────────────────────────────────────────────
 
@@ -1996,3 +2045,53 @@ class OutputWindow(QWidget):
             event.ignore()
             return
         super().keyPressEvent(event)
+
+
+_HEADLESS_PLATFORMS = frozenset({"offscreen", "minimal", "minimalegl"})
+
+
+def create_output_window(
+    fallback_image: str | None = None,
+    parent: QWidget | None = None,
+):
+    """Factory returning the configured output window backend (auto, qml, or raster).
+
+    Controlled by the ``BLINDCUE_OUTPUT_BACKEND`` environment variable:
+    - ``"auto"`` (default): uses ``QmlOutputWindow`` (GPU zero-copy Qt Quick / RHI)
+      on real graphical displays (Wayland, X11, Windows, macOS) and falls back to
+      raster ``OutputWindow`` on headless test platforms (``offscreen``, ``minimal``,
+      ``minimalegl``) or if QML initialisation fails.
+    - ``"qml"``: forces ``QmlOutputWindow`` (even on ``offscreen`` for QML tests),
+      falling back safely to ``OutputWindow`` if QML initialisation fails.
+    - ``"raster"``: forces the legacy raster ``OutputWindow``.
+    """
+    mode = os.environ.get(BLINDCUE_OUTPUT_BACKEND, "auto").strip().lower()
+    if mode == "raster":
+        return OutputWindow(fallback_image=fallback_image, parent=parent)
+
+    use_qml = False
+    if mode == "qml":
+        use_qml = True
+    elif mode in ("auto", ""):
+        app = QGuiApplication.instance()
+        platform = app.platformName().strip().lower() if app is not None else ""
+        use_qml = platform not in _HEADLESS_PLATFORMS
+    else:
+        logger.warning(
+            "[OUTPUT] Unknown %s=%r; falling back to raster OutputWindow",
+            BLINDCUE_OUTPUT_BACKEND,
+            mode,
+        )
+
+    if use_qml:
+        try:
+            from ui.output_qml import QmlOutputWindow
+
+            return QmlOutputWindow(fallback_image=fallback_image, parent=parent)
+        except (ImportError, RuntimeError, TypeError, OSError) as exc:
+            logger.warning(
+                "[OUTPUT] Failed to initialize QmlOutputWindow (%s); falling back to raster OutputWindow",
+                exc,
+                exc_info=True,
+            )
+    return OutputWindow(fallback_image=fallback_image, parent=parent)

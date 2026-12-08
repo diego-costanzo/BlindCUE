@@ -196,7 +196,7 @@ def _blur_alpha(mask: QImage, feather_px: int) -> QImage:
     # 3 box passes of half-width r behave like a Gaussian with sigma ≈ r + 0.5,
     # and the visible ramp (10-90%) is ~3.3 sigma: r ≈ feather/3.5 makes the
     # blur as wide as the feather the operator asked for.
-    radius = max(1, int(round(feather_px / 3.5)))
+    radius = max(1, round(feather_px / 3.5))
     for _ in range(3):
         alpha = _box_blur_axis(alpha, radius, 0)
         alpha = _box_blur_axis(alpha, radius, 1)
@@ -210,6 +210,22 @@ def _blur_alpha(mask: QImage, feather_px: int) -> QImage:
     )
     # copy(): the QImage must own its pixels, not point at the numpy buffer.
     return blurred.copy()
+
+
+def blur_alpha_mask(mask: QImage, feather_px: int) -> QImage:
+    """Public wrapper around ``_blur_alpha`` for soft-edge surface masks.
+
+    Applies a 3-pass separable O(n) box blur to *mask*'s alpha channel.
+    Returns *mask* unchanged if null or *feather_px* < 1.
+    """
+    if mask.isNull() or int(feather_px) < 1:
+        return mask
+    src = (
+        mask
+        if mask.format() == QImage.Format.Format_ARGB32_Premultiplied
+        else mask.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    )
+    return _blur_alpha(src, int(feather_px))
 
 
 @lru_cache(maxsize=6)
@@ -272,8 +288,8 @@ def feathered_mask_image(
         else _MASK_CACHE_LONG_SIDE_HARD
     )
     scale = min(1.0, long_side_limit / long_side)
-    mask_w = max(1, int(round(width * scale)))
-    mask_h = max(1, int(round(height * scale)))
+    mask_w = max(1, round(width * scale))
+    mask_h = max(1, round(height * scale))
     key = tuple((round(float(p[0]), 4), round(float(p[1]), 4)) for p in points)
     # Cap the ramp so a huge value on a small surface cannot eat the shape.
     feather = int(max(0, min(round(float(feather_px) * scale), max(mask_w, mask_h) // 3)))

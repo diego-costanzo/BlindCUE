@@ -92,7 +92,8 @@ blindcue/
 │   └── remote_manager.py       # Coordinator: bridge segnali Qt, stato live, PIN
 └── ui/                         # Solo presentazione e input
     ├── main_window/            # ★ Pacchetto di mixin (vedi §6)
-    ├── output_window.py        # Finestra di scena borderless, compositing 3 layer + Layer 0
+    ├── output_window.py        # Factory create_output_window() + OutputWindow raster di fallback
+    ├── output_qml/             # Finestra di scena Qt Quick / RHI GPU Zero-Copy (QQuickView, QML)
     ├── live_show_view.py       # Modalità LIVE: scaletta estesa, GO, PAUSA, PANIC, orologio
     ├── inspector_panel.py      # Ispettore: tempi, geometria, audio, gruppi
     ├── waveform_widget.py      # Forma d'onda: IN/OUT, zoom 32x, envelope, sezioni
@@ -131,8 +132,8 @@ La mappatura della finestra di uscita sui display è esplicita e vive in un unic
 | `models/output_config.py` | `OutputMode.SINGLE` / `SPAN` / `DUAL` + normalizzazione |
 | `models/cue.py` | `Cue.output_target` (`"A"`/`"B"`), `runtime_layer()`, `layer_label()`, `resolve_output_target()` |
 | `DeviceManager` | stato, `set_output_mode()`, fallback sicuro, persistenza `QSettings("output/mode")`, `register_secondary_output_window()` |
-| `OutputWindow` | `enter_span_mode(screens)`, `is_spanning()`, `configure_screen()`; in DUAL ne esistono due istanze |
-| `main.py` | due `OutputWindow` e sei `LivePlayer` (runtime layer 1-6) |
+| `OutputWindow` / `QmlOutputWindow` | `enter_span_mode(screens)`, `is_spanning()`, `configure_screen()`; in DUAL ne esistono due istanze |
+| `main.py` | due finestre di uscita (`create_output_window()`) e sei `LivePlayer` (runtime layer 1-6) |
 
 **Mappa dei runtime layer.** Le cue dichiarano un layer logico 1-3 e un `output_target` A/B. Il runtime slot è la coppia `(uscita, layer)` codificata in un intero:
 
@@ -157,6 +158,23 @@ Regole da rispettare:
 8. **Una cue su B non sparisce mai.** `resolve_output_target(output_target, dual_active)` è la fonte di verità: con il dual spento restituisce `"A"`, così una cue assegnata a B viene proiettata sul proiettore unico invece di finire in una finestra nascosta. Ogni chiamata a `runtime_layer`, `_effective_layer`, `_runtime_slot`, `promote_to_live`, `demote_live_on_layer`, `clear_layer` e `detect_layer_conflicts` deve passare `dual_active` coerente con la modalità corrente (`MainWindow._dual_output_active` / `DeviceManager.get_output_mode()`). Quando il dual viene disattivato, gli eventuali layer 4-6 ancora live vengono fermati e segnalati in barra di stato.
 9. **I proiettori sono scelti esplicitamente, mai indovinati.** `DeviceManager._resolve_output_screens()` assegna gli schermi esterni alle uscite: nessun proiettore esterno → tutto sul monitor di regia; un proiettore → solo uscita A; due o più → A e B, con l'assegnazione salvata in `QSettings("output/screen_a"/"output/screen_b")`. L'operatore può scambiare A e B dal pannello dei layer (`LiveStatusPanel.set_output_monitors` → `output_screen_changed` → `MainWindow._on_output_screen_selected` → `DeviceManager.set_output_screen`). `get_dual_screens()` usa sempre l'assegnazione manuale finché entrambi gli schermi restano collegati.
 10. **La cuffia PFL richiede una seconda scheda audio.** `DeviceManager.has_multiple_audio_outputs()` conta le uscite esposte dal sistema operativo. Con una sola uscita il selettore cuffia va disattivato (il pre-ascolto finirebbe sull'impianto di sala); il rilevamento avviene a ogni apertura del dialogo e su `audioOutputsChanged`.
+
+### Output Engine: Qt Quick / RHI Zero-Copy e fallback raster
+
+La finestra di scena live viene creata tramite la factory `create_output_window()` in `ui/output_window.py`, governata dalla variabile d'ambiente `BLINDCUE_OUTPUT_BACKEND`:
+
+| Valore | Comportamento |
+|---|---|
+| `auto` *(default)* | Usa `QmlOutputWindow` (Qt Quick / RHI GPU Zero-Copy) su display grafici reali (`wayland`, `xcb`, `windows`, `cocoa`); seleziona `OutputWindow` raster su piattaforme headless di test (`offscreen`, `minimal`, `minimalegl`) o come fallback automatico in caso di errore di inizializzazione QML |
+| `qml` | Forza `QmlOutputWindow` (anche sotto `offscreen`, usato per i test QML) con fallback sicuro a `OutputWindow` su errore |
+| `raster` | Forza il backend storico `QGraphicsView` (`OutputWindow`) come paracadute immediato in teatro |
+
+**Architettura di `ui/output_qml/`:**
+
+- **`QmlOutputWindow(QQuickView)` (`qml_output_window.py`)**: eredita direttamente da `QQuickView` (superficie top-level nativa `xdg_toplevel` su Wayland, swapchain D3D11 su Windows, Metal su macOS) senza `QQuickWidget` né `createWindowContainer`, consentendo il direct scanout sul proiettore. Espone l'intera API drop-in di `OutputWindow` (multi-monitor, span mode, protezione chiusura in modalità esterna, `F7`/`F11`/`Esc`).
+- **Pipeline video zero-copy (`LayerView.qml`, `OutputScene.qml`)**: pre-istanzia 6 `VideoOutput` (3 layer × 2 deck A/B) più 3 contenitori ghost per il crossfade sincrono (`z: 15, 25, 35`). I rispettivi `QVideoSink` nativi sono collegati direttamente a `LivePlayer` (`QMediaPlayer.setVideoOutput(sink)`): i frame decodificati in hardware (VA-API / D3D11VA / VideoToolbox) restano in VRAM fino allo shader RHI, senza `QVideoFrame.toImage()`.
+- **Immagini, Tappo e Pre-Viz (`image_provider.py`, `bridge.py`)**: `BlindCueImageProvider(QQuickImageProvider)` serve in memoria `layer0`, `img_L1..3`, `mask_L1..3` e `xfade_L1..3` senza copie su disco e senza scaling CPU su immagini/mirrored frame senza maschera poligonale.
+- **Projection Mapping e Maschere GPU**: omografia 4-corner `QUAD` calcolata da `QTransform.quadToQuad` → `QMatrix4x4` su `Matrix4x4` QML; maschere di superficie (`ELLIPSE`, `HOLE`, `IMAGE`, `mask_feather`, soft-edge blend) generate in cache LRU (8 entry) con `blur_alpha_mask` e applicate su GPU via `QtQuick.Effects.MultiEffect` con fast-path zero-FBO quando nessuna maschera è attiva; guide di calibrazione `F7` su `QmlCalibrationOverlay(QQuickPaintedItem)` a `z: 10000` (costo zero quando nascoste).
 
 ### Geometria del contenuto: crop, maschera, rotazione
 

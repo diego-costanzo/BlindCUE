@@ -1,0 +1,1847 @@
+"""Qt Quick / QML GPU Zero-Copy OutputWindow implementation.
+
+``QmlOutputWindow`` inherits directly from ``QQuickView`` (top-level ``QWindow``)
+so Wayland/D3D11/Metal can scan out frames without an intermediate FBO blit.
+All 6 ``VideoOutput`` items (3 layers x 2 decks A/B) and 3 ghost crossfade
+``VideoOutput`` items are pre-instantiated inside ``LayerView.qml`` /
+``OutputScene.qml`` and their native ``QVideoSink`` handles are exposed via
+``get_video_widget`` / ``get_video_item`` / ``get_secondary_video_item`` for
+zero-copy ``QMediaPlayer`` integration.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+from collections import OrderedDict
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import shiboken6
+from engine.envelope import ramp_value
+from models.surface import (
+    DEFAULT_SURFACE_ID,
+    MaskType,
+    SurfaceDefinition,
+    SurfaceMode,
+    create_default_surface,
+)
+from PySide6.QtCore import (
+    QCoreApplication,
+    QEvent,
+    QObject,
+    QPointF,
+    QRectF,
+    Qt,
+    QTimer,
+    QUrl,
+)
+from PySide6.QtGui import (
+    QColor,
+    QCursor,
+    QGuiApplication,
+    QImage,
+    QKeyEvent,
+    QLinearGradient,
+    QMatrix4x4,
+    QPainter,
+    QPainterPath,
+    QPolygonF,
+    QScreen,
+    QTransform,
+    QWindow,
+)
+from PySide6.QtMultimedia import QVideoFrame, QVideoSink
+from PySide6.QtQml import qmlRegisterType
+from PySide6.QtQuick import QQuickView, QSGRendererInterface
+
+from ui.layout_math import (
+    MediaFrameGeometry,
+    blur_alpha_mask,
+    compute_media_frame_geometry,
+    feathered_mask_image,
+    parse_aspect_ratio,
+    polygon_path_from_normalized,
+)
+from ui.tappo_pattern import is_default_tappo_path, render_default_tappo_pixmap
+from ui.theme import DEFAULT_LOGO_PATH
+
+from .bridge import (
+    IMAGE_FILL_PRESERVE_ASPECT_FIT,
+    IMAGE_FILL_STRETCH,
+    LayerStateBridge,
+    OutputSceneBridge,
+    QmlCalibrationOverlay,
+)
+from .image_provider import BlindCueImageProvider
+
+logger = logging.getLogger(__name__)
+
+_DEFAULT_LOGO = DEFAULT_LOGO_PATH
+_QML_SCENE_PATH = Path(__file__).resolve().parent / "qml" / "OutputScene.qml"
+_QML_TYPES_REGISTERED = False
+
+
+def _ensure_qml_types_registered() -> None:
+    global _QML_TYPES_REGISTERED
+    if not _QML_TYPES_REGISTERED:
+        qmlRegisterType(QmlCalibrationOverlay, "BlindCue", 1, 0, "CalibrationOverlay")
+        _QML_TYPES_REGISTERED = True
+
+
+class QmlOutputWindow(QQuickView):
+    """GPU Zero-Copy Qt Quick output window, drop-in compatible with OutputWindow."""
+
+    def __init__(
+        self,
+        fallback_image: str | None = None,
+        parent: Any | None = None,
+    ) -> None:
+        super().__init__(parent if isinstance(parent, QWindow) else None)
+
+        self._target_screen: QScreen | None = None
+        self._span_screens: list[QScreen] = []
+        self._is_external: bool = False
+        self._force_close_allowed: bool = False
+
+        self._layer0_path: str = fallback_image or str(_DEFAULT_LOGO)
+        self._layer0_custom_image: QImage | None = None
+        self._layer0_pattern_cache: tuple[int, int, float, str, QImage] | None = None
+        self._panic_black: bool = False
+
+        self._surfaces: dict[str, SurfaceDefinition] = {
+            DEFAULT_SURFACE_ID: create_default_surface()
+        }
+        self._layer_surfaces: dict[int, str] = {1: DEFAULT_SURFACE_ID, 2: DEFAULT_SURFACE_ID, 3: DEFAULT_SURFACE_ID}
+        self._layer_master: dict[int, float] = {1: 1.0, 2: 1.0, 3: 1.0}
+        self._active_video_deck: dict[int, int] = {1: 0, 2: 0, 3: 0}
+        self._video_visible: dict[int, bool] = {1: False, 2: False, 3: False}
+        self._video_layouts: dict[int, dict[str, Any]] = {}
+        self._image_visible: dict[int, bool] = {1: False, 2: False, 3: False}
+        self._image_layouts: dict[int, dict[str, Any]] = {}
+        self._image_cache: OrderedDict[tuple[str, int, int], QImage] = OrderedDict()
+        self._surface_mask_cache: OrderedDict[tuple[Any, ...], QImage] = OrderedDict()
+        self._calib_visible: bool = False
+        self._active_calib_surface_id: str | None = None
+        self._calib_overlay: QmlCalibrationOverlay | None = None
+
+        self._video_fade_timers: dict[int, QTimer] = {}
+        self._layer_fade_timers: dict[int, QTimer] = {}
+        self._deck_swap_timers: dict[int, QTimer] = {}
+        self._xfade_timers: dict[int, QTimer] = {}
+        self._master_fade_timers: dict[int, QTimer] = {}
+        self._master_fade_clocks: dict[int, list[float | None]] = {}
+        self._fallback_timer: QTimer | None = None
+        self._fallback_gen: int = 0
+        self._sink_size_connections: list[tuple[QVideoSink, Callable[..., None]]] = []
+
+        self.setColor(QColor(0, 0, 0))
+        self.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
+        self.setTitle("BlindCue – Live Output")
+        self.resize(1280, 720)
+
+        self._bridge = OutputSceneBridge(self)
+        self._layer_bridges: dict[int, LayerStateBridge] = {
+            layer: LayerStateBridge(self) for layer in (1, 2, 3)
+        }
+        self._provider = BlindCueImageProvider()
+        self.engine().addImageProvider("blindcue", self._provider)
+
+        ctx = self.rootContext()
+        ctx.setContextProperty("sceneBridge", self._bridge)
+        for layer, lbridge in self._layer_bridges.items():
+            ctx.setContextProperty(f"layer{layer}Bridge", lbridge)
+
+        self.sceneGraphInitialized.connect(self._update_rhi_flag)
+        self._update_rhi_flag()
+
+        _ensure_qml_types_registered()
+        self.setSource(QUrl.fromLocalFile(str(_QML_SCENE_PATH)))
+        if self.status() == QQuickView.Status.Error:
+            err_msgs = "; ".join(e.toString() for e in self.errors())
+            raise RuntimeError(f"Failed to load OutputScene.qml: {err_msgs}")
+
+        root = self.rootObject()
+        if root is None:
+            raise RuntimeError("OutputScene.qml loaded with null rootObject")
+
+        self._video_items: dict[int, QObject] = {}
+        self._secondary_video_items: dict[int, QObject] = {}
+        self._video_sinks: dict[int, QVideoSink] = {}
+        self._secondary_video_sinks: dict[int, QVideoSink] = {}
+        self._xfade_video_sinks: dict[int, QVideoSink] = {}
+
+        for layer in (1, 2, 3):
+            vo0 = root.findChild(QObject, f"videoL{layer}Deck0")
+            vo1 = root.findChild(QObject, f"videoL{layer}Deck1")
+            xf_vo = root.findChild(QObject, f"xfadeVideoL{layer}")
+            if vo0 is None or vo1 is None or xf_vo is None:
+                raise RuntimeError(f"Missing VideoOutput item for layer {layer} in OutputScene.qml")
+            sink0 = vo0.property("videoSink")
+            sink1 = vo1.property("videoSink")
+            xf_sink = xf_vo.property("videoSink")
+            if (
+                not isinstance(sink0, QVideoSink)
+                or not isinstance(sink1, QVideoSink)
+                or not isinstance(xf_sink, QVideoSink)
+            ):
+                raise TypeError(f"Invalid QVideoSink on layer {layer} VideoOutput")
+            self._video_items[layer] = vo0
+            self._secondary_video_items[layer] = vo1
+            self._video_sinks[layer] = sink0
+            self._secondary_video_sinks[layer] = sink1
+            self._xfade_video_sinks[layer] = xf_sink
+
+            for sink in (sink0, sink1):
+                slot = self._make_video_size_slot(layer)
+                sink.videoSizeChanged.connect(slot)
+                self._sink_size_connections.append((sink, slot))
+
+        self._calib_overlay = root.findChild(QmlCalibrationOverlay, "calibrationOverlay")
+        self._sync_calibration_overlay()
+
+        self._load_layer0_source(self._layer0_path)
+        self._fit_layer0()
+        self._update_tappo_visibility()
+        logger.info("[OUTPUT-QML] Qt Quick Output Window created (rhi_hw=%s)", self._bridge.isHardwareRhi)
+
+    def _make_video_size_slot(self, layer: int) -> Callable[[], None]:
+        def _on_size_changed() -> None:
+            self._reapply_video_layout(layer)
+
+        return _on_size_changed
+
+    # ── Timer helpers ─────────────────────────────────────────────────
+
+    @staticmethod
+    def _stop_timer_entry(timer_map: dict[int, QTimer], layer: int) -> None:
+        old_timer = timer_map.pop(layer, None)
+        if old_timer is not None:
+            try:
+                if old_timer.isActive():
+                    old_timer.stop()
+            except RuntimeError:
+                pass
+            try:
+                old_timer.timeout.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+            old_timer.deleteLater()
+
+    def _cancel_fallback_timer(self) -> None:
+        """Cancel any pending Layer 0 fallback transition so new media is never wiped."""
+        self._fallback_gen += 1
+        timer = self._fallback_timer
+        self._fallback_timer = None
+        if timer is not None:
+            try:
+                if timer.isActive():
+                    timer.stop()
+            except RuntimeError:
+                pass
+            try:
+                timer.timeout.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+            timer.deleteLater()
+
+    # ── QWidget compatibility shims ───────────────────────────────────
+
+    def windowHandle(self) -> QWindow:
+        """Return self as the native QWindow handle (QWidget compatibility shim)."""
+        return self
+
+    def windowFlags(self) -> Qt.WindowType:
+        """Return current window flags (QWidget compatibility shim)."""
+        return self.flags()
+
+    def setWindowFlags(self, flags: Qt.WindowType) -> None:
+        """Set window flags (QWidget compatibility shim)."""
+        self.setFlags(flags)
+
+    def isFullScreen(self) -> bool:
+        """Return True when the window is currently fullscreen."""
+        return bool(self.windowState() & Qt.WindowState.WindowFullScreen)
+
+    def windowTitle(self) -> str:
+        """Return the window title (QWidget compatibility shim)."""
+        return self.title()
+
+    def setWindowTitle(self, title: str) -> None:
+        """Set the window title (QWidget compatibility shim)."""
+        self.setTitle(title)
+
+    def devicePixelRatioF(self) -> float:
+        """Return device pixel ratio as float (QWidget compatibility shim)."""
+        return float(self.devicePixelRatio())
+
+    # ── RHI & Canvas geometry ─────────────────────────────────────────
+
+    def _update_rhi_flag(self) -> None:
+        try:
+            ri = self.rendererInterface()
+            api = ri.graphicsApi() if ri is not None else QSGRendererInterface.GraphicsApi.Unknown
+            is_hw = api not in (
+                QSGRendererInterface.GraphicsApi.Software,
+                QSGRendererInterface.GraphicsApi.Unknown,
+            )
+            self._bridge.set_is_hardware_rhi(is_hw)
+        except (RuntimeError, AttributeError):
+            self._bridge.set_is_hardware_rhi(False)
+
+    def _canvas_size(self) -> tuple[int, int]:
+        """Size (px) of the picture area every layer is laid out in.
+
+        External projector output uses the full window; single-monitor preview
+        keeps a 16:9 letterboxed canvas inside the window.
+        """
+        w, h = max(1, self.width()), max(1, self.height())
+        if self._is_external:
+            return w, h
+        if w * 9 > h * 16:
+            return max(1, round(h * 16 / 9)), h
+        return w, max(1, round(w * 9 / 16))
+
+    # ── Layer 0 (Tappo / Failsafe) ────────────────────────────────────
+
+    def _load_layer0_source(self, target_path: str) -> bool:
+        self._layer0_pattern_cache = None
+        if is_default_tappo_path(target_path):
+            self._layer0_path = str(_DEFAULT_LOGO)
+            self._layer0_custom_image = None
+            return True
+
+        if not os.path.isfile(target_path):
+            logger.warning("[OUTPUT-QML] Layer 0 image not found: %s – using black", target_path)
+            self._layer0_custom_image = None
+            self._bridge.set_layer0_url("")
+            return False
+
+        img = QImage(target_path)
+        if img.isNull():
+            logger.warning("[OUTPUT-QML] Layer 0 image could not be loaded: %s", target_path)
+            return False
+
+        self._layer0_path = target_path
+        self._layer0_custom_image = img
+        return True
+
+    def _fit_layer0(self) -> None:
+        w, h = self._canvas_size()
+        self._bridge.set_canvas_size(w, h)
+
+        if is_default_tappo_path(self._layer0_path):
+            dpr = max(1.0, self.devicePixelRatioF())
+            cache = self._layer0_pattern_cache
+            if cache and cache[:4] == (w, h, dpr, self._layer0_path):
+                img = cache[4]
+            else:
+                pix = render_default_tappo_pixmap(max(64, w), max(48, h), self._layer0_path, dpr=dpr)
+                img = pix.toImage()
+                self._layer0_pattern_cache = (w, h, dpr, self._layer0_path, img)
+            url = self._provider.set_image("layer0", img)
+            self._bridge.set_layer0_fill_mode(IMAGE_FILL_STRETCH)
+            self._bridge.set_layer0_url(url)
+        elif self._layer0_custom_image is not None and not self._layer0_custom_image.isNull():
+            url = self._provider.set_image("layer0", self._layer0_custom_image)
+            self._bridge.set_layer0_fill_mode(IMAGE_FILL_PRESERVE_ASPECT_FIT)
+            self._bridge.set_layer0_url(url)
+        else:
+            self._provider.clear_slot("layer0")
+            self._bridge.set_layer0_url("")
+
+    def set_layer0_image(self, image_path: str | None) -> bool:
+        """Set or change the Layer 0 failsafe image dynamically."""
+        self._panic_black = False
+        target_path = image_path or str(_DEFAULT_LOGO)
+        if not self._load_layer0_source(target_path):
+            return False
+        self._fit_layer0()
+        self._update_tappo_visibility()
+        return True
+
+    def get_layer0_path(self) -> str:
+        """Return the current Layer 0 image path."""
+        return self._layer0_path
+
+    def reset_layer0_default(self) -> None:
+        """Restore the default Layer 0 projector alignment pattern."""
+        self.set_layer0_image(str(_DEFAULT_LOGO))
+
+    def _has_active_media(self) -> bool:
+        return any(self._video_visible.values()) or any(self._image_visible.values())
+
+    def _update_tappo_visibility(self) -> None:
+        if self._panic_black:
+            self._bridge.set_layer0_visible(False)
+            return
+        self._bridge.set_layer0_visible(not self._has_active_media())
+
+    def show_fallback(
+        self,
+        fade_duration_sec: float = 0.2,
+        callback: Callable[[], None] | None = None,
+    ) -> None:
+        """Restore Layer 0 (Tappo) with optional micro-fade, guarded against races."""
+        self._cancel_fallback_timer()
+        self._panic_black = False
+        visible_videos = [layer for layer, vis in self._video_visible.items() if vis]
+        visible_images = [layer for layer, vis in self._image_visible.items() if vis]
+        has_media = bool(visible_videos) or bool(visible_images)
+        if not has_media or fade_duration_sec <= 0:
+            self.clear_all_layers()
+            self._bridge.set_layer0_visible(True)
+            logger.info("[OUTPUT-QML] Fallback (Layer 0 Tappo) restored immediately")
+            if callback:
+                callback()
+            return
+
+        expected_gen = self._fallback_gen
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        self._fallback_timer = timer
+
+        def _finish() -> None:
+            if self._fallback_timer is timer:
+                self._fallback_timer = None
+            timer.deleteLater()
+            if self._fallback_gen != expected_gen:
+                return
+            self.clear_all_layers()
+            self._bridge.set_layer0_visible(True)
+            logger.info("[OUTPUT-QML] Fallback (Layer 0 Tappo) restored after %.2fs fade", fade_duration_sec)
+            if callback:
+                callback()
+
+        for layer in visible_videos:
+            self.fade_out_video(duration_sec=fade_duration_sec, layer=layer)
+        for layer in visible_images:
+            self.fade_out_layer(layer, duration_sec=fade_duration_sec)
+        timer.timeout.connect(_finish)
+        timer.start(int(fade_duration_sec * 1000) + 15)
+
+    def panic_blackout(self) -> None:
+        """0ms hard stop across all visual layers: pure Black if L0 is default grid, else Custom Tappo."""
+        self._cancel_fallback_timer()
+        for layer in (1, 2, 3):
+            self._stop_timer_entry(self._video_fade_timers, layer)
+            self._stop_timer_entry(self._layer_fade_timers, layer)
+            self._stop_timer_entry(self._deck_swap_timers, layer)
+            self._stop_timer_entry(self._xfade_timers, layer)
+            self._stop_timer_entry(self._master_fade_timers, layer)
+        self._master_fade_clocks.clear()
+        self.clear_all_layers()
+        self._panic_black = is_default_tappo_path(self._layer0_path)
+        self._update_tappo_visibility()
+        logger.warning(
+            "[OUTPUT-QML] PANIC hard blackout executed -> %s",
+            "PURE BLACK" if self._panic_black else "Custom Tappo",
+        )
+
+    # ── Video API (Zero-Copy QVideoSink + Dual-Deck A/B) ──────────────
+
+    def _normalize_layer(self, layer: int) -> int:
+        return layer if layer in self._video_sinks else 1
+
+    def get_video_widget(self, layer: int = 1) -> QVideoSink:
+        """Return the primary QVideoSink for *layer* (QMediaPlayer.setVideoOutput compatible)."""
+        return self._video_sinks[self._normalize_layer(layer)]
+
+    def get_video_item(self, layer: int = 1) -> QVideoSink:
+        """Return the primary QVideoSink for *layer*."""
+        return self._video_sinks[self._normalize_layer(layer)]
+
+    def get_secondary_video_item(self, layer: int = 1) -> QVideoSink:
+        """Return the standby deck QVideoSink for *layer*."""
+        return self._secondary_video_sinks[self._normalize_layer(layer)]
+
+    def show_video_widget(
+        self,
+        scale: float = 1.0,
+        crop: dict | None = None,
+        pos_x: float = 0.0,
+        pos_y: float = 0.0,
+        opacity: float = 1.0,
+        layer: int = 1,
+        aspect_ratio: str | None = None,
+        surface_id: str | None = None,
+        rotation: float = 0.0,
+    ) -> None:
+        """Show the primary video deck on *layer* with full geometry and opacity."""
+        self._cancel_fallback_timer()
+        target = self._normalize_layer(layer)
+        self._panic_black = False
+        self._stop_timer_entry(self._video_fade_timers, target)
+        self._stop_timer_entry(self._deck_swap_timers, target)
+        self._active_video_deck[target] = 0
+        self._video_visible[target] = True
+        self._clear_image_state(target)
+
+        lbridge = self._layer_bridges[target]
+        lbridge.set_deck0_z(2)
+        lbridge.set_deck1_z(1)
+        lbridge.set_deck0_visible(True)
+        lbridge.set_deck1_visible(False)
+
+        self.update_video_layout(
+            scale=scale,
+            crop=crop,
+            pos_x=pos_x,
+            pos_y=pos_y,
+            opacity=opacity,
+            layer=target,
+            aspect_ratio=aspect_ratio,
+            surface_id=surface_id,
+            rotation=rotation,
+        )
+        lbridge.set_video_visible(True)
+        self._update_tappo_visibility()
+
+    def hide_video_widget(self, layer: int = 1) -> None:
+        """Hide video decks on *layer*, reset master if empty, and restore Layer 0 if idle."""
+        target = self._normalize_layer(layer)
+        self._stop_timer_entry(self._video_fade_timers, target)
+        self._stop_timer_entry(self._deck_swap_timers, target)
+        self._video_visible[target] = False
+        self._active_video_deck[target] = 0
+
+        lbridge = self._layer_bridges[target]
+        lbridge.set_video_visible(False)
+        lbridge.set_deck0_visible(False)
+        lbridge.set_deck1_visible(False)
+        lbridge.set_deck0_z(2)
+        lbridge.set_deck1_z(1)
+        lbridge.set_deck0_opacity(1.0)
+        lbridge.set_deck1_opacity(1.0)
+
+        self._reset_master_if_empty(target)
+        self._update_tappo_visibility()
+
+    def ensure_live_video_visible(
+        self,
+        layer: int,
+        scale: float = 1.0,
+        crop: dict | None = None,
+        pos_x: float = 0.0,
+        pos_y: float = 0.0,
+        opacity: float = 1.0,
+        aspect_ratio: str | None = None,
+        surface_id: str | None = None,
+        rotation: float = 0.0,
+    ) -> None:
+        """Ensure the active video deck on *layer* is visible without resetting deck state."""
+        self._cancel_fallback_timer()
+        target = self._normalize_layer(layer)
+        self._panic_black = False
+        self._video_visible[target] = True
+        self._clear_image_state(target)
+        self.update_video_layout(
+            scale=scale,
+            crop=crop,
+            pos_x=pos_x,
+            pos_y=pos_y,
+            opacity=opacity,
+            layer=target,
+            aspect_ratio=aspect_ratio,
+            surface_id=surface_id,
+            rotation=rotation,
+        )
+        lbridge = self._layer_bridges[target]
+        active_deck = self._active_video_deck.get(target, 0)
+        lbridge.set_deck_visible(active_deck, True)
+        lbridge.set_video_visible(True)
+        self._update_tappo_visibility()
+
+    def update_video_layout(
+        self,
+        scale: float = 1.0,
+        crop: dict | None = None,
+        pos_x: float = 0.0,
+        pos_y: float = 0.0,
+        opacity: float = 1.0,
+        layer: int = 1,
+        aspect_ratio: str | None = None,
+        surface_id: str | None = None,
+        rotation: float = 0.0,
+    ) -> None:
+        """Compute full frame/crop/rotation geometry via ``compute_media_frame_geometry`` and update bridge."""
+        target = self._normalize_layer(layer)
+        surf_id = surface_id or self._layer_surfaces.get(target, DEFAULT_SURFACE_ID)
+        self._layer_surfaces[target] = surf_id
+        surf = self.get_surface(surf_id)
+
+        op = max(0.0, min(1.0, float(opacity)))
+        self._video_layouts[target] = {
+            "scale": scale,
+            "crop": crop,
+            "pos_x": pos_x,
+            "pos_y": pos_y,
+            "opacity": op,
+            "aspect_ratio": aspect_ratio,
+            "surface_id": surf_id,
+            "rotation": rotation,
+        }
+
+        win_w, win_h = self._canvas_size()
+        nat = self._video_sinks[target].videoSize()
+        if not nat.isValid() or nat.width() <= 0 or nat.height() <= 0:
+            nat = self._secondary_video_sinks[target].videoSize()
+        nat_w = float(nat.width()) if (nat.isValid() and nat.width() > 0) else float(win_w)
+        nat_h = float(nat.height()) if (nat.isValid() and nat.height() > 0) else float(win_h)
+
+        geom, slice_x, slice_y, homography = self._compute_surface_mapping(
+            surf,
+            nat_w,
+            nat_h,
+            scale=scale,
+            pos_x=pos_x,
+            pos_y=pos_y,
+            crop=crop,
+            aspect_ratio=aspect_ratio,
+        )
+
+        lbridge = self._layer_bridges[target]
+        lbridge.apply_geometry(
+            slice_x=slice_x,
+            slice_y=slice_y,
+            slice_w=geom.vis_w,
+            slice_h=geom.vis_h,
+            media_x=-geom.cut_x,
+            media_y=-geom.cut_y,
+            media_w=geom.full_w,
+            media_h=geom.full_h,
+            rot_origin_x=geom.cut_x + geom.vis_w / 2.0,
+            rot_origin_y=geom.cut_y + geom.vis_h / 2.0,
+            rotation_deg=float(rotation),
+        )
+        lbridge.set_homography_matrix(homography)
+        self._apply_surface_mask(target, surf, geom.vis_w, geom.vis_h)
+        lbridge.set_video_stretch(parse_aspect_ratio(aspect_ratio) is not None)
+        lbridge.set_deck0_opacity(op)
+        lbridge.set_deck1_opacity(op)
+
+    def _reapply_video_layout(self, layer: int) -> None:
+        target = self._normalize_layer(layer)
+        if self._video_visible.get(target, False) and target in self._video_layouts:
+            cfg = self._video_layouts[target]
+            self.update_video_layout(
+                scale=cfg["scale"],
+                crop=cfg["crop"],
+                pos_x=cfg["pos_x"],
+                pos_y=cfg["pos_y"],
+                opacity=cfg["opacity"],
+                layer=target,
+                aspect_ratio=cfg.get("aspect_ratio"),
+                surface_id=cfg.get("surface_id"),
+                rotation=cfg.get("rotation", 0.0),
+            )
+
+    def activate_video_deck(self, layer: int, deck_idx: int) -> None:
+        """Bring deck 0 or 1 to front cleanly without black flash (45 ms overlap handoff)."""
+        target = self._normalize_layer(layer)
+        deck = 1 if deck_idx == 1 else 0
+        old_deck = 0 if deck == 1 else 1
+        self._stop_timer_entry(self._deck_swap_timers, target)
+
+        lbridge = self._layer_bridges[target]
+        old_was_visible = lbridge.is_deck_visible(old_deck)
+        op = max(
+            0.0,
+            min(
+                1.0,
+                float(self._video_layouts.get(target, {}).get("opacity", lbridge.get_deck_opacity(old_deck))),
+            ),
+        )
+
+        lbridge.set_deck_opacity(deck, op)
+        lbridge.set_deck_z(deck, 2)
+        lbridge.set_deck_z(old_deck, 1)
+        lbridge.set_deck_visible(deck, True)
+        self._active_video_deck[target] = deck
+
+        if old_was_visible:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            self._deck_swap_timers[target] = timer
+
+            def _hide_old(
+                old_d: int = old_deck,
+                act_d: int = deck,
+                l_idx: int = target,
+            ) -> None:
+                self._deck_swap_timers.pop(l_idx, None)
+                if self._active_video_deck.get(l_idx) == act_d:
+                    self._layer_bridges[l_idx].set_deck_visible(old_d, False)
+
+            timer.timeout.connect(_hide_old)
+            timer.start(45)
+
+    # ── Cue Opacity & Video Fades ─────────────────────────────────────
+
+    def set_layer_opacity(self, layer: int, opacity: float) -> None:
+        """Set live visual cue opacity (0.0–1.0) on active image or video item for *layer*."""
+        target = self._normalize_layer(layer)
+        op = max(0.0, min(1.0, float(opacity)))
+        if self._image_visible.get(target, False):
+            if target in self._image_layouts:
+                self._image_layouts[target]["opacity"] = op
+            self._layer_bridges[target].set_image_opacity(op)
+        if target in self._video_layouts:
+            self._video_layouts[target]["opacity"] = op
+        if self._video_visible.get(target, False):
+            active_deck = self._active_video_deck.get(target, 0)
+            self._layer_bridges[target].set_deck_opacity(active_deck, op)
+
+    def fade_in_video(
+        self,
+        duration_sec: float = 0.5,
+        target_opacity: float = 1.0,
+        layer: int = 1,
+    ) -> None:
+        """Smoothly fade in video on *layer* from 0.0 to *target_opacity* using monotonic clock."""
+        target = self._normalize_layer(layer)
+        self._stop_timer_entry(self._video_fade_timers, target)
+
+        target_op = max(0.0, min(1.0, float(target_opacity)))
+        lbridge = self._layer_bridges[target]
+        if duration_sec <= 0:
+            active_deck = self._active_video_deck.get(target, 0)
+            lbridge.set_deck_opacity(active_deck, target_op)
+            if target in self._video_layouts:
+                self._video_layouts[target]["opacity"] = target_op
+            return
+
+        lbridge.set_deck_opacity(self._active_video_deck.get(target, 0), 0.0)
+        start_t = time.monotonic()
+        timer = QTimer(self)
+        timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._video_fade_timers[target] = timer
+
+        def _step() -> None:
+            progress = min(1.0, (time.monotonic() - start_t) / duration_sec)
+            op = ramp_value(0.0, target_op, progress, "linear")
+            active_deck = self._active_video_deck.get(target, 0)
+            lbridge.set_deck_opacity(active_deck, op)
+            if progress >= 1.0:
+                self._stop_timer_entry(self._video_fade_timers, target)
+                lbridge.set_deck_opacity(active_deck, target_op)
+                if target in self._video_layouts:
+                    self._video_layouts[target]["opacity"] = target_op
+
+        timer.timeout.connect(_step)
+        timer.start(15)
+
+    def fade_out_video(
+        self,
+        duration_sec: float = 0.2,
+        callback: Callable[[], None] | None = None,
+        layer: int = 1,
+    ) -> None:
+        """Smoothly fade out video on *layer* over *duration_sec* and hide."""
+        target = self._normalize_layer(layer)
+        self._stop_timer_entry(self._video_fade_timers, target)
+
+        if not self._video_visible.get(target, False) or duration_sec <= 0:
+            self.hide_video_widget(layer=target)
+            if callback:
+                callback()
+            return
+
+        lbridge = self._layer_bridges[target]
+        start_op = lbridge.get_deck_opacity(self._active_video_deck.get(target, 0))
+        start_t = time.monotonic()
+        timer = QTimer(self)
+        timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._video_fade_timers[target] = timer
+
+        def _step() -> None:
+            progress = min(1.0, (time.monotonic() - start_t) / duration_sec)
+            op = ramp_value(start_op, 0.0, progress, "linear")
+            active_deck = self._active_video_deck.get(target, 0)
+            lbridge.set_deck_opacity(active_deck, op)
+            if progress >= 1.0:
+                self._stop_timer_entry(self._video_fade_timers, target)
+                self.hide_video_widget(layer=target)
+                if callback:
+                    callback()
+
+        timer.timeout.connect(_step)
+        timer.start(15)
+
+    # ── Master Layer Dimming (Action Cues) ────────────────────────────
+
+    def layer_master_opacity(self, layer: int) -> float:
+        """Opacity an action cue gave to the whole of *layer* (1.0 = untouched)."""
+        lbridge = self._layer_bridges.get(layer)
+        return lbridge.masterOpacity if lbridge is not None else 1.0
+
+    def _set_layer_master(self, layer: int, opacity: float) -> None:
+        op = max(0.0, min(1.0, float(opacity)))
+        if layer in self._layer_bridges:
+            self._layer_master[layer] = op
+            self._layer_bridges[layer].set_master_opacity(op)
+
+    def reset_layer_master_opacity(self, layer: int) -> None:
+        """Back to full layer opacity (a new cue on the layer starts undimmed)."""
+        self._stop_timer_entry(self._master_fade_timers, layer)
+        self._master_fade_clocks.pop(layer, None)
+        self._set_layer_master(layer, 1.0)
+
+    def _reset_master_if_empty(self, layer: int) -> None:
+        """Reset master dimming when *layer* becomes empty."""
+        if not self._video_visible.get(layer, False) and not self._image_visible.get(layer, False):
+            self.reset_layer_master_opacity(layer)
+
+    def fade_layer_master(
+        self,
+        layer: int,
+        target: float,
+        duration_sec: float,
+        curve: str = "linear",
+    ) -> None:
+        """Dim or restore everything on *layer* to *target* over *duration_sec*."""
+        if layer not in self._layer_bridges:
+            return
+        self._stop_timer_entry(self._master_fade_timers, layer)
+        self._master_fade_clocks.pop(layer, None)
+        start = self.layer_master_opacity(layer)
+        end = max(0.0, min(1.0, float(target)))
+        if duration_sec <= 0 or abs(end - start) < 1e-3:
+            self._set_layer_master(layer, end)
+            return
+
+        # [start_time, paused_at]: Pause All freezes running fades without affecting new GO fades.
+        clock: list[float | None] = [time.monotonic(), None]
+        self._master_fade_clocks[layer] = clock
+        timer = QTimer(self)
+        timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._master_fade_timers[layer] = timer
+
+        def _step() -> None:
+            if clock[1] is not None:
+                return
+            start_t = clock[0]
+            if start_t is None:
+                return
+            progress = min(1.0, (time.monotonic() - start_t) / duration_sec)
+            self._set_layer_master(layer, ramp_value(start, end, progress, curve))
+            if progress >= 1.0:
+                self._stop_timer_entry(self._master_fade_timers, layer)
+                self._master_fade_clocks.pop(layer, None)
+
+        timer.timeout.connect(_step)
+        timer.start(15)
+
+    def set_master_fades_paused(self, paused: bool) -> None:
+        """Pause All: hold running layer opacity fades, then resume from the paused point."""
+        now = time.monotonic()
+        for clock in self._master_fade_clocks.values():
+            if paused and clock[1] is None:
+                clock[1] = now
+            elif not paused and clock[1] is not None:
+                if clock[0] is not None:
+                    clock[0] += now - clock[1]
+                clock[1] = None
+
+    # ── Static Images, Mirrored Frames & Layer Fades (Step 3) ─────────
+
+    def _clear_image_state(self, target: int) -> None:
+        """Clear image slot and bridge state on *target* without touching master opacity."""
+        self._stop_timer_entry(self._layer_fade_timers, target)
+        self._image_visible[target] = False
+        self._image_layouts.pop(target, None)
+        self._provider.clear_slot(f"img_L{target}")
+        lbridge = self._layer_bridges[target]
+        lbridge.set_image_visible(False)
+        lbridge.set_image_url("")
+        lbridge.set_image_opacity(1.0)
+
+    def clear_pixmap_layer(self, layer: int) -> None:
+        """Remove any static image overlay and pending image fade on *layer*."""
+        target = self._normalize_layer(layer)
+        self._clear_image_state(target)
+        self._reset_master_if_empty(target)
+        self._update_tappo_visibility()
+
+    def _apply_image_to_layer(
+        self,
+        layer: int,
+        image: QImage,
+        *,
+        opacity: float = 1.0,
+        crop: dict | None = None,
+        scale: float = 1.0,
+        pos_x: float = 0.0,
+        pos_y: float = 0.0,
+        aspect_ratio: str | None = None,
+        surface_id: str | None = None,
+        rotation: float = 0.0,
+        mask_polygon: list[list[float]] | None = None,
+        mask_feather: float = 0.0,
+    ) -> None:
+        """Composite *image* onto *layer* via BlindCueImageProvider with GPU crop/scale/rotation."""
+        self._cancel_fallback_timer()
+        self._panic_black = False
+        target = self._normalize_layer(layer)
+        surf_id = surface_id or self._layer_surfaces.get(target, DEFAULT_SURFACE_ID)
+        self._layer_surfaces[target] = surf_id
+        surf = self.get_surface(surf_id)
+
+        clamped_op = max(0.0, min(1.0, float(opacity)))
+        self._image_layouts[target] = {
+            "image": image,
+            "opacity": clamped_op,
+            "crop": crop,
+            "scale": scale,
+            "pos_x": pos_x,
+            "pos_y": pos_y,
+            "aspect_ratio": aspect_ratio,
+            "surface_id": surf_id,
+            "rotation": rotation,
+            "mask_polygon": mask_polygon,
+            "mask_feather": mask_feather,
+        }
+
+        geom, slice_x, slice_y, homography = self._compute_surface_mapping(
+            surf,
+            float(image.width()),
+            float(image.height()),
+            scale=scale,
+            pos_x=pos_x,
+            pos_y=pos_y,
+            crop=crop,
+            aspect_ratio=aspect_ratio,
+        )
+
+        if mask_polygon and len(mask_polygon) >= 3:
+            eff_img = image
+            if crop and (
+                crop.get("w", 1.0) < 0.9999
+                or crop.get("h", 1.0) < 0.9999
+                or crop.get("x", 0.0) > 0.0001
+                or crop.get("y", 0.0) > 0.0001
+            ):
+                cw = max(1, round(image.width() * crop.get("w", 1.0)))
+                ch = max(1, round(image.height() * crop.get("h", 1.0)))
+                cx = max(0, min(image.width() - 1, round(image.width() * crop.get("x", 0.0))))
+                cy = max(0, min(image.height() - 1, round(image.height() * crop.get("y", 0.0))))
+                eff_img = image.copy(cx, cy, cw, ch)
+
+            vis_iw = max(1, round(geom.vis_w))
+            vis_ih = max(1, round(geom.vis_h))
+            scaled = eff_img.scaled(
+                vis_iw,
+                vis_ih,
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+
+            feather_px = float(mask_feather or 0.0) * float(max(vis_iw, vis_ih))
+            soft = (
+                feathered_mask_image(mask_polygon, vis_iw, vis_ih, feather_px)
+                if feather_px >= 1.0
+                else None
+            )
+            masked = QImage(vis_iw, vis_ih, QImage.Format.Format_ARGB32_Premultiplied)
+            masked.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(masked)
+            try:
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                if soft is not None and not soft.isNull():
+                    painter.drawImage(0, 0, scaled)
+                    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+                    painter.drawImage(QRectF(0.0, 0.0, float(vis_iw), float(vis_ih)), soft)
+                else:
+                    painter.setClipPath(
+                        polygon_path_from_normalized(mask_polygon, 0.0, 0.0, float(vis_iw), float(vis_ih))
+                    )
+                    painter.drawImage(0, 0, scaled)
+            finally:
+                painter.end()
+
+            display_img = masked
+            media_x = 0.0
+            media_y = 0.0
+            media_w = geom.vis_w
+            media_h = geom.vis_h
+            rot_origin_x = geom.vis_w / 2.0
+            rot_origin_y = geom.vis_h / 2.0
+        else:
+            # Zero CPU scale/crop: GPU QML Image handles bilinear scaling, crop clip and rotation
+            display_img = image
+            media_x = -geom.cut_x
+            media_y = -geom.cut_y
+            media_w = geom.full_w
+            media_h = geom.full_h
+            rot_origin_x = geom.cut_x + geom.vis_w / 2.0
+            rot_origin_y = geom.cut_y + geom.vis_h / 2.0
+
+        self._stop_timer_entry(self._layer_fade_timers, target)
+        self._stop_timer_entry(self._video_fade_timers, target)
+        self._stop_timer_entry(self._deck_swap_timers, target)
+        self._video_visible[target] = False
+
+        lbridge = self._layer_bridges[target]
+        lbridge.set_video_visible(False)
+        lbridge.set_deck0_visible(False)
+        lbridge.set_deck1_visible(False)
+
+        url = self._provider.set_image(f"img_L{target}", display_img)
+        lbridge.apply_geometry(
+            slice_x=slice_x,
+            slice_y=slice_y,
+            slice_w=geom.vis_w,
+            slice_h=geom.vis_h,
+            media_x=media_x,
+            media_y=media_y,
+            media_w=media_w,
+            media_h=media_h,
+            rot_origin_x=rot_origin_x,
+            rot_origin_y=rot_origin_y,
+            rotation_deg=float(rotation),
+        )
+        lbridge.set_homography_matrix(homography)
+        self._apply_surface_mask(target, surf, geom.vis_w, geom.vis_h)
+        lbridge.set_image_url(url)
+        lbridge.set_image_opacity(clamped_op)
+        lbridge.set_image_visible(True)
+        self._image_visible[target] = True
+        self._update_tappo_visibility()
+
+    def _reapply_image_layout(self, layer: int) -> None:
+        target = self._normalize_layer(layer)
+        if self._image_visible.get(target, False) and target in self._image_layouts:
+            cfg = self._image_layouts[target]
+            img = cfg.get("image")
+            if isinstance(img, QImage) and not img.isNull():
+                self._apply_image_to_layer(
+                    target,
+                    img,
+                    opacity=cfg["opacity"],
+                    crop=cfg["crop"],
+                    scale=cfg["scale"],
+                    pos_x=cfg["pos_x"],
+                    pos_y=cfg["pos_y"],
+                    aspect_ratio=cfg.get("aspect_ratio"),
+                    surface_id=cfg.get("surface_id"),
+                    rotation=cfg.get("rotation", 0.0),
+                    mask_polygon=cfg.get("mask_polygon"),
+                    mask_feather=cfg.get("mask_feather", 0.0),
+                )
+
+    def show_image(
+        self,
+        layer: int,
+        file_path: str,
+        opacity: float = 1.0,
+        crop: dict | None = None,
+        scale: float = 1.0,
+        pos_x: float = 0.0,
+        pos_y: float = 0.0,
+        aspect_ratio: str | None = None,
+        surface_id: str | None = None,
+        rotation: float = 0.0,
+        mask_polygon: list[list[float]] | None = None,
+        mask_feather: float = 0.0,
+    ) -> None:
+        """Display a static image on layer 1, 2, or 3 with LRU cache and GPU transforms."""
+        try:
+            if not os.path.isfile(file_path):
+                logger.warning("[OUTPUT-QML] Image file not found: %s", file_path)
+                return
+
+            try:
+                st = os.stat(file_path)
+                img_key = (file_path, st.st_mtime_ns, st.st_size)
+            except OSError:
+                img_key = (file_path, 0, 0)
+
+            img = self._image_cache.get(img_key)
+            if img is not None and not img.isNull():
+                self._image_cache.move_to_end(img_key)
+            else:
+                img = QImage(file_path)
+                if img.isNull():
+                    logger.warning("[OUTPUT-QML] Failed to decode image: %s", file_path)
+                    return
+                self._image_cache[img_key] = img
+                while len(self._image_cache) > 16:
+                    self._image_cache.popitem(last=False)
+
+            self._apply_image_to_layer(
+                layer,
+                img,
+                opacity=opacity,
+                crop=crop,
+                scale=scale,
+                pos_x=pos_x,
+                pos_y=pos_y,
+                aspect_ratio=aspect_ratio,
+                surface_id=surface_id,
+                rotation=rotation,
+                mask_polygon=mask_polygon,
+                mask_feather=mask_feather,
+            )
+            logger.info(
+                "[OUTPUT-QML] Displayed image on Layer %d: %s (surf=%s, scale=%.2f, op=%.2f, rot=%.1f, mask=%d)",
+                layer,
+                file_path,
+                surface_id or "default",
+                scale,
+                opacity,
+                rotation,
+                len(mask_polygon or []),
+            )
+        except (OSError, RuntimeError, ValueError, TypeError) as exc:
+            logger.error("[OUTPUT-QML] show_image() failed on layer %d: %s", layer, exc)
+
+    def show_mirrored_frame(
+        self,
+        layer: int,
+        frame_image: QImage,
+        opacity: float = 1.0,
+        crop: dict | None = None,
+        scale: float = 1.0,
+        pos_x: float = 0.0,
+        pos_y: float = 0.0,
+        aspect_ratio: str | None = None,
+        surface_id: str | None = None,
+        rotation: float = 0.0,
+    ) -> None:
+        """Mirror a decoded Pre-Viz QImage frame onto *layer* with zero CPU scaling."""
+        try:
+            if frame_image is None or frame_image.isNull():
+                return
+            self._apply_image_to_layer(
+                layer,
+                frame_image,
+                opacity=opacity,
+                crop=crop,
+                scale=scale,
+                pos_x=pos_x,
+                pos_y=pos_y,
+                aspect_ratio=aspect_ratio,
+                surface_id=surface_id,
+                rotation=rotation,
+            )
+        except (RuntimeError, ValueError, TypeError) as exc:
+            logger.error("[OUTPUT-QML] show_mirrored_frame() failed on layer %d: %s", layer, exc)
+
+    def fade_in_layer(
+        self,
+        layer: int,
+        duration_sec: float = 0.5,
+        target_opacity: float = 1.0,
+    ) -> None:
+        """Smoothly fade in static image on *layer* from 0.0 to *target_opacity*."""
+        target = self._normalize_layer(layer)
+        self._stop_timer_entry(self._layer_fade_timers, target)
+        target_op = max(0.0, min(1.0, float(target_opacity)))
+        lbridge = self._layer_bridges[target]
+        if not self._image_visible.get(target, False) or duration_sec <= 0:
+            if self._image_visible.get(target, False):
+                lbridge.set_image_opacity(target_op)
+                if target in self._image_layouts:
+                    self._image_layouts[target]["opacity"] = target_op
+            return
+
+        lbridge.set_image_opacity(0.0)
+        start_t = time.monotonic()
+        timer = QTimer(self)
+        timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._layer_fade_timers[target] = timer
+
+        def _step() -> None:
+            progress = min(1.0, (time.monotonic() - start_t) / duration_sec)
+            op = ramp_value(0.0, target_op, progress, "linear")
+            lbridge.set_image_opacity(op)
+            if progress >= 1.0:
+                self._stop_timer_entry(self._layer_fade_timers, target)
+                lbridge.set_image_opacity(target_op)
+                if target in self._image_layouts:
+                    self._image_layouts[target]["opacity"] = target_op
+
+        timer.timeout.connect(_step)
+        timer.start(15)
+
+    def fade_out_layer(
+        self,
+        layer: int,
+        duration_sec: float = 0.2,
+        callback: Callable[[], None] | None = None,
+    ) -> None:
+        """Smoothly fade out static image on *layer* over *duration_sec* and clear it."""
+        target = self._normalize_layer(layer)
+        self._stop_timer_entry(self._layer_fade_timers, target)
+
+        if not self._image_visible.get(target, False) or duration_sec <= 0:
+            self.clear_pixmap_layer(target)
+            if callback:
+                callback()
+            return
+
+        lbridge = self._layer_bridges[target]
+        start_op = lbridge.imageOpacity
+        start_t = time.monotonic()
+        timer = QTimer(self)
+        timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._layer_fade_timers[target] = timer
+
+        def _step() -> None:
+            progress = min(1.0, (time.monotonic() - start_t) / duration_sec)
+            op = ramp_value(start_op, 0.0, progress, "linear")
+            lbridge.set_image_opacity(op)
+            if progress >= 1.0:
+                self._stop_timer_entry(self._layer_fade_timers, target)
+                self.clear_pixmap_layer(target)
+                if callback:
+                    callback()
+
+        timer.timeout.connect(_step)
+        timer.start(15)
+
+    # ── Synchronous Zero-Stall Crossfade (Step 3) ─────────────────────
+
+    def begin_crossfade(self, layer: int, duration_sec: float) -> None:
+        """Synchronously freeze current layer content into its ghost (z=layer*10+5) and dissolve."""
+        target = self._normalize_layer(layer)
+        self._end_crossfade(target)
+        if duration_sec <= 0:
+            return
+
+        lbridge = self._layer_bridges[target]
+        is_video = False
+        xfade_url = ""
+        content_op = 1.0
+
+        if self._video_visible.get(target, False):
+            active_deck = self._active_video_deck.get(target, 0)
+            active_sink = (
+                self._secondary_video_sinks[target]
+                if active_deck == 1
+                else self._video_sinks[target]
+            )
+            vf = active_sink.videoFrame()
+            if not vf.isValid():
+                return
+            self._xfade_video_sinks[target].setVideoFrame(vf)
+            is_video = True
+            content_op = lbridge.masterOpacity * lbridge.get_deck_opacity(active_deck)
+        elif self._image_visible.get(target, False) and self._provider.has_image(f"img_L{target}"):
+            cur_img = self._provider.get_image(f"img_L{target}")
+            xfade_url = self._provider.set_image(f"xfade_L{target}", cur_img)
+            if not xfade_url:
+                return
+            is_video = False
+            content_op = lbridge.masterOpacity * lbridge.imageOpacity
+        else:
+            return
+
+        lbridge.freeze_xfade_from_current(
+            is_video=is_video,
+            image_url=xfade_url,
+            content_opacity=content_op,
+        )
+
+        start_t = time.monotonic()
+        timer = QTimer(self)
+        self._xfade_timers[target] = timer
+
+        def _step() -> None:
+            progress = min(1.0, (time.monotonic() - start_t) / duration_sec)
+            lbridge.set_xfade_opacity(max(0.0, 1.0 - progress))
+            if progress >= 1.0:
+                self._end_crossfade(target)
+
+        timer.timeout.connect(_step)
+        timer.start(33)
+        logger.info("[OUTPUT-QML] Crossfade on Layer %d over %.2fs (video=%s)", target, duration_sec, is_video)
+
+    def _end_crossfade(self, layer: int) -> None:
+        """Stop crossfade ghost on *layer* and immediately release video/image buffers."""
+        target = self._normalize_layer(layer)
+        self._stop_timer_entry(self._xfade_timers, target)
+        lbridge = self._layer_bridges[target]
+        lbridge.set_xfade_visible(False)
+        lbridge.set_xfade_opacity(0.0)
+        lbridge.set_xfade_image_url("")
+        lbridge.set_xfade_is_video(False)
+        self._xfade_video_sinks[target].setVideoFrame(QVideoFrame())
+        self._provider.clear_slot(f"xfade_L{target}")
+
+    def clear_layer(self, layer: int) -> None:
+        """Remove any visual content (crossfade, image, or video) from *layer*."""
+        target = self._normalize_layer(layer)
+        self._end_crossfade(target)
+        self.reset_layer_master_opacity(target)
+        self.clear_pixmap_layer(target)
+        self.hide_video_widget(target)
+        lbridge = self._layer_bridges[target]
+        lbridge.set_mask_enabled(False)
+        lbridge.set_mask_url("")
+        lbridge.set_homography_matrix(QMatrix4x4())
+        self._provider.clear_slot(f"mask_L{target}")
+        self._update_tappo_visibility()
+
+    def clear_all_layers(self) -> None:
+        """Clear all active media overlays, crossfades, and video items across Layers 1–3."""
+        self._cancel_fallback_timer()
+        for layer in (1, 2, 3):
+            self.clear_layer(layer)
+
+    # ── Virtual Surfaces, Projection Mapping, Masks & Calibration (Step 4) ──
+
+    @staticmethod
+    def _surface_needs_mask(surf: SurfaceDefinition) -> bool:
+        return (
+            surf.mask_type != MaskType.NONE.value
+            or float(surf.blend_left) > 0.0
+            or float(surf.blend_right) > 0.0
+        )
+
+    def _compute_surface_mapping(
+        self,
+        surf: SurfaceDefinition,
+        nat_w: float,
+        nat_h: float,
+        *,
+        scale: float = 1.0,
+        pos_x: float = 0.0,
+        pos_y: float = 0.0,
+        crop: dict | None = None,
+        aspect_ratio: str | None = None,
+    ) -> tuple[MediaFrameGeometry, float, float, QMatrix4x4]:
+        """Compute slice placement and homography matrix for RECTANGLE or QUAD surface."""
+        win_w, win_h = self._canvas_size()
+        st_w = max(1.0, float(win_w) * float(surf.w))
+        st_h = max(1.0, float(win_h) * float(surf.h))
+
+        geom = compute_media_frame_geometry(
+            0.0,
+            0.0,
+            st_w,
+            st_h,
+            nat_w,
+            nat_h,
+            scale=scale,
+            pos_x=pos_x,
+            pos_y=pos_y,
+            crop=crop,
+            aspect_ratio=aspect_ratio,
+        )
+
+        if surf.mode == SurfaceMode.QUAD.value:
+            src_poly = QPolygonF(
+                [
+                    QPointF(0.0, 0.0),
+                    QPointF(geom.vis_w, 0.0),
+                    QPointF(geom.vis_w, geom.vis_h),
+                    QPointF(0.0, geom.vis_h),
+                ]
+            )
+            dst_poly = QPolygonF(
+                [
+                    QPointF(float(win_w) * float(pt[0]), float(win_h) * float(pt[1]))
+                    for pt in surf.corners
+                ]
+            )
+            xf = QTransform()
+            ok = QTransform.quadToQuad(src_poly, dst_poly, xf)
+            homography = QMatrix4x4(xf) if ok else QMatrix4x4()
+            return geom, 0.0, 0.0, homography
+
+        slice_x = float(win_w) * float(surf.x) + geom.vis_x
+        slice_y = float(win_h) * float(surf.y) + geom.vis_y
+        return geom, slice_x, slice_y, QMatrix4x4()
+
+    @staticmethod
+    def _build_surface_mask_path(surf: SurfaceDefinition, w: float, h: float) -> QPainterPath:
+        """Build alpha cutout path for ELLIPSE or HOLE surface masks."""
+        path = QPainterPath()
+        if surf.mask_type == MaskType.ELLIPSE.value:
+            if surf.mask_invert:
+                path.addRect(0.0, 0.0, w, h)
+                sub = QPainterPath()
+                sub.addEllipse(0.0, 0.0, w, h)
+                path = path.subtracted(sub)
+            else:
+                path.addEllipse(0.0, 0.0, w, h)
+        elif surf.mask_type == MaskType.HOLE.value:
+            hx = w * float(surf.hole_x)
+            hy = h * float(surf.hole_y)
+            hw = max(1.0, w * float(surf.hole_w))
+            hh = max(1.0, h * float(surf.hole_h))
+            hole_path = QPainterPath()
+            hole_path.addRect(hx, hy, hw, hh)
+            if surf.mask_invert:
+                path = hole_path
+            else:
+                path.addRect(0.0, 0.0, w, h)
+                path = path.subtracted(hole_path)
+        else:
+            path.addRect(0.0, 0.0, w, h)
+        return path
+
+    def _build_surface_mask_image(self, surf: SurfaceDefinition, w: float, h: float) -> QImage:
+        """Build (with bounded 8-entry LRU cache) the alpha mask QImage for *surf*."""
+        iw = max(1, round(w))
+        ih = max(1, round(h))
+        bl = max(0.0, min(0.5, float(surf.blend_left)))
+        br = max(0.0, min(0.5, float(surf.blend_right)))
+        feather = max(0, int(surf.mask_feather))
+
+        mtime_ns = 0
+        img_path_str = ""
+        if surf.mask_type == MaskType.IMAGE.value and surf.mask_image_path:
+            img_path_str = str(surf.mask_image_path)
+            try:
+                mtime_ns = Path(img_path_str).stat().st_mtime_ns
+            except OSError:
+                mtime_ns = 0
+
+        cache_key: tuple[Any, ...] = (
+            surf.mask_type,
+            img_path_str,
+            mtime_ns,
+            bool(surf.mask_invert),
+            feather,
+            round(float(surf.hole_x), 4),
+            round(float(surf.hole_y), 4),
+            round(float(surf.hole_w), 4),
+            round(float(surf.hole_h), 4),
+            round(bl, 4),
+            round(br, 4),
+            iw,
+            ih,
+        )
+        cached = self._surface_mask_cache.get(cache_key)
+        if cached is not None and not cached.isNull():
+            self._surface_mask_cache.move_to_end(cache_key)
+            return cached
+
+        if surf.mask_type == MaskType.IMAGE.value and img_path_str and os.path.isfile(img_path_str):
+            raw = QImage(img_path_str)
+            if not raw.isNull():
+                img = raw.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied).scaled(
+                    iw,
+                    ih,
+                    Qt.AspectRatioMode.IgnoreAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                if surf.mask_invert:
+                    img.invertPixels(QImage.InvertMode.InvertRgba)
+                if feather > 0:
+                    img = blur_alpha_mask(img, feather)
+            else:
+                img = QImage(iw, ih, QImage.Format.Format_ARGB32_Premultiplied)
+                img.fill(QColor(255, 255, 255, 255))
+        elif surf.mask_type in (MaskType.ELLIPSE.value, MaskType.HOLE.value):
+            img = QImage(iw, ih, QImage.Format.Format_ARGB32_Premultiplied)
+            img.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(img)
+            try:
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(255, 255, 255, 255))
+                painter.drawPath(self._build_surface_mask_path(surf, float(iw), float(ih)))
+            finally:
+                painter.end()
+            if feather > 0:
+                img = blur_alpha_mask(img, feather)
+        else:
+            img = QImage(iw, ih, QImage.Format.Format_ARGB32_Premultiplied)
+            img.fill(QColor(255, 255, 255, 255))
+
+        if bl > 0.0 or br > 0.0:
+            grad = QLinearGradient(0.0, 0.0, float(iw), 0.0)
+            if bl > 0.0:
+                grad.setColorAt(0.0, QColor(255, 255, 255, 0))
+                grad.setColorAt(bl, QColor(255, 255, 255, 255))
+            else:
+                grad.setColorAt(0.0, QColor(255, 255, 255, 255))
+            if br > 0.0:
+                grad.setColorAt(1.0 - br, QColor(255, 255, 255, 255))
+                grad.setColorAt(1.0, QColor(255, 255, 255, 0))
+            else:
+                grad.setColorAt(1.0, QColor(255, 255, 255, 255))
+
+            painter = QPainter(img)
+            try:
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+                painter.fillRect(0, 0, iw, ih, grad)
+            finally:
+                painter.end()
+
+        self._surface_mask_cache[cache_key] = img
+        while len(self._surface_mask_cache) > 8:
+            self._surface_mask_cache.popitem(last=False)
+        return img
+
+    def _apply_surface_mask(
+        self,
+        layer: int,
+        surf: SurfaceDefinition,
+        slice_w: float,
+        slice_h: float,
+    ) -> None:
+        """Enable GPU MultiEffect mask only when required (zero-FBO fast path otherwise)."""
+        lbridge = self._layer_bridges[layer]
+        if not self._surface_needs_mask(surf):
+            lbridge.set_mask_enabled(False)
+            lbridge.set_mask_url("")
+            self._provider.clear_slot(f"mask_L{layer}")
+            return
+
+        mask_img = self._build_surface_mask_image(surf, slice_w, slice_h)
+        url = self._provider.set_image(f"mask_L{layer}", mask_img)
+        lbridge.set_mask_url(url)
+        lbridge.set_mask_enabled(True)
+
+    def _sync_calibration_overlay(self) -> None:
+        surfaces = list(self._surfaces.values())
+        active = self._calib_visible or any(s.mask_show_guide for s in surfaces)
+        self._bridge.set_calibration_overlay_active(active)
+        if self._calib_overlay is not None:
+            self._calib_overlay.set_state(surfaces, self._calib_visible, self._active_calib_surface_id)
+
+    def set_surfaces(self, surfaces: list[SurfaceDefinition]) -> None:
+        """Update active virtual surfaces list and dynamically re-map all live layers."""
+        new_map: dict[str, SurfaceDefinition] = {}
+        for s in surfaces:
+            new_map[s.surface_id] = s.clone()
+        if DEFAULT_SURFACE_ID not in new_map:
+            new_map[DEFAULT_SURFACE_ID] = create_default_surface()
+        self._surfaces = new_map
+
+        for layer in (1, 2, 3):
+            self._reapply_video_layout(layer)
+            self._reapply_image_layout(layer)
+
+        self._sync_calibration_overlay()
+
+    def get_surfaces(self) -> list[SurfaceDefinition]:
+        """Return list of all configured surfaces."""
+        return list(self._surfaces.values())
+
+    def get_surface(self, surface_id: str | None) -> SurfaceDefinition:
+        """Retrieve surface by ID with fallback to default full screen."""
+        if not surface_id:
+            surface_id = DEFAULT_SURFACE_ID
+        return (
+            self._surfaces.get(surface_id)
+            or self._surfaces.get(DEFAULT_SURFACE_ID)
+            or create_default_surface()
+        )
+
+    def set_calibration_guides_visible(
+        self,
+        visible: bool,
+        active_surface_id: str | None = None,
+    ) -> None:
+        """Show or hide the high-visibility projector calibration overlay."""
+        self._calib_visible = bool(visible)
+        self._active_calib_surface_id = active_surface_id
+        self._sync_calibration_overlay()
+
+    def is_calibration_guides_visible(self) -> bool:
+        """Return True if on-projector calibration overlay is active."""
+        return self._calib_visible
+
+    def toggle_calibration_guides(self) -> bool:
+        """Toggle live calibration overlay on the projector output."""
+        new_state = not self._calib_visible
+        self.set_calibration_guides_visible(new_state, self._active_calib_surface_id)
+        return new_state
+
+    # ── Multi-monitor, Span Mode & Fullscreen (Step 5) ────────────────
+
+    def _bind_to_screen(self, screen: QScreen | None) -> None:
+        """Bind the native QQuickView window to *screen* (Wayland, X11, Windows, macOS)."""
+        if screen is None:
+            return
+        self.setScreen(screen)
+        self.create()
+
+    def _show_fullscreen_on(self, screen: QScreen) -> None:
+        """Make the window full screen on *screen* itself (anti-race HDMI/Windows).
+
+        Shows the window on the target monitor first, processes pending screen
+        events, verifies the target screen is still valid and unchanged, then
+        switches to fullscreen on that monitor.
+        """
+        geo = screen.geometry()
+        self.setGeometry(geo)
+        self.show()
+        QCoreApplication.processEvents()
+        if (
+            self._target_screen is not screen
+            or not shiboken6.isValid(screen)
+            or screen not in QGuiApplication.screens()
+        ):
+            logger.info("[OUTPUT-QML] Screen changed while going full screen - keeping the newer setup")
+            return
+        self.setScreen(screen)
+        self.setGeometry(geo)
+        self.showFullScreen()
+
+    def configure_screen(self, screen: QScreen, is_external: bool = True) -> None:
+        """Attach to *screen*. If is_external=True (multi-monitor), goes fullscreen borderless.
+        If is_external=False (single monitor test), opens as a clean 16:9 preview window."""
+        self._is_external = is_external
+        self._target_screen = screen
+        self._span_screens = []
+
+        if is_external:
+            self.setFlags(
+                Qt.WindowType.FramelessWindowHint
+                | Qt.WindowType.WindowStaysOnTopHint
+                | Qt.WindowType.Window
+            )
+            self._bind_to_screen(screen)
+            self.setTitle("BlindCue – Live Output")
+            self.setCursor(QCursor(Qt.CursorShape.BlankCursor))
+            if screen is not None:
+                self._show_fullscreen_on(screen)
+                logger.info(
+                    "[OUTPUT-QML] Attached to external screen '%s' (Fullscreen borderless)",
+                    screen.name(),
+                )
+            else:
+                self.showFullScreen()
+        else:
+            self.setFlags(
+                Qt.WindowType.Window
+                | Qt.WindowType.WindowTitleHint
+                | Qt.WindowType.WindowCloseButtonHint
+                | Qt.WindowType.WindowMinMaxButtonsHint
+            )
+            self._bind_to_screen(screen)
+            self.setTitle("BlindCue – Live Output [Monitor Simulato]")
+            self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
+            if screen is not None:
+                geo = screen.availableGeometry()
+                w = min(800, int(geo.width() * 0.45))
+                h = int(w * 9 / 16)
+                self.setGeometry(
+                    geo.x() + geo.width() - w - 30,
+                    geo.y() + geo.height() - h - 60,
+                    w,
+                    h,
+                )
+                logger.info("[OUTPUT-QML] Single monitor preview window (%dx%d)", w, h)
+            self.showNormal()
+
+        self._fit_layer0()
+        for layer in (1, 2, 3):
+            self._reapply_video_layout(layer)
+            self._reapply_image_layout(layer)
+        self._update_tappo_visibility()
+
+    def attach_to_screen(self, screen: QScreen, is_external: bool = True) -> None:
+        """Move the output window onto *screen* and match its geometry."""
+        self.configure_screen(screen, is_external=is_external)
+
+    def current_target_screen(self) -> QScreen | None:
+        """Return currently attached QScreen."""
+        return self._target_screen
+
+    def ensure_on_target_screen(self) -> None:
+        """Put the window back on its screen if the OS moved it after a display change."""
+        target = self._target_screen
+        if target is None or self._span_screens or not self.isVisible():
+            return
+        if not shiboken6.isValid(target) or target not in QGuiApplication.screens():
+            return
+        if target.geometry().contains(self.frameGeometry().center()):
+            return
+        logger.info(
+            "[OUTPUT-QML] Window moved off '%s' by the system - placing it again",
+            target.name(),
+        )
+        self.configure_screen(target, is_external=self._is_external)
+
+    def set_target_screen(self, screen: QScreen) -> None:
+        """Switch output window to *screen* dynamically at runtime."""
+        if screen is None:
+            return
+        primary = QGuiApplication.primaryScreen()
+        is_external = screen != primary
+        if screen == self._target_screen and is_external == self._is_external:
+            return
+        logger.info(
+            "[OUTPUT-QML] Re-binding output to screen '%s' (is_external=%s)",
+            screen.name(),
+            is_external,
+        )
+        self.configure_screen(screen, is_external=is_external)
+
+    def span_all_screens(self) -> bool:
+        """Span the output across every non-primary display."""
+        return self.enter_span_mode()
+
+    def enter_span_mode(self, screens: list[QScreen] | None = None) -> bool:
+        """Map the output window as a single canvas over *screens*."""
+        if screens is None:
+            primary = QGuiApplication.primaryScreen()
+            screens = [s for s in QGuiApplication.screens() if s != primary]
+
+        targets = [s for s in screens if s is not None]
+        if not targets:
+            logger.warning("[OUTPUT-QML] Span richiesto ma nessuno schermo esterno disponibile")
+            return False
+
+        combined_geo = targets[0].geometry()
+        for s in targets[1:]:
+            combined_geo = combined_geo.united(s.geometry())
+
+        self._span_screens = list(targets)
+        self._target_screen = targets[0]
+        self._is_external = True
+        self.setFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Window
+        )
+        # Leave fullscreen before setting an explicit geometry: while fullscreen,
+        # the compositor ignores setGeometry().
+        if self.isFullScreen():
+            self.showNormal()
+        self.setGeometry(combined_geo)
+        self.setCursor(QCursor(Qt.CursorShape.BlankCursor))
+        self.show()
+        self._fit_layer0()
+        for layer in (1, 2, 3):
+            self._reapply_video_layout(layer)
+            self._reapply_image_layout(layer)
+        self._update_tappo_visibility()
+        logger.info(
+            "[OUTPUT-QML] Superficie unica su %d display: %s",
+            len(targets),
+            combined_geo,
+        )
+        return True
+
+    def is_spanning(self) -> bool:
+        """Return True when the output currently spans multiple displays."""
+        return bool(self._span_screens)
+
+    def spanned_screens(self) -> list[QScreen]:
+        """Return the screens covered by the current span (empty if none)."""
+        return list(self._span_screens)
+
+    def get_output_resolution(self) -> tuple[int, int]:
+        """Return the effective resolution (w, h) in pixels of the projector output."""
+        if self.width() > 100 and self.height() > 100:
+            return self._canvas_size()
+        if self._span_screens:
+            geo = self._span_screens[0].geometry()
+            for s in self._span_screens[1:]:
+                geo = geo.united(s.geometry())
+            return geo.width(), geo.height()
+        scr = self.current_target_screen()
+        if scr is not None:
+            geo = scr.geometry()
+            return geo.width(), geo.height()
+        return 1920, 1080
+
+    def toggle_fullscreen(self) -> None:
+        """Toggle fullscreen mode on the current screen."""
+        if self.isFullScreen():
+            self.setFlags(
+                Qt.WindowType.Window
+                | Qt.WindowType.WindowTitleHint
+                | Qt.WindowType.WindowCloseButtonHint
+                | Qt.WindowType.WindowMinMaxButtonsHint
+            )
+            self._bind_to_screen(self._target_screen)
+            self.setTitle("BlindCue – Live Output [Monitor Simulato]")
+            self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
+            self.showNormal()
+        else:
+            self.setFlags(
+                Qt.WindowType.FramelessWindowHint
+                | Qt.WindowType.WindowStaysOnTopHint
+                | Qt.WindowType.Window
+            )
+            self._bind_to_screen(self._target_screen)
+            self.setCursor(QCursor(Qt.CursorShape.BlankCursor))
+            if self._target_screen is not None:
+                self._show_fullscreen_on(self._target_screen)
+            else:
+                self.showFullScreen()
+        self._fit_layer0()
+        for layer in (1, 2, 3):
+            self._reapply_video_layout(layer)
+            self._reapply_image_layout(layer)
+
+    def force_close(self) -> None:
+        """Close the output reliably during shutdown, releasing timers, signals, and images."""
+        self._force_close_allowed = True
+        self._cancel_fallback_timer()
+        for layer in (1, 2, 3):
+            self._stop_timer_entry(self._video_fade_timers, layer)
+            self._stop_timer_entry(self._layer_fade_timers, layer)
+            self._stop_timer_entry(self._deck_swap_timers, layer)
+            self._end_crossfade(layer)
+            self._stop_timer_entry(self._master_fade_timers, layer)
+        self._master_fade_clocks.clear()
+
+        for sink, slot in self._sink_size_connections:
+            try:
+                sink.videoSizeChanged.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+        self._sink_size_connections.clear()
+
+        self._image_cache.clear()
+        self._surface_mask_cache.clear()
+        self._provider.clear_all()
+        self._layer0_pattern_cache = None
+        self.close()
+
+    close_strictly = force_close
+
+    # ── Events ────────────────────────────────────────────────────────
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_layer0()
+        for layer in (1, 2, 3):
+            self._reapply_video_layout(layer)
+            self._reapply_image_layout(layer)
+        if self._calib_overlay is not None and self._bridge.calibrationOverlayActive:
+            self._calib_overlay.update()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        """F7 toggles calibration guides; F11 toggles fullscreen on preview;
+        Esc exits fullscreen on preview (never closes external output)."""
+        if event.key() == Qt.Key.Key_F7:
+            self.toggle_calibration_guides()
+            event.accept()
+            return
+        if event.key() == Qt.Key.Key_F11:
+            if not self._is_external:
+                self.toggle_fullscreen()
+            event.accept()
+            return
+        if event.key() == Qt.Key.Key_Escape:
+            if not self._is_external:
+                if self.isFullScreen():
+                    self.toggle_fullscreen()
+                event.accept()
+                return
+            event.ignore()
+            return
+        super().keyPressEvent(event)
+
+    def event(self, ev: QEvent) -> bool:
+        if ev.type() == QEvent.Type.Close:
+            if self._force_close_allowed or not self._is_external:
+                ev.accept()
+                return super().event(ev)
+            logger.warning("[OUTPUT-QML] Close attempt blocked during show (use force_close)")
+            ev.ignore()
+            return True
+        return super().event(ev)

@@ -457,6 +457,9 @@ QT_QPA_PLATFORM=offscreen pytest -q tests/
 
 # Solo la macchina a stati dello show (nessuna dipendenza Qt, millisecondi)
 pytest -q tests/test_show_engine_pure.py
+
+# Backend di uscita (opzionale, default: auto = Qt Quick / RHI GPU su display reali, raster in offscreen)
+BLINDCUE_OUTPUT_BACKEND=raster ./run.sh   # forza il backend raster legacy in caso di problemi driver GPU
 ```
 
 | File | Copre |
@@ -466,6 +469,7 @@ pytest -q tests/test_show_engine_pure.py
 | `test_sections_playback.py` | Sezioni su playback reale: loop, skip, vamp, salti, break |
 | `test_media_transforms.py` | Crop, scala, posizione, rotazione, aspect ratio, colore |
 | `test_output_modes.py` | Uscita singola, span, doppia uscita indipendente |
+| `test_output_qml.py` | Backend GPU Zero-Copy Qt Quick / RHI (`QmlOutputWindow`, Dual-Deck, crossfade, quad, maschere, multi-monitor, `BLINDCUE_OUTPUT_BACKEND`) |
 | `test_dual_output.py` | Deck A/B, handoff senza stutter, layer per uscita |
 | `test_live_robustness.py` | Stress OSC, fuzz, file corrotti, zombie FFmpeg, archivio portatile |
 | `test_live_integration.py` | Remote manager, segnali, cache stato, autosave, boot headless |
