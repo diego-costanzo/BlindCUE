@@ -82,6 +82,14 @@ if sys.platform.startswith("linux") and not os.environ.get("QT_QPA_PLATFORM"):
         )
         raise SystemExit(1)
 
+# ── Qt Quick Scene Graph render loop ──────────────────────────────────
+# On Linux Wayland + Mesa/PySide6, Qt Quick's default ``threaded`` render loop
+# deadlocks the GUI thread when QQuickView interacts with Python-backed
+# QQuickImageProvider / QQuickPaintedItem / configure_screen(). The ``basic``
+# render loop preserves full GPU RHI zero-copy while avoiding cross-thread
+# GIL and Wayland-EGL deadlocks.
+os.environ.setdefault("QSG_RENDER_LOOP", "basic")
+
 from PySide6.QtCore import QStandardPaths, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox

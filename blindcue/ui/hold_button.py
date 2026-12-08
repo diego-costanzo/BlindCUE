@@ -7,7 +7,7 @@ gain, layer unlock, layer cuts).
 
 import time
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -189,6 +189,18 @@ class HoldProgressButton(QPushButton):
 
     # ── Mouse & Timer Event Handlers ──────────────────────────────────
 
+    def changeEvent(self, event: QEvent) -> None:
+        """Cancel any active hold and update cursor/visuals when enabled state changes."""
+        if event.type() == QEvent.Type.EnabledChange:
+            if not self.isEnabled():
+                self._hover = False
+                self._cancel_hold()
+                self.setCursor(Qt.CursorShape.ForbiddenCursor)
+            else:
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.update()
+        super().changeEvent(event)
+
     def enterEvent(self, event) -> None:  # noqa: N802
         """Track hover to paint the subtle hover ring."""
         self._hover = True
@@ -268,6 +280,8 @@ class HoldProgressButton(QPushButton):
         """Paint the hold progress fill and the button label."""
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if not self.isEnabled():
+            p.setOpacity(0.38)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         w, h = rect.width(), rect.height()
 
@@ -284,7 +298,7 @@ class HoldProgressButton(QPushButton):
             border_col = self._border_idle
             txt_col = self._text_color_idle
 
-        if self._hover and not self._is_pressed:
+        if self._hover and not self._is_pressed and self.isEnabled():
             bg_col = bg_col.lighter(118)
             border_col = border_col.lighter(125)
 

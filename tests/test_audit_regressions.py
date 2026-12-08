@@ -174,16 +174,20 @@ def test_live_status_panel_compact_mode_locks_layer_bars(qapp, tmp_path):
         cue = Cue(name="Track", media_type=MediaType.AUDIO, file_path=str(tmp_path / "t.mp3"), layer=1)
         panel.set_layer_live(cue, duration_sec=60.0)
         bar1 = panel._layer_labels[1]
+        clear1 = panel._clear_buttons[1]
         assert bar1._locked is True
         assert bar1._is_seekable() is False
+        assert clear1.isEnabled() is False
 
         panel.set_locked(False)
         assert bar1._locked is False
         assert bar1._is_seekable() is True
+        assert clear1.isEnabled() is True
 
         panel.set_locked(True)
         assert bar1._locked is True
         assert bar1._is_seekable() is False
+        assert clear1.isEnabled() is False
     finally:
         panel.close()
         panel.deleteLater()

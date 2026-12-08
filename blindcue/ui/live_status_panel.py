@@ -822,7 +822,11 @@ class LiveStatusPanel(QGroupBox):
                 )
                 btn.setAccessibleName(f"Dissolvenza in uscita {layer_desc}")
                 btn.setAccessibleDescription(f"Dissolve in uscita e ferma il contenuto sul {layer_desc} usando il Fade Out della cue. Richiede 0.6 secondi di pressione.")
-                btn.hold_completed.connect(lambda idx=layer: self.clear_layer_clicked.emit(idx))
+                btn.hold_completed.connect(
+                    lambda idx=layer: self.clear_layer_clicked.emit(idx)
+                    if not self._locked
+                    else None
+                )
             else:
                 btn = QPushButton("Fade Out")
                 btn.setFixedHeight(26)
@@ -832,7 +836,11 @@ class LiveStatusPanel(QGroupBox):
                 )
                 btn.setAccessibleName(f"Dissolvenza in uscita {layer_desc}")
                 btn.setStyleSheet(cut_style)
-                btn.clicked.connect(lambda _=False, idx=layer: self.clear_layer_clicked.emit(idx))
+                btn.clicked.connect(
+                    lambda _=False, idx=layer: self.clear_layer_clicked.emit(idx)
+                    if not self._locked
+                    else None
+                )
 
             row.addWidget(bar, stretch=1)
             row.addWidget(btn_back10)
@@ -920,7 +928,7 @@ class LiveStatusPanel(QGroupBox):
         return self._locked
 
     def set_locked(self, locked: bool) -> None:
-        """Lock or unlock interactive scrub, rehearsal jump, and pause across all layers."""
+        """Lock or unlock interactive scrub, rehearsal jump, pause, and Fade Out across all layers."""
         self._locked = bool(locked)
         for layer, bar in self._layer_labels.items():
             bar.set_locked(self._locked)
@@ -938,6 +946,29 @@ class LiveStatusPanel(QGroupBox):
                 if self._locked
                 else f"Metti in Pausa Layer {layer} (prove)"
             )
+        for layer, btn_clear in self._clear_buttons.items():
+            btn_clear.setEnabled(not self._locked)
+            if self._locked:
+                btn_clear.setToolTip(
+                    "🔒 Controlli Layer Protetti — Sblocca con il Lucchetto (1,2s)"
+                )
+            elif self._compact_live_mode:
+                layer_desc = (
+                    f"Layer {layer - 3} · Uscita B" if layer > 3 else f"Layer {layer}"
+                )
+                btn_clear.setToolTip(
+                    f"Dissolvenza in uscita e arresto del contenuto su {layer_desc}.\n"
+                    "La durata è quella del Fade Out della cue (minimo 0.2 s).\n"
+                    "PROTEZIONE LIVE: tieni premuto 0.6 secondi per confermare, così un clic involontario non taglia nulla."
+                )
+            else:
+                layer_desc = (
+                    f"Layer {layer - 3} · Uscita B" if layer > 3 else f"Layer {layer}"
+                )
+                btn_clear.setToolTip(
+                    f"Dissolvenza in uscita e arresto del contenuto su {layer_desc}.\n"
+                    "La durata è quella del Fade Out della cue (minimo 0.2 s)."
+                )
 
     @staticmethod
     def _style_play_pause_btn(btn: _LayerRoundIconButton, *, paused: bool) -> None:

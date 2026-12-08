@@ -154,7 +154,10 @@ class QmlOutputWindow(QQuickView):
         for layer, lbridge in self._layer_bridges.items():
             ctx.setContextProperty(f"layer{layer}Bridge", lbridge)
 
-        self.sceneGraphInitialized.connect(self._update_rhi_flag)
+        self.sceneGraphInitialized.connect(
+            self._update_rhi_flag,
+            Qt.ConnectionType.QueuedConnection,
+        )
         self._update_rhi_flag()
 
         _ensure_qml_types_registered()
