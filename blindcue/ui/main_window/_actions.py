@@ -35,7 +35,7 @@ class _ActionsMixin:
             file_path="",
             action_spec=spec,
         )
-        self._append_new_cue(cue)
+        self._append_new_cue(cue, at_top=(kind == ACTION_CHECKLIST))
         if hasattr(self, "_inspector"):
             self._inspector.show_action_tab()
 
@@ -123,7 +123,7 @@ class _ActionsMixin:
     def _show_pending_checklist(self) -> None:
         """Entering LIVE shows the first checklist that still has unticked items."""
         banner = getattr(self, "_note_banner", None)
-        if banner is None or banner.is_shown():
+        if banner is None or banner.is_checklist():
             return
         ticks = getattr(self, "_checklist_ticks", {})
         for cue in self._cues:

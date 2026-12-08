@@ -41,33 +41,74 @@ class _LoudnessMixin:
             if c.status == CueStatus.LIVE or self._selected_cue() is c:
                 self.live_automation_updated.emit(c)
 
+    def _ensure_loudness_state(self) -> None:
+        if not hasattr(self, "_active_loudness_jobs"):
+            self._active_loudness_jobs: dict[int, Any] = {}
+        if not hasattr(self, "_pending_loudness_scans"):
+            self._pending_loudness_scans: dict[str, list[int]] = {}
+        if not hasattr(self, "_pending_dynamics_job"):
+            self._pending_dynamics_job: tuple[int, int, str] | None = None
+        if not hasattr(self, "_dynamics_gen"):
+            self._dynamics_gen: int = 0
+
+    def _find_cue_by_id(self, cue_id: int) -> Cue | None:
+        return next((c for c in self._cues if c.cue_id == cue_id), None)
+
     def _launch_loudness_scan(self, cue: Cue) -> None:
-        """Launch background EBU R128 loudness analysis for *cue*."""
+        """Launch background EBU R128 loudness analysis for *cue* (thread-safe QueuedConnection)."""
         if not (cue.media_type in (MediaType.VIDEO, MediaType.AUDIO) and os.path.isfile(cue.file_path)):
             return
+        self._ensure_loudness_state()
+        fpath = cue.file_path
+        waiting = self._pending_loudness_scans.setdefault(fpath, [])
+        if cue.cue_id not in waiting:
+            waiting.append(cue.cue_id)
+        if self._selected_cue() is cue:
+            self._inspector.set_loudness_busy(True, mode="scan")
 
-        def _on_finished(fpath: str, lufs: float, peak: float, gain_db: float) -> None:
-            if cue.file_path == fpath:
-                cue.loudness_lufs = lufs
-                cue.true_peak_dbfs = peak
-                cue.auto_gain_db = gain_db
-                sign = "+" if gain_db > 0 else ""
-                if self._selected_cue() is cue:
-                    self._inspector.set_loudness_result(lufs, peak, gain_db)
-                    self._status_label.setText(
-                        f"Analisi Loudness per '{cue.name}': {lufs:.1f} LUFS (Peak {peak:.1f} dBFS → Gain {sign}{gain_db:.1f} dB)"
-                    )
-                if cue.normalize_audio or self._jam_mode_active:
-                    self.live_automation_updated.emit(cue)
-
-        def _on_error(fpath: str, err: str) -> None:
-            if cue.file_path == fpath and self._selected_cue() is cue:
-                self._status_label.setText(f"Analisi Loudness non riuscita per '{cue.name}': {err}")
-
-        scanner = LoudnessScanner(cue.file_path, target_lufs=-16.0)
-        scanner.signals.finished.connect(_on_finished)
-        scanner.signals.error.connect(_on_error)
+        scanner = LoudnessScanner(fpath, target_lufs=-16.0)
+        self._active_loudness_jobs[id(scanner)] = scanner
+        scanner.signals.finished.connect(
+            self._on_loudness_scan_finished, Qt.ConnectionType.QueuedConnection
+        )
+        scanner.signals.error.connect(
+            self._on_loudness_scan_error, Qt.ConnectionType.QueuedConnection
+        )
         self._thread_pool.start(scanner)
+
+    @Slot(str, float, float, float)
+    def _on_loudness_scan_finished(self, fpath: str, lufs: float, peak: float, gain_db: float) -> None:
+        self._ensure_loudness_state()
+        cue_ids = self._pending_loudness_scans.pop(fpath, [])
+        if self._pending_dynamics_job is None:
+            self._inspector.set_loudness_busy(False)
+            sel = self._selected_cue()
+            if sel is not None and sel.original_file_path:
+                self._inspector.set_loudness_optimized(True)
+        sign = "+" if gain_db > 0 else ""
+        for cid in cue_ids:
+            cue = self._find_cue_by_id(cid)
+            if cue is None or cue.file_path != fpath:
+                continue
+            cue.loudness_lufs = lufs
+            cue.true_peak_dbfs = peak
+            cue.auto_gain_db = gain_db
+            if self._selected_cue() is cue:
+                self._inspector.set_loudness_result(lufs, peak, gain_db)
+                self._status_label.setText(
+                    f"Analisi Loudness per '{cue.name}': {lufs:.1f} LUFS (Peak {peak:.1f} dBFS → Gain {sign}{gain_db:.1f} dB)"
+                )
+            if cue.normalize_audio or self._jam_mode_active:
+                self.live_automation_updated.emit(cue)
+
+    @Slot(str, str)
+    def _on_loudness_scan_error(self, fpath: str, err: str) -> None:
+        self._ensure_loudness_state()
+        cue_ids = self._pending_loudness_scans.pop(fpath, [])
+        self._inspector.set_loudness_busy(False)
+        sel = self._selected_cue()
+        if sel is not None and sel.cue_id in cue_ids:
+            self._status_label.setText(f"Analisi Loudness non riuscita per '{sel.name}': {err}")
 
     @Slot()
     def _on_scan_loudness_requested(self) -> None:
@@ -98,41 +139,98 @@ class _LoudnessMixin:
             self._status_label.setText("File sorgente non trovato per l'ottimizzazione dinamica.")
             return
 
-        self._status_label.setText(f"Compressione dinamica e normalizzazione EBU R128 per '{cue.name}' in corso...")
+        self._ensure_loudness_state()
+        self._dynamics_gen += 1
+        gen = self._dynamics_gen
+        src_path = cue.file_path
+        self._pending_dynamics_job = (gen, cue.cue_id, src_path)
 
-        def _on_finished(orig_path: str, opt_path: str) -> None:
-            if cue.file_path == orig_path or (cue.original_file_path and cue.original_file_path == orig_path):
-                if cue.original_file_path is None:
-                    cue.original_file_path = orig_path
-                cue.file_path = opt_path
-                cue.loudness_lufs = -16.0
-                cue.true_peak_dbfs = -1.5
-                cue.auto_gain_db = 0.0
-                cue.normalize_audio = True
+        self._inspector.set_loudness_busy(True, mode="optimize")
+        self._status_label.setText(
+            f"Compressione dinamica e normalizzazione EBU R128 per '{cue.name}' in corso..."
+        )
 
-                if self._selected_cue() is cue:
-                    self._inspector.set_loudness_result(-16.0, -1.5, 0.0)
-                    self._inspector.btn_restore_original.setVisible(True)
-                    self._request_waveform(cue)
-                    self._render_cue_in_preview(cue, load_image=False)
-
-                self._status_label.setText(f"Dinamica ottimizzata con successo per '{cue.name}' (-16 LUFS, Limiter -1.5 dBFS)")
-                self._mark_modified(True)
-                self.live_automation_updated.emit(cue)
-
-        def _on_error(orig_path: str, err: str) -> None:
-            self._status_label.setText(f"Errore ottimizzazione dinamica: {err}")
-
-        optimizer = DynamicsOptimizer(cue.file_path, target_lufs=-16.0)
-        optimizer.signals.finished.connect(_on_finished)
-        optimizer.signals.error.connect(_on_error)
+        optimizer = DynamicsOptimizer(src_path, target_lufs=-16.0)
+        self._active_loudness_jobs[id(optimizer)] = optimizer
+        optimizer.signals.finished.connect(
+            self._on_dynamics_opt_finished, Qt.ConnectionType.QueuedConnection
+        )
+        optimizer.signals.error.connect(
+            self._on_dynamics_opt_error, Qt.ConnectionType.QueuedConnection
+        )
         self._thread_pool.start(optimizer)
+
+    @Slot()
+    def _on_cancel_dynamics_requested(self) -> None:
+        """Cancel the pending dynamics optimization so its result is discarded safely."""
+        self._ensure_loudness_state()
+        self._dynamics_gen += 1
+        self._pending_dynamics_job = None
+        self._inspector.set_loudness_busy(False)
+        sel = self._selected_cue()
+        if sel is not None:
+            has_orig = bool(sel.original_file_path)
+            self._inspector.btn_restore_original.setVisible(has_orig)
+            self._inspector.btn_restore_original.setEnabled(has_orig)
+        self._status_label.setText("Ottimizzazione dinamica annullata.")
+
+    @Slot(str, str)
+    def _on_dynamics_opt_finished(self, orig_path: str, opt_path: str) -> None:
+        self._ensure_loudness_state()
+        job = self._pending_dynamics_job
+        if job is None or job[0] != self._dynamics_gen or job[2] != orig_path:
+            # Cancelled or superseded by a newer request: discard safely.
+            return
+        self._pending_dynamics_job = None
+        self._inspector.set_loudness_busy(False)
+
+        cue = self._find_cue_by_id(job[1])
+        if cue is None:
+            return
+        if cue.original_file_path is None:
+            cue.original_file_path = orig_path
+        cue.file_path = opt_path
+        cue.loudness_lufs = -16.0
+        cue.true_peak_dbfs = -1.5
+        cue.auto_gain_db = 0.0
+        cue.normalize_audio = True
+
+        if self._selected_cue() is cue:
+            self._inspector.set_loudness_result(-16.0, -1.5, 0.0)
+            self._inspector.chk_normalize_cue.blockSignals(True)
+            self._inspector.chk_normalize_cue.setChecked(True)
+            self._inspector.chk_normalize_cue.blockSignals(False)
+            self._inspector.set_loudness_optimized(True)
+            self._request_waveform(cue)
+            self._render_cue_in_preview(cue, load_image=False)
+
+        self._status_label.setText(
+            f"Dinamica ottimizzata con successo per '{cue.name}' (-16 LUFS, Limiter -1.5 dBFS)"
+        )
+        self._mark_modified(True)
+        self.live_automation_updated.emit(cue)
+
+    @Slot(str, str)
+    def _on_dynamics_opt_error(self, orig_path: str, err: str) -> None:
+        self._ensure_loudness_state()
+        job = self._pending_dynamics_job
+        if job is None or job[0] != self._dynamics_gen or job[2] != orig_path:
+            return
+        self._pending_dynamics_job = None
+        self._inspector.set_loudness_busy(False)
+        self._status_label.setText(f"Errore ottimizzazione dinamica: {err}")
 
     @Slot()
     def _on_restore_original_requested(self) -> None:
         cue = self._selected_cue()
         if cue is None or not cue.original_file_path:
             return
+        self._ensure_loudness_state()
+        # Cancel any pending optimization on this cue before restoring
+        self._dynamics_gen += 1
+        self._pending_dynamics_job = None
+        self._inspector.set_loudness_busy(False)
+
         cue.file_path = cue.original_file_path
         cue.original_file_path = None
         cue.loudness_lufs = None
@@ -140,7 +238,7 @@ class _LoudnessMixin:
         cue.auto_gain_db = 0.0
         cue.normalize_audio = False
 
-        self._inspector.btn_restore_original.setVisible(False)
+        self._inspector.set_loudness_optimized(False)
         self._inspector.lbl_loudness_info.setText("📊 Loudness: Non analizzato")
         self._inspector.lbl_loudness_info.setStyleSheet(
             "background-color: #0b111a; color: #94a3b8; border: 1px solid #1e293b; "

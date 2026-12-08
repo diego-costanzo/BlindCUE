@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -205,6 +206,7 @@ class CueInspectorPanel(QGroupBox):
     scan_loudness_requested = Signal()
     normalize_cue_toggled = Signal(bool)
     optimize_dynamics_requested = Signal()
+    cancel_dynamics_requested = Signal()
     restore_original_requested = Signal()
     open_surface_mapping_requested = Signal()
     mask_edit_requested = Signal()
@@ -837,6 +839,31 @@ class CueInspectorPanel(QGroupBox):
         mask_row.addWidget(self.lbl_mask_info)
         l3.addWidget(self.mask_row_widget)
         lay.addWidget(c3)
+
+        # Card 4: Transizione visiva (Crossfade sullo stesso layer)
+        self.card_crossfade, l4 = self._make_card(
+            "4 · CROSSFADE VISIVO",
+            "Solo per cue in entrata sullo stesso layer (0 = stacco netto).",
+        )
+        xf_row = QHBoxLayout()
+        xf_row.setSpacing(6)
+        self.lbl_crossfade = self._make_field_label("Crossfade:")
+        xf_row.addWidget(self.lbl_crossfade)
+        self.spin_crossfade = SmartDoubleSpinBox()
+        self.spin_crossfade.setMinimumWidth(68)
+        self.spin_crossfade.setRange(0.0, 10.0)
+        self.spin_crossfade.setDecimals(1)
+        self.spin_crossfade.setSingleStep(0.5)
+        self.spin_crossfade.setSuffix(" s")
+        self.spin_crossfade.setToolTip(
+            "Crossfade visivo: dissolve l'immagine o il video già in onda sullo stesso layer "
+            "dentro questa cue nel tempo indicato (0 = stacco netto). Imposta il Crossfade sulla cue che ENTRA."
+        )
+        self.spin_crossfade.setAccessibleName("Crossfade")
+        xf_row.addWidget(self.spin_crossfade)
+        xf_row.addStretch()
+        l4.addLayout(xf_row)
+        lay.addWidget(self.card_crossfade)
         lay.addStretch()
 
         self.tab_visual = self._wrap_tab_scroll(page)
@@ -903,21 +930,6 @@ class CueInspectorPanel(QGroupBox):
         self.spin_fade_out.setAccessibleName("Dissolvenza in Uscita Fade-Out")
         self.spin_fade_out.setAccessibleDescription("Durata in secondi della dissolvenza in chiusura a nero o silenzio.")
         fade_grid.addWidget(self.spin_fade_out, 0, 3)
-
-        # Crossfade: dissolve the previous picture on the same layer
-        fade_grid.addWidget(self._make_field_label("Crossfade:"), 1, 0)
-        self.spin_crossfade = SmartDoubleSpinBox()
-        self.spin_crossfade.setMinimumWidth(68)
-        self.spin_crossfade.setRange(0.0, 10.0)
-        self.spin_crossfade.setDecimals(1)
-        self.spin_crossfade.setSingleStep(0.5)
-        self.spin_crossfade.setSuffix(" s")
-        self.spin_crossfade.setToolTip(
-            "Crossfade: l'immagine mostrata ora sul layer di questo cue sfuma nel nuovo cue "
-            "nel tempo indicato (0 = stacco netto). Se lo usi, imposta il Fade In a 0."
-        )
-        self.spin_crossfade.setAccessibleName("Crossfade")
-        fade_grid.addWidget(self.spin_crossfade, 1, 1)
         fade_grid.setColumnStretch(1, 1)
         fade_grid.setColumnStretch(3, 1)
         l2.addLayout(fade_grid)
@@ -1082,24 +1094,47 @@ class CueInspectorPanel(QGroupBox):
         self.btn_optimize_dynamics.clicked.connect(self.optimize_dynamics_requested)
         dyn_row.addWidget(self.btn_optimize_dynamics, stretch=1)
 
+        self.btn_cancel_dynamics = QPushButton("✖ Annulla")
+        self.btn_cancel_dynamics.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_cancel_dynamics.setToolTip("Annulla l'elaborazione del compressore in corso")
+        self.btn_cancel_dynamics.setStyleSheet(
+            "QPushButton { background-color: #450a0a; color: #fca5a5; border: 1px solid #991b1b; "
+            "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 4px 8px; } "
+            "QPushButton:hover { background-color: #7f1d1d; color: #ffffff; border-color: #ef4444; }"
+        )
+        self.btn_cancel_dynamics.setVisible(False)
+        self.btn_cancel_dynamics.clicked.connect(self.cancel_dynamics_requested)
+        dyn_row.addWidget(self.btn_cancel_dynamics)
+
         self.btn_restore_original = QPushButton("↺ Ripristina Originale")
         self.btn_restore_original.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_restore_original.setToolTip("Annulla l'ottimizzazione e torna al file media originale")
         self.btn_restore_original.setStyleSheet(
-            "QPushButton { background-color: #1e2024; color: #94a3b8; border: 1px solid #334155; "
+            "QPushButton { background-color: #1e2024; color: #e2e8f0; border: 1px solid #475569; "
             "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 4px 8px; } "
-            "QPushButton:hover { background-color: #2b3038; border-color: #64748b; color: #ffffff; }"
+            "QPushButton:hover { background-color: #2b3038; border-color: #94a3b8; color: #ffffff; }"
         )
         self.btn_restore_original.setVisible(False)
         self.btn_restore_original.clicked.connect(self.restore_original_requested)
         dyn_row.addWidget(self.btn_restore_original)
         l5.addLayout(dyn_row)
 
+        self.bar_loudness_busy = QProgressBar()
+        self.bar_loudness_busy.setRange(0, 0)
+        self.bar_loudness_busy.setTextVisible(False)
+        self.bar_loudness_busy.setFixedHeight(6)
+        self.bar_loudness_busy.setStyleSheet(
+            "QProgressBar { background-color: #0b111a; border: 1px solid #334155; border-radius: 3px; } "
+            "QProgressBar::chunk { background-color: #f59e0b; border-radius: 2px; }"
+        )
+        self.bar_loudness_busy.setVisible(False)
+        l5.addWidget(self.bar_loudness_busy)
+
         lay.addWidget(c5)
         lay.addStretch()
 
         self.tab_audio_cuts = self._wrap_tab_scroll(page)
-        self.tab_widget.addTab(self.tab_audio_cuts, "🎵 Audio · Tagli")
+        self.tab_widget.addTab(self.tab_audio_cuts, "🎵 Audio")
 
     # ── Tab 4: Gruppo · Scena ─────────────────────────────────────────
 
@@ -1832,6 +1867,67 @@ class CueInspectorPanel(QGroupBox):
             self.lbl_group_layer_conflict.setText("")
             self.lbl_group_layer_conflict.setVisible(False)
 
+    def set_loudness_optimized(self, optimized: bool) -> None:
+        """Visually mark whether this cue already uses a dynamics-optimized copy."""
+        if optimized:
+            self.btn_optimize_dynamics.setText("✅ Dinamica Ottimizzata")
+            self.btn_optimize_dynamics.setEnabled(False)
+            self.btn_optimize_dynamics.setStyleSheet(
+                "QPushButton { background-color: #064e3b; color: #86efac; border: 1px solid #16a34a; "
+                "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 4px 8px; }"
+            )
+            self.btn_restore_original.setVisible(True)
+            self.btn_restore_original.setEnabled(True)
+        else:
+            self.btn_optimize_dynamics.setText("🛠 Ottimizza Dinamica (Compressore / Limiter)")
+            self.btn_optimize_dynamics.setEnabled(True)
+            self.btn_optimize_dynamics.setStyleSheet(
+                "QPushButton { background-color: #1e293b; color: #fbbf24; border: 1px solid #d97706; "
+                "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 4px 8px; } "
+                "QPushButton:hover { background-color: #451a03; border-color: #f59e0b; color: #ffffff; }"
+            )
+            self.btn_restore_original.setVisible(False)
+            self.btn_restore_original.setEnabled(False)
+
+    def set_loudness_busy(self, busy: bool, mode: str = "optimize") -> None:
+        """Show visual feedback (button color + indeterminate progress bar + cancel) during FFmpeg work."""
+        if busy:
+            self.bar_loudness_busy.setVisible(True)
+            if mode == "optimize":
+                self.btn_optimize_dynamics.setText("⏳ Compressore / Limiter in corso…")
+                self.btn_optimize_dynamics.setEnabled(False)
+                self.btn_optimize_dynamics.setStyleSheet(
+                    "QPushButton { background-color: #b45309; color: #ffffff; border: 1px solid #fbbf24; "
+                    "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 4px 8px; }"
+                )
+                self.btn_cancel_dynamics.setVisible(True)
+                self.btn_cancel_dynamics.setEnabled(True)
+                self.btn_scan_loudness.setEnabled(False)
+            else:
+                self.btn_scan_loudness.setText("⏳ Analisi…")
+                self.btn_scan_loudness.setEnabled(False)
+                self.btn_scan_loudness.setStyleSheet(
+                    "QPushButton { background-color: #0369a1; color: #ffffff; border: 1px solid #38bdf8; "
+                    "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 3px 8px; }"
+                )
+        else:
+            self.bar_loudness_busy.setVisible(False)
+            self.btn_cancel_dynamics.setVisible(False)
+            self.btn_optimize_dynamics.setText("🛠 Ottimizza Dinamica (Compressore / Limiter)")
+            self.btn_optimize_dynamics.setEnabled(True)
+            self.btn_optimize_dynamics.setStyleSheet(
+                "QPushButton { background-color: #1e293b; color: #fbbf24; border: 1px solid #d97706; "
+                "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 4px 8px; } "
+                "QPushButton:hover { background-color: #451a03; border-color: #f59e0b; color: #ffffff; }"
+            )
+            self.btn_scan_loudness.setText("🔍 Analizza")
+            self.btn_scan_loudness.setEnabled(True)
+            self.btn_scan_loudness.setStyleSheet(
+                "QPushButton { background-color: #16202e; color: #38bdf8; border: 1px solid #2d3e56; "
+                "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 3px 8px; } "
+                "QPushButton:hover { background-color: #1e334d; border-color: #38bdf8; color: #ffffff; }"
+            )
+
     def set_loudness_result(self, lufs: float, peak: float, gain_db: float) -> None:
         """Update loudness readout card with analyzed EBU R128 values."""
         sign = "+" if gain_db > 0 else ""
@@ -2094,7 +2190,6 @@ class CueInspectorPanel(QGroupBox):
 
         self.spin_fade_in.setEnabled(True)
         self.spin_fade_out.setEnabled(True)
-        self.spin_crossfade.setEnabled(True)
         self.spin_pre_delay.setEnabled(True)
         self.spin_post_delay.setEnabled(True)
 
@@ -2114,11 +2209,16 @@ class CueInspectorPanel(QGroupBox):
         time_controls = (
             self.slider_volume, self.btn_volume_reset,
             self.loop_card, self.chk_loop, self.spin_in, self.spin_out, self.btn_io_reset,
-            self.card_loudness, self.btn_scan_loudness, self.chk_normalize_cue, self.btn_optimize_dynamics,
+            self.card_loudness, self.btn_scan_loudness, self.chk_normalize_cue,
+            self.btn_optimize_dynamics, self.btn_restore_original,
         )
 
         is_visual = media_type in (MediaType.VIDEO, MediaType.IMAGE)
         is_timed = media_type in (MediaType.VIDEO, MediaType.AUDIO)
+
+        # Crossfade is a visual layer dissolve inside the Video/Photo tab.
+        self.card_crossfade.setEnabled(is_visual)
+        self.spin_crossfade.setEnabled(is_visual)
 
         for w in visual_controls:
             w.setEnabled(is_visual)
@@ -2261,7 +2361,8 @@ class CueInspectorPanel(QGroupBox):
         self.chk_normalize_cue.blockSignals(False)
 
         has_orig = bool(getattr(cue, "original_file_path", None))
-        self.btn_restore_original.setVisible(has_orig)
+        has_orig = bool(getattr(cue, "original_file_path", None))
+        self.set_loudness_optimized(has_orig)
 
     def load_cue(self, cue: Cue | None, row: int = -1) -> None:
         """Load a single cue into the inspector, or disable when *cue* is None."""

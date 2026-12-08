@@ -76,6 +76,7 @@ _MEDIA_BADGE_BROADCAST = {
     "VIDEO": ("VID", QColor("#0284c7"), QColor("#e0f2fe"), None),
     "AUDIO": ("AUD", QColor("#0d9488"), QColor("#ccfbf1"), None),
     "IMAGE": ("IMG", QColor("#d97706"), QColor("#fef3c7"), None),
+    "TEXT": ("TXT", QColor("#c026d3"), QColor("#fae8ff"), None),
     "GROUP": ("GRP", QColor("#6d28d9"), QColor("#ede9fe"), None),
     "ACTION": ("ACT", QColor("#be123c"), QColor("#ffe4e6"), None),
 }
@@ -85,6 +86,7 @@ _MEDIA_BADGE_CARBON_MONO = {
     "VIDEO": ("VID", QColor("#2d2f38"), QColor("#f4f4f5"), QColor("#525363")),
     "AUDIO": ("AUD", QColor("#22232a"), QColor("#d4d4d8"), QColor("#3f404d")),
     "IMAGE": ("IMG", QColor("#373844"), QColor("#ffffff"), QColor("#6b6d7c")),
+    "TEXT": ("TXT", QColor("#32303c"), QColor("#f4f4f5"), QColor("#71717a")),
     "GROUP": ("GRP", QColor("#18191f"), QColor("#e4e4e7"), QColor("#484956")),
     "ACTION": ("ACT", QColor("#26272e"), QColor("#ffffff"), QColor("#a1a1aa")),
 }
@@ -278,6 +280,7 @@ class CueTableDelegate(QStyledItemDelegate):
         "VIDEO": ("VID", QColor("#0284c7"), QColor("#e0f2fe")),
         "AUDIO": ("AUD", QColor("#0d9488"), QColor("#ccfbf1")),
         "IMAGE": ("IMG", QColor("#d97706"), QColor("#fef3c7")),
+        "TEXT": ("TXT", QColor("#c026d3"), QColor("#fae8ff")),
         "GROUP": ("GRP", QColor("#6d28d9"), QColor("#ede9fe")),
     }
 

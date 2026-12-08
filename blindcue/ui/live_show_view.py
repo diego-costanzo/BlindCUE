@@ -205,6 +205,7 @@ class LiveCueRowDelegate(QStyledItemDelegate):
         "VIDEO": ("VID", QColor("#0284c7"), QColor("#e0f2fe")),
         "AUDIO": ("AUD", QColor("#0d9488"), QColor("#ccfbf1")),
         "IMAGE": ("IMG", QColor("#d97706"), QColor("#fef3c7")),
+        "TEXT": ("TXT", QColor("#c026d3"), QColor("#fae8ff")),
         "GROUP": ("GRP", QColor("#6d28d9"), QColor("#ede9fe")),
     }
 
@@ -1699,7 +1700,7 @@ class LiveShowPanel(QWidget):
                     it.setData(ROLE_GROUP_MODE, getattr(cue, "group_mode", "STEP"))
                     it.setData(ROLE_GROUP_COLLAPSED, getattr(cue, "collapsed", False))
                     it.setData(ROLE_TIMELINE_COMPOSED, bool(getattr(cue, "timeline_composed", False)))
-                    it.setData(ROLE_MEDIA_TYPE, cue.media_type.value)
+                    it.setData(ROLE_MEDIA_TYPE, "TEXT" if cue.text_spec else cue.media_type.value)
                     it.setData(ROLE_LAYER, cue.layer)
                     it.setData(ROLE_OUTPUT_TARGET, getattr(cue, "output_target", "A"))
                     it.setData(ROLE_HAS_NOTES, bool(cue.notes))
@@ -1750,7 +1751,11 @@ class LiveShowPanel(QWidget):
                     MediaType.GROUP: "GRP",
                     MediaType.ACTION: "ACT",
                 }
-                type_tag = type_map.get(sb_cue.media_type, sb_cue.media_type.value[:3])
+                type_tag = (
+                    "TXT"
+                    if sb_cue.text_spec
+                    else type_map.get(sb_cue.media_type, sb_cue.media_type.value[:3])
+                )
 
                 extra_tags: list[str] = []
                 if sb_cue.pre_delay > 0:

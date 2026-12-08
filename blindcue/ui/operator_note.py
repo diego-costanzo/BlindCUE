@@ -8,8 +8,8 @@ keyboard focus, so Space keeps meaning GO while a note is on screen.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtCore import QPointF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -17,9 +17,37 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSizePolicy,
+    QStyle,
+    QStyleOptionButton,
     QVBoxLayout,
     QWidget,
 )
+
+
+class _ChecklistBox(QCheckBox):
+    """QCheckBox that draws a crisp white checkmark over the green checked box."""
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if not self.isChecked():
+            return
+        opt = QStyleOptionButton()
+        self.initStyleOption(opt)
+        ind = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, opt, self)
+        if not ind.isValid():
+            return
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            pen = QPen(QColor("#ffffff"), 2.2)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            x, y, w, h = float(ind.x()), float(ind.y()), float(ind.width()), float(ind.height())
+            painter.drawLine(QPointF(x + w * 0.22, y + h * 0.52), QPointF(x + w * 0.43, y + h * 0.74))
+            painter.drawLine(QPointF(x + w * 0.43, y + h * 0.74), QPointF(x + w * 0.78, y + h * 0.28))
+        finally:
+            painter.end()
 
 
 def _text_colour_for(background: str) -> str:
@@ -128,7 +156,8 @@ class OperatorNoteBanner(QFrame):
             " QFrame#operatorNote QCheckBox { font-size: 13px; font-weight: bold; spacing: 8px; }"
             f" QFrame#operatorNote QCheckBox::indicator {{ width: 16px; height: 16px;"
             f" border: 2px solid {fg}; border-radius: 3px; background: transparent; }}"
-            f" QFrame#operatorNote QCheckBox::indicator:checked {{ background: {fg}; }}"
+            " QFrame#operatorNote QCheckBox::indicator:checked {"
+            " background-color: #16a34a; border: 2px solid #14532d; }"
             f" QFrame#operatorNote QPushButton {{ color: {fg}; background: transparent;"
             f" border: 1px solid {fg}; border-radius: 4px; padding: 2px 8px; }}"
         )
@@ -140,7 +169,7 @@ class OperatorNoteBanner(QFrame):
             box.deleteLater()
         self._boxes = []
         for idx, line in enumerate(items or []):
-            box = QCheckBox(line.replace("&", "&&"))  # "&" is not a shortcut marker here
+            box = _ChecklistBox(line.replace("&", "&&"))  # "&" is not a shortcut marker here
             # Space must stay GO: a focused tick box would swallow it.
             box.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             box.setCursor(Qt.CursorShape.PointingHandCursor)

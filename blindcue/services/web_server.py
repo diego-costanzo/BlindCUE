@@ -142,8 +142,238 @@ _HTML_PAGE = """<!DOCTYPE html>
       display: flex;
       flex-direction: column;
       overflow: hidden;
+      padding: 8px 10px;
+      gap: 8px;
+      width: 100%;
+    }
+    .deck-column {
+      display: contents;
+    }
+    .hero-layers-pills {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .hl-pill {
+      font-size: 9px;
+      font-weight: 800;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: #1e293b;
+      color: #64748b;
+      border: 1px solid #334155;
+      letter-spacing: 0.4px;
+    }
+    .hl-pill.on {
+      background: #166534;
+      color: #86efac;
+      border-color: #22c55e;
+    }
+    .hl-pill.paused {
+      background: #854d0e;
+      color: #fde047;
+      border-color: #f59e0b;
+    }
+    .go-sub {
+      display: none;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+      text-transform: none;
+      color: #dcfce7;
+      opacity: 0.95;
+      max-width: 100%;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .thumb-dock {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    /* Stacked 3-Layer Panel (shown on Tablet/PC, hidden on compact phone) */
+    .layers-stack {
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      background: #111318;
+      border: 1px solid #27272a;
+      border-radius: 12px;
       padding: 10px 12px;
-      gap: 10px;
+      flex-shrink: 0;
+    }
+    .layers-stack-hdr {
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.8px;
+      color: #94a3b8;
+      text-transform: uppercase;
+      margin-bottom: 2px;
+    }
+    .mini-layer {
+      background: #18181b;
+      border: 1px solid #27272a;
+      border-radius: 8px;
+      padding: 7px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      transition: border-color 0.2s ease, background 0.2s ease;
+    }
+    .mini-layer.is-live {
+      background: #0d1f17;
+      border-color: #16a34a;
+    }
+    .mini-layer.is-paused {
+      background: #221b0f;
+      border-color: #f59e0b;
+    }
+    .mini-layer-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .mini-layer-tag {
+      font-size: 10px;
+      font-weight: 800;
+      color: #38bdf8;
+      letter-spacing: 0.4px;
+      flex-shrink: 0;
+    }
+    .mini-layer-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: #e4e4e7;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      flex: 1;
+      min-width: 0;
+    }
+    .mini-layer-time {
+      font-size: 11px;
+      font-weight: 700;
+      font-family: ui-monospace, monospace;
+      color: #94a3b8;
+      flex-shrink: 0;
+    }
+    .mini-layer.is-live .mini-layer-time {
+      color: #86efac;
+    }
+    .mini-layer.is-paused .mini-layer-time {
+      color: #fde047;
+    }
+    .mini-layer-prog {
+      height: 4px;
+      background: #27272a;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .mini-layer-bar {
+      height: 100%;
+      width: 0%;
+      background: #22c55e;
+      transition: width 0.15s linear;
+    }
+    .mini-layer.is-paused .mini-layer-bar {
+      background: #f59e0b;
+    }
+
+    /* Smartphone ergonomic one-hand layout: Status top -> Cue List middle -> Thumb Dock bottom */
+    @media (max-width: 819px) {
+      main {
+        padding: 8px 10px;
+        gap: 8px;
+      }
+      .hero-card {
+        order: 1;
+        padding: 9px 12px;
+        gap: 4px;
+      }
+      .hero-title {
+        font-size: 15px;
+      }
+      .cuelist-container {
+        order: 2;
+        flex: 1;
+        min-height: 150px;
+      }
+      .standby-card {
+        display: none;
+      }
+      .thumb-dock {
+        order: 3;
+        background: #111114;
+        border: 1px solid #27272a;
+        border-radius: 12px;
+        padding: 8px;
+        gap: 6px;
+      }
+      .btn-go {
+        height: 62px;
+        flex-direction: column;
+        gap: 2px;
+        padding: 4px 12px;
+        font-size: 22px;
+      }
+      .go-sub {
+        display: block;
+      }
+      .btn-sub {
+        height: 40px;
+      }
+      .btn-sub.panic {
+        height: 36px;
+      }
+    }
+
+    /* Tablet / Desktop console layout: Cue List left, Command Deck right */
+    @media (min-width: 820px) {
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1.3fr) 390px;
+        gap: 16px;
+        padding: 16px 20px;
+        max-width: 1380px;
+        margin: 0 auto;
+        align-items: stretch;
+      }
+      .cuelist-container {
+        order: 1;
+        height: 100%;
+        min-height: 0;
+      }
+      .deck-column {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        order: 2;
+        height: 100%;
+        justify-content: flex-start;
+      }
+      .thumb-dock {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        flex: 1;
+      }
+      .hero-card {
+        display: none;
+      }
+      .layers-stack {
+        display: flex;
+      }
+      .btn-go {
+        height: 78px;
+      }
+      .panic-wrap {
+        margin-top: auto;
+        padding-top: 8px;
+      }
     }
 
     /* ── In Onda (Live Hero Card) ── */
@@ -236,17 +466,79 @@ _HTML_PAGE = """<!DOCTYPE html>
       color: #cbd5e1;
       margin-top: 2px;
     }
-    .hero-time-countdown {
-      color: #e2e8f0;
+    .hero-active-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin-top: 2px;
+    }
+    .hero-layer-row {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(0, 0, 0, 0.28);
+      border-radius: 6px;
+      padding: 4px 8px 6px 8px;
+      overflow: hidden;
+    }
+    .hero-layer-row .hlr-tag {
+      font-size: 9px;
       font-weight: 800;
+      padding: 1px 5px;
+      border-radius: 3px;
+      background: #166534;
+      color: #86efac;
+      flex-shrink: 0;
+    }
+    .hero-layer-row.paused .hlr-tag {
+      background: #854d0e;
+      color: #fde047;
+    }
+    .hero-layer-row .hlr-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: #ffffff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      flex: 1;
+      min-width: 0;
+    }
+    .hero-layer-row .hlr-time {
+      font-size: 11px;
+      font-weight: 700;
+      font-family: ui-monospace, monospace;
+      color: #86efac;
+      flex-shrink: 0;
+    }
+    .hero-layer-row.paused .hlr-time {
+      color: #fde047;
+    }
+    .hero-layer-row .hlr-bar {
+      position: absolute;
+      left: 0;
+      bottom: 0;
+      height: 2px;
+      background: #22c55e;
+      transition: width 0.15s linear;
+    }
+    .hero-layer-row.paused .hlr-bar {
+      background: #f59e0b;
+    }
+    .hero-idle-msg {
+      font-size: 13px;
+      font-weight: 600;
+      color: #94a3b8;
+      padding: 2px 0;
     }
 
-    /* ── Standby Card ── */
+    /* ── Standby Card (visually distinct from green LIVE layers) ── */
     .standby-card {
-      background: #18181b;
-      border: 1px solid #27272a;
+      background: #0c1b2e;
+      border: 1px solid #0284c7;
       border-left: 4px solid #38bdf8;
-      border-radius: 8px;
+      border-radius: 9px;
       padding: 8px 12px;
       display: flex;
       flex-direction: column;
@@ -302,11 +594,21 @@ _HTML_PAGE = """<!DOCTYPE html>
       filter: brightness(1.2);
     }
 
-    /* Secondary Action Buttons Grid */
+    /* Secondary Action Buttons Grid (Pause, Prev, Next) */
     .sub-grid {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 6px;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+    .panic-wrap {
+      display: flex;
+      width: 100%;
+    }
+    .btn-sub.panic {
+      width: 100%;
+      height: 44px;
+      flex-direction: row;
+      gap: 8px;
     }
     .btn-sub {
       background: #18181b;
@@ -335,13 +637,45 @@ _HTML_PAGE = """<!DOCTYPE html>
       border-color: #f59e0b;
     }
     .btn-sub.panic {
+      position: relative;
+      overflow: hidden;
+      touch-action: none;
       background: #261111;
-      color: #f87171;
-      border-color: #7f1d1d;
+      color: #fca5a5;
+      border-color: #991b1b;
     }
-    .btn-sub.panic:active {
-      background: #ef4444;
+    .btn-sub.panic .panic-fill {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 0%;
+      background: rgba(239, 68, 68, 0.85);
+      pointer-events: none;
+    }
+    .btn-sub.panic .panic-content {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      line-height: 1.1;
+      pointer-events: none;
+    }
+    .btn-sub.panic .panic-sub {
+      font-size: 10px;
+      font-weight: 800;
+      opacity: 0.9;
+      letter-spacing: 0.4px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: rgba(0, 0, 0, 0.35);
+    }
+    .btn-sub.panic.is-holding {
       color: #ffffff;
+      border-color: #ef4444;
     }
 
     /* ── Scrollable Scaletta (Live Cue List) ── */
@@ -581,55 +915,98 @@ _HTML_PAGE = """<!DOCTYPE html>
 
   <!-- Main Viewport -->
   <main>
-    <!-- In Onda (Live Hero Card) -->
-    <div class="hero-card" id="heroCard">
-      <div class="hero-top-row">
-        <span class="hero-phase-tag" id="heroPhase">STANDBY</span>
-        <span class="hero-layer-tag" id="heroLayer">LAYER 1</span>
+    <!-- Command Deck (top on phone, right console column on tablet/PC) -->
+    <div class="deck-column">
+      <!-- In Onda (Live Hero Card - Smartphone top status showing every active layer) -->
+      <div class="hero-card" id="heroCard">
+        <div class="hero-top-row">
+          <span class="hero-phase-tag" id="heroPhase">STANDBY</span>
+          <div class="hero-layers-pills">
+            <span class="hl-pill" id="hlPill1">L1</span>
+            <span class="hl-pill" id="hlPill2">L2</span>
+            <span class="hl-pill" id="hlPill3">L3</span>
+            <span class="hero-layer-tag" id="heroLayer" style="display:none;">LAYER 1</span>
+          </div>
+        </div>
+        <div class="hero-active-list" id="heroActiveList">
+          <div class="hero-idle-msg">Nessun media in onda</div>
+        </div>
       </div>
-      <div class="hero-title" id="heroTitle">Nessun media in onda</div>
-      <div class="hero-progress-bg">
-        <div class="hero-progress-bar" id="heroProgressBar"></div>
+
+      <!-- 3 Stacked Layers (Tablet / PC Console View: L3 top -> L1 bottom) -->
+      <div class="layers-stack" id="layersStack">
+        <div class="layers-stack-hdr">● IN ONDA — 3 LAYER (L3 SOPRA → L1 SFONDO)</div>
+        <div class="mini-layer" id="miniL3">
+          <div class="mini-layer-top">
+            <span class="mini-layer-tag">L3</span>
+            <span class="mini-layer-title" id="miniTitle3">— Vuoto —</span>
+            <span class="mini-layer-time" id="miniTime3">--:--</span>
+          </div>
+          <div class="mini-layer-prog"><div class="mini-layer-bar" id="miniBar3"></div></div>
+        </div>
+        <div class="mini-layer" id="miniL2">
+          <div class="mini-layer-top">
+            <span class="mini-layer-tag">L2</span>
+            <span class="mini-layer-title" id="miniTitle2">— Vuoto —</span>
+            <span class="mini-layer-time" id="miniTime2">--:--</span>
+          </div>
+          <div class="mini-layer-prog"><div class="mini-layer-bar" id="miniBar2"></div></div>
+        </div>
+        <div class="mini-layer" id="miniL1">
+          <div class="mini-layer-top">
+            <span class="mini-layer-tag">L1</span>
+            <span class="mini-layer-title" id="miniTitle1">— Vuoto —</span>
+            <span class="mini-layer-time" id="miniTime1">--:--</span>
+          </div>
+          <div class="mini-layer-prog"><div class="mini-layer-bar" id="miniBar1"></div></div>
+        </div>
       </div>
-      <div class="hero-time-row">
-        <span id="heroTimeElapsed">00:00</span>
-        <span class="hero-time-countdown" id="heroTimeRemaining">--:--</span>
+
+      <!-- Next Standby Cue (distinct blue card for GO target) -->
+      <div class="standby-card" id="standbyCard">
+        <div class="standby-label">PROSSIMA AL GO</div>
+        <div class="standby-title" id="standbyTitle">— Nessuna cue —</div>
+      </div>
+
+      <!-- Thumb Dock (bottom on smartphone, bottom-right on tablet/PC) -->
+      <div class="thumb-dock">
+        <div class="controls-deck">
+          <button class="btn-go" id="btnGo" onclick="doAction('go')">
+            <span>▶ GO</span>
+            <span class="go-sub" id="goSubNext">Prossima: —</span>
+          </button>
+
+          <div class="sub-grid">
+            <button class="btn-sub" id="btnPause" onclick="doAction('pause_toggle')">
+              <span style="font-size: 14px;">⏸</span>
+              <span id="lblPause">PAUSA</span>
+            </button>
+            <button class="btn-sub" onclick="doAction('prev')">
+              <span style="font-size: 14px;">⏮</span>
+              <span>PREV</span>
+            </button>
+            <button class="btn-sub" onclick="doAction('next')">
+              <span style="font-size: 14px;">⏭</span>
+              <span>NEXT</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Separated Emergency PANIC (Hold 1s) -->
+        <div class="panic-wrap">
+          <button class="btn-sub panic" id="btnPanic" type="button" oncontextmenu="return false;">
+            <div class="panic-fill" id="panicFill"></div>
+            <div class="panic-content">
+              <span style="font-size: 14px;">🚨</span>
+              <span id="lblPanic">PANIC STOP</span>
+              <span class="panic-sub" id="lblPanicSub">TIENI 1s</span>
+            </div>
+          </button>
+        </div>
       </div>
     </div>
 
-    <!-- Next Standby Cue -->
-    <div class="standby-card" id="standbyCard">
-      <div class="standby-label">PROSSIMO IN STANDBY</div>
-      <div class="standby-title" id="standbyTitle">— Nessuna cue —</div>
-    </div>
-
-    <!-- Tactile Controls Deck -->
-    <div class="controls-deck">
-      <button class="btn-go" id="btnGo" onclick="doAction('go')">
-        <span>▶ GO</span>
-      </button>
-
-      <div class="sub-grid">
-        <button class="btn-sub" id="btnPause" onclick="doAction('pause_toggle')">
-          <span style="font-size: 14px;">⏸</span>
-          <span id="lblPause">PAUSA</span>
-        </button>
-        <button class="btn-sub" onclick="doAction('prev')">
-          <span style="font-size: 14px;">⏮</span>
-          <span>PREV</span>
-        </button>
-        <button class="btn-sub" onclick="doAction('next')">
-          <span style="font-size: 14px;">⏭</span>
-          <span>NEXT</span>
-        </button>
-        <button class="btn-sub panic" onclick="doAction('panic')">
-          <span style="font-size: 14px;">🚨</span>
-          <span>PANIC</span>
-        </button>
-      </div>
-    </div>
-
-    <!-- Scrollable Scaletta (Live Cue List) -->
+    <!-- Scrollable Scaletta (bottom on phone, full-height left column on tablet/PC) -->
     <div class="cuelist-container">
       <div class="cuelist-header">
         <span>SCALETTA LIVE</span>
@@ -753,46 +1130,101 @@ _HTML_PAGE = """<!DOCTYPE html>
       // 1. Show Title & Connection
       document.getElementById('showTitle').textContent = state.show_title || "Spettacolo";
 
-      // 2. In Onda / Live Hero Card
+      // 2. In Onda / Live Hero Card (Smartphone: shows one compact row per active layer)
       const hero = document.getElementById('heroCard');
-      const active = (state.active_cues && state.active_cues.length > 0) ? state.active_cues[0] : null;
+      const heroList = document.getElementById('heroActiveList');
+      const actives = (state.active_cues || []).filter(c => c && c.layer >= 1 && c.layer <= 3);
+      actives.sort((a, b) => b.layer - a.layer); // L3 -> L2 -> L1
 
-      if (active) {
+      if (actives.length > 0) {
         hero.classList.add('is-live');
-        if (state.is_paused || active.is_paused) {
-          hero.classList.add('is-paused');
-          document.getElementById('heroPhase').textContent = "IN PAUSA";
-        } else {
-          hero.classList.remove('is-paused');
-          document.getElementById('heroPhase').textContent = active.phase || "IN ONDA";
+        const allPaused = !!(state.is_paused || actives.every(c => c.is_paused));
+        hero.classList.toggle('is-paused', allPaused);
+        document.getElementById('heroPhase').textContent = allPaused
+          ? "IN PAUSA"
+          : (actives.length > 1 ? `IN ONDA (${actives.length})` : (actives[0].phase || "IN ONDA"));
+        if (heroList) {
+          heroList.innerHTML = actives.map(c => {
+            const p = !!(state.is_paused || c.is_paused);
+            const dur = Math.max(0.0, (c.end_sec || 0) - (c.start_sec || 0));
+            const elap = Math.max(0.0, (c.pos_sec || 0) - (c.start_sec || 0));
+            let pct = 100;
+            let tStr = p ? "⏸ PAUSA" : "LIVE";
+            if (dur > 0.05) {
+              const rem = Math.max(0.0, (c.end_sec || 0) - (c.pos_sec || 0));
+              pct = Math.min(100, Math.max(0, (elap / dur) * 100));
+              tStr = p ? `⏸ -${formatTime(rem)}` : `-${formatTime(rem)}`;
+            }
+            const safeTitle = escapeHtml(c.title || "Media Live");
+            return `<div class="hero-layer-row${p ? ' paused' : ''}">` +
+              `<span class="hlr-tag">L${c.layer}</span>` +
+              `<span class="hlr-title">${safeTitle}</span>` +
+              `<span class="hlr-time">${tStr}</span>` +
+              `<div class="hlr-bar" style="width:${pct.toFixed(1)}%"></div>` +
+              `</div>`;
+          }).join('');
         }
-
-        document.getElementById('heroLayer').textContent = `LAYER ${active.layer}`;
-        document.getElementById('heroTitle').textContent = active.title || "Media Live";
-
-        const dur = Math.max(0.1, active.end_sec - active.start_sec);
-        const elap = Math.max(0.0, active.pos_sec - active.start_sec);
-        const rem = Math.max(0.0, active.end_sec - active.pos_sec);
-        const pct = Math.min(100, Math.max(0, (elap / dur) * 100));
-
-        document.getElementById('heroProgressBar').style.width = `${pct.toFixed(1)}%`;
-        document.getElementById('heroTimeElapsed').textContent = formatTime(elap);
-        document.getElementById('heroTimeRemaining').textContent = `-${formatTime(rem)}`;
       } else {
         hero.classList.remove('is-live', 'is-paused');
         document.getElementById('heroPhase').textContent = "STANDBY";
-        document.getElementById('heroLayer').textContent = "LAYER 0";
-        document.getElementById('heroTitle').textContent = "Nessun media in onda";
-        document.getElementById('heroProgressBar').style.width = "0%";
-        document.getElementById('heroTimeElapsed').textContent = "00:00";
-        document.getElementById('heroTimeRemaining').textContent = "--:--";
+        if (heroList) {
+          heroList.innerHTML = '<div class="hero-idle-msg">Nessun media in onda</div>';
+        }
       }
 
-      // 3. Standby Card
+      // 2b. Stacked 3-Layer Console View (Tablet / PC) + L1/L2/L3 pills on Smartphone
+      const byLayer = {};
+      (state.active_cues || []).forEach(c => {
+        if (c && c.layer >= 1 && c.layer <= 3) byLayer[c.layer] = c;
+      });
+      for (const l of [3, 2, 1]) {
+        const pill = document.getElementById(`hlPill${l}`);
+        const item = byLayer[l];
+        if (pill) {
+          pill.classList.remove('on', 'paused');
+          if (item) {
+            const p = !!(state.is_paused || item.is_paused);
+            pill.classList.add(p ? 'paused' : 'on');
+          }
+        }
+        const card = document.getElementById(`miniL${l}`);
+        const titleEl = document.getElementById(`miniTitle${l}`);
+        const timeEl = document.getElementById(`miniTime${l}`);
+        const barEl = document.getElementById(`miniBar${l}`);
+        if (!card) continue;
+        if (item) {
+          card.classList.add('is-live');
+          const paused = !!(state.is_paused || item.is_paused);
+          card.classList.toggle('is-paused', paused);
+          titleEl.textContent = item.title || "In onda";
+          const dur = Math.max(0.0, (item.end_sec || 0) - (item.start_sec || 0));
+          const elap = Math.max(0.0, (item.pos_sec || 0) - (item.start_sec || 0));
+          if (dur > 0.05) {
+            const rem = Math.max(0.0, (item.end_sec || 0) - (item.pos_sec || 0));
+            const pct = Math.min(100, Math.max(0, (elap / dur) * 100));
+            barEl.style.width = `${pct.toFixed(1)}%`;
+            timeEl.textContent = paused ? `⏸ -${formatTime(rem)}` : `-${formatTime(rem)}`;
+          } else {
+            barEl.style.width = "100%";
+            timeEl.textContent = paused ? "⏸ PAUSA" : "LIVE";
+          }
+        } else {
+          card.classList.remove('is-live', 'is-paused');
+          titleEl.textContent = "— Vuoto —";
+          timeEl.textContent = "--:--";
+          barEl.style.width = "0%";
+        }
+      }
+
+      // 3. Standby Card & Smartphone GO button subtitle
+      const goSub = document.getElementById('goSubNext');
       if (state.standby_cue) {
-        document.getElementById('standbyTitle').textContent = `${state.standby_cue.ref} · ${state.standby_cue.name}`;
+        const nextText = `${state.standby_cue.ref} · ${state.standby_cue.name}`;
+        document.getElementById('standbyTitle').textContent = nextText;
+        if (goSub) goSub.textContent = `Prossima: ${nextText}`;
       } else {
         document.getElementById('standbyTitle').textContent = "— Fine Scaletta —";
+        if (goSub) goSub.textContent = "Fine scaletta";
       }
 
       // 4. Pause button status
@@ -975,6 +1407,57 @@ _HTML_PAGE = """<!DOCTYPE html>
           document.getElementById('pinErr').textContent = "Errore di connessione alla regia";
         });
     }
+
+    // Hold-to-Confirm (1.0 s) on PANIC button to prevent accidental taps
+    (function setupPanicHold() {
+      const btn = document.getElementById('btnPanic');
+      const fill = document.getElementById('panicFill');
+      const sub = document.getElementById('lblPanicSub');
+      if (!btn || !fill || !sub) return;
+      const HOLD_MS = 1000;
+      let startTs = 0;
+      let rafId = 0;
+      let holding = false;
+
+      function cancelHold() {
+        holding = false;
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        btn.classList.remove('is-holding');
+        fill.style.width = '0%';
+        sub.textContent = 'TIENI 1s';
+      }
+
+      function tick(now) {
+        if (!holding) return;
+        const elapsed = now - startTs;
+        const pct = Math.min(100, (elapsed / HOLD_MS) * 100);
+        fill.style.width = pct.toFixed(1) + '%';
+        const rem = Math.max(0, (HOLD_MS - elapsed) / 1000);
+        sub.textContent = rem.toFixed(1) + 's';
+        if (elapsed >= HOLD_MS) {
+          cancelHold();
+          doAction('panic');
+          return;
+        }
+        rafId = requestAnimationFrame(tick);
+      }
+
+      btn.addEventListener('pointerdown', (e) => {
+        if (e.button !== undefined && e.button !== 0) return;
+        e.preventDefault();
+        holding = true;
+        startTs = performance.now();
+        btn.classList.add('is-holding');
+        vibrate(15);
+        rafId = requestAnimationFrame(tick);
+      });
+      btn.addEventListener('pointerup', cancelHold);
+      btn.addEventListener('pointerleave', cancelHold);
+      btn.addEventListener('pointercancel', cancelHold);
+    })();
 
     // Initial check
     const statusUrl = currentPin ? `/api/status?pin=${encodeURIComponent(currentPin)}` : '/api/status';

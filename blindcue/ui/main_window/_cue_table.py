@@ -147,7 +147,7 @@ class _CueTableMixin:
         conflict = self._layer_conflicts.get(cue.cue_id)
         conflict_txt = conflict.reason if conflict else ""
 
-        item_name.setData(ROLE_MEDIA_TYPE, cue.media_type.value)
+        item_name.setData(ROLE_MEDIA_TYPE, "TEXT" if cue.text_spec else cue.media_type.value)
         item_name.setData(ROLE_LAYER, cue.layer)
         item_name.setData(ROLE_OUTPUT_TARGET, getattr(cue, "output_target", "A"))
         item_name.setData(ROLE_LAYER_CONFLICT, conflict_txt)

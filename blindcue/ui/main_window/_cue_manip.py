@@ -38,8 +38,9 @@ class _CueManipMixin:
             cue.layer = 2
         self._append_new_cue(cue)
 
-    def _append_new_cue(self, cue: Cue) -> None:
-        """Validate *cue*, insert it after the selected one, select it and record undo.
+    def _append_new_cue(self, cue: Cue, *, at_top: bool = False) -> None:
+        """Validate *cue*, insert it after the selected one (or at top if *at_top*),
+        select it and record undo.
 
         See ``insert_position``: a cue tied to the next one (Simultaneous,
         Auto-GO, a group) gets the new cue after the end of its chain or group.
@@ -52,9 +53,14 @@ class _CueManipMixin:
         if self._undo.is_debounce_active():
             self._commit_undo_point()
         cue.status = CueStatus.LOADED
-        sel_row = self._anchor_row_and_cue()[0] if self._selected_rows() else -1
-        pos, parent_id = insert_position(self._cues, sel_row)
-        cue.parent_id = parent_id
+        if at_top:
+            sel_row = -1
+            pos = 0
+            cue.parent_id = None
+        else:
+            sel_row = self._anchor_row_and_cue()[0] if self._selected_rows() else -1
+            pos, parent_id = insert_position(self._cues, sel_row)
+            cue.parent_id = parent_id
         self._cues.insert(pos, cue)
         self._refresh_cue_list()
         self._cue_list.setCurrentRow(pos)

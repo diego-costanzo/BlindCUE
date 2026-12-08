@@ -296,6 +296,7 @@ class _MenuMixin:
         self._inspector.scan_loudness_requested.connect(self._on_scan_loudness_requested)
         self._inspector.normalize_cue_toggled.connect(self._on_normalize_cue_toggled)
         self._inspector.optimize_dynamics_requested.connect(self._on_optimize_dynamics_requested)
+        self._inspector.cancel_dynamics_requested.connect(self._on_cancel_dynamics_requested)
         self._inspector.restore_original_requested.connect(self._on_restore_original_requested)
         self._inspector.open_surface_mapping_requested.connect(self._open_surface_mapping_dialog)
         self._inspector.mask_edit_requested.connect(self._on_mask_edit_requested)

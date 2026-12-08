@@ -62,6 +62,7 @@ class _LiveLayerBar(QWidget):
         self._is_live: bool = False
         self._cue_id: int = -1
         self._media_type: MediaType | None = None
+        self._is_text_cue: bool = False
         self._title: str = ""
         self._q_label: str = ""
         self._pos_sec: float = 0.0
@@ -233,6 +234,7 @@ class _LiveLayerBar(QWidget):
         self._phase = ""
         self._cue_id = cue.cue_id
         self._media_type = cue.media_type
+        self._is_text_cue = bool(getattr(cue, "text_spec", None))
         self._title = cue.name
         self._q_label = cue.q_label
         if not same_live:
@@ -294,6 +296,7 @@ class _LiveLayerBar(QWidget):
         self._is_live = True
         self._cue_id = cue.cue_id
         self._media_type = cue.media_type
+        self._is_text_cue = bool(getattr(cue, "text_spec", None))
         self._title = cue.name
         self._q_label = cue.q_label
         self._phase = phase
@@ -315,6 +318,7 @@ class _LiveLayerBar(QWidget):
         self._cue_id = -1
         self._phase = ""
         self._media_type = None
+        self._is_text_cue = False
         self._title = ""
         self._q_label = ""
         self._pos_sec = 0.0
@@ -521,7 +525,14 @@ class _LiveLayerBar(QWidget):
             )
 
         # Centered cue title elided safely between timers
-        mtag = self._media_type.value if self._media_type else "LIVE"
+        if self._is_text_cue:
+            mtag = "TESTO"
+        elif self._media_type == MediaType.IMAGE:
+            mtag = "IMMAGINE"
+        elif self._media_type is not None:
+            mtag = self._media_type.value
+        else:
+            mtag = "LIVE"
         q_part = f"{self._q_label} • " if self._q_label else ""
         pause_prefix = "⏸ " if self._is_paused else ""
         raw_title = f"{pause_prefix}[{mtag}] {q_part}{self._title}"

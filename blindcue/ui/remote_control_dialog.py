@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import shutil
+import sys
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -17,6 +19,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
@@ -28,6 +31,76 @@ from services.remote_manager import RemoteManager
 logger = logging.getLogger("blindcue.remote_ui")
 
 
+def firewall_hint_parts(
+    web_port: int,
+    osc_port: int,
+    *,
+    platform: str | None = None,
+    has_firewalld: bool | None = None,
+    has_ufw: bool | None = None,
+) -> tuple[str, str]:
+    """Return ``(description_html, terminal_command)`` for the current OS firewall."""
+    plat = (platform or sys.platform).lower()
+    if plat.startswith("linux"):
+        fw_d = bool(shutil.which("firewall-cmd")) if has_firewalld is None else has_firewalld
+        fw_u = bool(shutil.which("ufw")) if has_ufw is None else has_ufw
+        if fw_d:
+            return (
+                "Se lo smartphone non si collega, copia e incolla questo comando nel terminale "
+                "(apre le porte solo sulla rete locale; aggiungi <code>--permanent</code> per renderle fisse):",
+                f"sudo firewall-cmd --add-port={web_port}/tcp --add-port={osc_port}/udp",
+            )
+        if fw_u:
+            return (
+                "Se lo smartphone non si collega, copia e incolla questo comando nel terminale "
+                "(consente le porte sulla rete locale):",
+                f"sudo ufw allow {web_port}/tcp && sudo ufw allow {osc_port}/udp",
+            )
+        return (
+            f"Se lo smartphone non si collega, consenti in ingresso sulla rete locale le porte "
+            f"<b>{web_port}/TCP</b> (Web) e <b>{osc_port}/UDP</b> (OSC) nel firewall di sistema.",
+            "",
+        )
+    if plat == "win32":
+        return (
+            f"Se lo smartphone non si collega, clicca <b>Consenti accesso</b> su <b>Reti private</b> "
+            f"oppure apri in ingresso <b>{web_port}/TCP</b> e <b>{osc_port}/UDP</b> in Windows Defender Firewall.",
+            "",
+        )
+    if plat == "darwin":
+        return (
+            f"Se lo smartphone non si collega, clicca <b>Consenti</b> sull'avviso di rete oppure abilita BlindCUE "
+            f"in <b>Impostazioni di Sistema → Rete → Firewall</b> (porte <b>{web_port}/TCP</b> e <b>{osc_port}/UDP</b>).",
+            "",
+        )
+    return (
+        f"Se lo smartphone non si collega, consenti in ingresso sulla LAN le porte "
+        f"<b>{web_port}/TCP</b> (Web) e <b>{osc_port}/UDP</b> (OSC).",
+        "",
+    )
+
+
+def firewall_hint_html(
+    web_port: int,
+    osc_port: int,
+    *,
+    platform: str | None = None,
+    has_firewalld: bool | None = None,
+    has_ufw: bool | None = None,
+) -> str:
+    """Return a single-string HTML firewall hint (kept for compatibility/tests)."""
+    desc, cmd = firewall_hint_parts(
+        web_port,
+        osc_port,
+        platform=platform,
+        has_firewalld=has_firewalld,
+        has_ufw=has_ufw,
+    )
+    if cmd:
+        return f"🧱 {desc} <code>{cmd}</code>"
+    return f"🧱 {desc}"
+
+
 class RemoteControlDialog(QDialog):
     """Setup, PIN Security, and Live Monitor dialog for LAN Web Remote, Director Monitor, and OSC automation."""
 
@@ -36,8 +109,8 @@ class RemoteControlDialog(QDialog):
         super().__init__(parent)
         self._remote_mgr = remote_mgr
         self.setWindowTitle("📡 Controllo Remoto LAN (Web & OSC) — BlindCUE")
-        self.resize(880, 710)
-        self.setMinimumSize(840, 660)
+        self.resize(900, 730)
+        self.setMinimumSize(860, 680)
 
         self._build_ui()
         self._pin_debounce_timer = QTimer(self)
@@ -97,8 +170,8 @@ class RemoteControlDialog(QDialog):
                 background-color: #151d2c;
                 border: 1px solid #283548;
                 border-radius: 8px;
-                margin-top: 12px;
-                padding: 12px;
+                margin-top: 14px;
+                padding: 16px 12px 10px 12px;
                 font-weight: bold;
                 font-size: 11px;
                 color: #38bdf8;
@@ -383,10 +456,15 @@ class RemoteControlDialog(QDialog):
         """)
         feat_lay = QVBoxLayout(features_box)
         feat_lay.setSpacing(4)
-        feat_lay.addWidget(QLabel("✅ <b>Pulsante GO tattile gigante</b> con vibrazione aptica"))
-        feat_lay.addWidget(QLabel("✅ <b>Monitor Cue in onda</b> con barra countdown in tempo reale"))
-        feat_lay.addWidget(QLabel("✅ <b>Pulsanti di emergenza:</b> Pausa/Riprendi, Blackout e PANIC 0ms"))
-        feat_lay.addWidget(QLabel("✅ <b>Scaletta completa:</b> navigazione rapida e lancio diretto [ ▶ GO ] per singola Cue"))
+        for line in (
+            "✅ <b>Pulsante GO tattile gigante</b> con vibrazione aptica",
+            "✅ <b>Monitor Cue in onda</b> con barra countdown in tempo reale",
+            "✅ <b>Pulsanti di emergenza:</b> Pausa/Riprendi e PANIC 0ms (tieni premuto 1s)",
+            "✅ <b>Scaletta completa:</b> navigazione rapida e lancio diretto [ ▶ GO ] per singola Cue",
+        ):
+            lbl = QLabel(line)
+            lbl.setWordWrap(True)
+            feat_lay.addWidget(lbl)
         info_lay.addWidget(features_box)
 
         # URL row
@@ -410,6 +488,60 @@ class RemoteControlDialog(QDialog):
         url_row.addWidget(self.btn_open_op)
 
         info_lay.addLayout(url_row)
+
+        # Compact OS-Specific Firewall Box (same as OSC tab, directly visible in Operator tab)
+        fw_op_box = QFrame()
+        fw_op_box.setObjectName("op_fw_card")
+        fw_op_box.setStyleSheet("""
+            QFrame#op_fw_card {
+                background-color: #0b1120;
+                border: 1px dashed #334d6e;
+                border-radius: 8px;
+                padding: 8px 10px;
+            }
+            QFrame#op_fw_card QLabel {
+                background: transparent;
+                border: none;
+            }
+        """)
+        fw_op_lay = QVBoxLayout(fw_op_box)
+        fw_op_lay.setContentsMargins(0, 0, 0, 0)
+        fw_op_lay.setSpacing(5)
+
+        lbl_fw_op_title = QLabel("🧱 <b>Firewall di sistema (Rete Locale):</b>")
+        lbl_fw_op_title.setStyleSheet("font-size: 11px; color: #38bdf8; background: transparent;")
+        fw_op_lay.addWidget(lbl_fw_op_title)
+
+        self.lbl_firewall_hint_op = QLabel()
+        self.lbl_firewall_hint_op.setWordWrap(True)
+        self.lbl_firewall_hint_op.setTextFormat(Qt.TextFormat.RichText)
+        self.lbl_firewall_hint_op.setStyleSheet("font-size: 10px; color: #cbd5e1; background: transparent;")
+        fw_op_lay.addWidget(self.lbl_firewall_hint_op)
+
+        self._fw_cmd_row_op = QWidget()
+        self._fw_cmd_row_op.setStyleSheet("background: transparent;")
+        cmd_op_lay = QHBoxLayout(self._fw_cmd_row_op)
+        cmd_op_lay.setContentsMargins(0, 2, 0, 0)
+        cmd_op_lay.setSpacing(8)
+
+        self.txt_firewall_cmd_op = QLineEdit()
+        self.txt_firewall_cmd_op.setReadOnly(True)
+        self.txt_firewall_cmd_op.setFixedHeight(28)
+        self.txt_firewall_cmd_op.setStyleSheet(
+            "QLineEdit { background-color: #060a12; color: #38bdf8; border: 1px solid #334155; "
+            "border-radius: 5px; padding: 2px 8px; font-family: monospace; font-size: 11px; }"
+        )
+        cmd_op_lay.addWidget(self.txt_firewall_cmd_op, stretch=1)
+
+        self.btn_copy_fw_op = QPushButton("📋 Copia comando")
+        self.btn_copy_fw_op.setFixedHeight(28)
+        self.btn_copy_fw_op.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_copy_fw_op.clicked.connect(lambda: self._copy_firewall_cmd(self.btn_copy_fw_op))
+        cmd_op_lay.addWidget(self.btn_copy_fw_op)
+
+        fw_op_lay.addWidget(self._fw_cmd_row_op)
+        info_lay.addWidget(fw_op_box)
+
         info_lay.addStretch()
         lay.addLayout(info_lay, stretch=1)
 
@@ -446,7 +578,7 @@ class RemoteControlDialog(QDialog):
         info_lay = QVBoxLayout()
         info_lay.setSpacing(8)
 
-        lbl_dir_title = QLabel("👁️ MONITOR REGISTA && DIRETTORE DI SCENA (SOLA LETTURA)")
+        lbl_dir_title = QLabel("👁️ MONITOR REGISTA & DIRETTORE DI SCENA (SOLA LETTURA)")
         lbl_dir_title.setStyleSheet("font-size: 14px; font-weight: 800; color: #c084fc; background: transparent;")
         info_lay.addWidget(lbl_dir_title)
 
@@ -477,10 +609,15 @@ class RemoteControlDialog(QDialog):
         """)
         feat_lay = QVBoxLayout(features_box)
         feat_lay.setSpacing(4)
-        feat_lay.addWidget(QLabel("👁️ <b>Panoramica 3 Layer Live:</b> stato simultaneo di Layer 1 (Fondo), Layer 2 (Medio) e Layer 3 (Overlay)"))
-        feat_lay.addWidget(QLabel("👁️ <b>Prossimo Lancio in Standby:</b> Q in attesa, destinazione layer, fade e tempi di transizione"))
-        feat_lay.addWidget(QLabel("👁️ <b>Scaletta Dinamica Completa:</b> stato live, tipi media, tempi ed avanzamento"))
-        feat_lay.addWidget(QLabel("🔒 <b style='color:#f87171;'>Zero comandi e zero click:</b> nessun pulsante interattivo, nessun rischio di errore accidentale"))
+        for line in (
+            "👁️ <b>Panoramica 3 Layer Live:</b> stato simultaneo di Layer 1 (Fondo), Layer 2 (Medio) e Layer 3 (Overlay)",
+            "👁️ <b>Prossimo Lancio in Standby:</b> Q in attesa, destinazione layer, fade e tempi di transizione",
+            "👁️ <b>Scaletta Dinamica Completa:</b> stato live, tipi media, tempi ed avanzamento",
+            "🔒 <b style='color:#f87171;'>Zero comandi e zero click:</b> nessun pulsante interattivo, nessun rischio di errore accidentale",
+        ):
+            lbl = QLabel(line)
+            lbl.setWordWrap(True)
+            feat_lay.addWidget(lbl)
         info_lay.addWidget(features_box)
 
         # URL row
@@ -495,7 +632,7 @@ class RemoteControlDialog(QDialog):
         self.lbl_url_dir.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         url_row.addWidget(self.lbl_url_dir, stretch=1)
 
-        self.btn_copy_dir = QPushButton("📋 Copia Link Monitor")
+        self.btn_copy_dir = QPushButton("📋 Copia Link")
         self.btn_copy_dir.clicked.connect(self._copy_dir_url)
         url_row.addWidget(self.btn_copy_dir)
 
@@ -532,7 +669,7 @@ class RemoteControlDialog(QDialog):
         lbl_g1.setStyleSheet("font-size: 10px; color: #cbd5e1; line-height: 1.3; background: transparent;")
         guide_lay.addWidget(lbl_g1)
 
-        lbl_g2 = QLabel("2. <b>Via Messaggio / WhatsApp / Email:</b> Clicca su <b>[ 📋 Copia Link Monitor ]</b> e incollaglielo in chat. Il link copiato include già il token PIN autorizzato: al regista basterà toccare il link per entrare subito senza digitare nulla!")
+        lbl_g2 = QLabel("2. <b>Via Messaggio / WhatsApp / Email:</b> Clicca su <b>[ 📋 Copia Link ]</b> e incollaglielo in chat. Il link copiato include già il token PIN autorizzato: al regista basterà toccare il link per entrare subito senza digitare nulla!")
         lbl_g2.setWordWrap(True)
         lbl_g2.setStyleSheet("font-size: 10px; color: #cbd5e1; line-height: 1.3; background: transparent;")
         guide_lay.addWidget(lbl_g2)
@@ -542,26 +679,42 @@ class RemoteControlDialog(QDialog):
         lay.addLayout(info_lay, stretch=1)
 
     def _build_osc_tab(self) -> None:
-        """Build UI for OSC & Ports Configuration."""
-        lay = QVBoxLayout(self.tab_osc)
+        """Build UI for OSC, Network Ports & OS-specific Firewall setup."""
+        outer = QVBoxLayout(self.tab_osc)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+
+        container = QWidget()
+        container.setStyleSheet("background: transparent;")
+        lay = QVBoxLayout(container)
+        lay.setContentsMargins(2, 2, 6, 4)
         lay.setSpacing(10)
 
-        # Configuration Box
-        grp_cfg = QGroupBox("⚙ CONFIGURAZIONE PORTE DI RETE && PROTOCOLLI")
+        # 1. Ports & Protocols Box
+        grp_cfg = QGroupBox("⚙ PORTE DI RETE && PROTOCOLLI")
         cfg_lay = QGridLayout(grp_cfg)
-        cfg_lay.setSpacing(8)
+        cfg_lay.setHorizontalSpacing(10)
+        cfg_lay.setVerticalSpacing(8)
 
         self.chk_web = QCheckBox("Abilita Servizio Web (Telecomando && Monitor Regia)")
         self.chk_web.setChecked(self._remote_mgr._web_enabled)
         self.chk_web.toggled.connect(self._remote_mgr.set_web_enabled)
         cfg_lay.addWidget(self.chk_web, 0, 0)
 
-        self.spin_web_port = QSpinBox()
-        self.spin_web_port.setRange(1024, 65535)
-        self.spin_web_port.setValue(self._remote_mgr.get_web_port())
         lbl_pw = QLabel("Porta Web:")
         lbl_pw.setStyleSheet("background: transparent; color: #cbd5e1; font-weight: bold;")
-        cfg_lay.addWidget(lbl_pw, 0, 1)
+        cfg_lay.addWidget(lbl_pw, 0, 1, Qt.AlignmentFlag.AlignRight)
+
+        self.spin_web_port = QSpinBox()
+        self.spin_web_port.setRange(1024, 65535)
+        self.spin_web_port.setFixedWidth(96)
+        self.spin_web_port.setFixedHeight(28)
+        self.spin_web_port.setValue(self._remote_mgr.get_web_port())
+        self.spin_web_port.valueChanged.connect(self._refresh_firewall_boxes)
         cfg_lay.addWidget(self.spin_web_port, 0, 2)
 
         self.chk_osc = QCheckBox("Abilita Server OSC UDP")
@@ -569,29 +722,72 @@ class RemoteControlDialog(QDialog):
         self.chk_osc.toggled.connect(self._remote_mgr.set_osc_enabled)
         cfg_lay.addWidget(self.chk_osc, 1, 0)
 
-        self.spin_osc_port = QSpinBox()
-        self.spin_osc_port.setRange(1024, 65535)
-        self.spin_osc_port.setValue(self._remote_mgr.get_osc_port())
         lbl_po = QLabel("Porta OSC UDP:")
         lbl_po.setStyleSheet("background: transparent; color: #cbd5e1; font-weight: bold;")
-        cfg_lay.addWidget(lbl_po, 1, 1)
+        cfg_lay.addWidget(lbl_po, 1, 1, Qt.AlignmentFlag.AlignRight)
+
+        self.spin_osc_port = QSpinBox()
+        self.spin_osc_port.setRange(1024, 65535)
+        self.spin_osc_port.setFixedWidth(96)
+        self.spin_osc_port.setFixedHeight(28)
+        self.spin_osc_port.setValue(self._remote_mgr.get_osc_port())
+        self.spin_osc_port.valueChanged.connect(self._refresh_firewall_boxes)
         cfg_lay.addWidget(self.spin_osc_port, 1, 2)
 
-        self.btn_apply_ports = QPushButton("🔄 Applica Nuove Porte")
-        self.btn_apply_ports.setStyleSheet("background-color: #0284c7; color: #ffffff; font-weight: bold;")
+        self.btn_apply_ports = QPushButton("🔄 Applica Porte")
+        self.btn_apply_ports.setFixedWidth(150)
+        self.btn_apply_ports.setFixedHeight(28)
+        self.btn_apply_ports.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_apply_ports.clicked.connect(self._apply_ports)
-        cfg_lay.addWidget(self.btn_apply_ports, 2, 0, 1, 3)
+        cfg_lay.addWidget(self.btn_apply_ports, 2, 2, Qt.AlignmentFlag.AlignRight)
+        cfg_lay.setColumnStretch(0, 1)
 
         lay.addWidget(grp_cfg)
 
-        # OSC Commands Cheat Sheet
+        # 2. OS-Specific Firewall Box (with copyable terminal command)
+        grp_fw = QGroupBox("🧱 FIREWALL DI SISTEMA (RETE LOCALE)")
+        fw_lay = QVBoxLayout(grp_fw)
+        fw_lay.setSpacing(6)
+
+        self.lbl_firewall_hint = QLabel()
+        self.lbl_firewall_hint.setWordWrap(True)
+        self.lbl_firewall_hint.setTextFormat(Qt.TextFormat.RichText)
+        self.lbl_firewall_hint.setStyleSheet("font-size: 11px; color: #cbd5e1; font-weight: normal; background: transparent;")
+        fw_lay.addWidget(self.lbl_firewall_hint)
+
+        self._fw_cmd_row = QWidget()
+        self._fw_cmd_row.setStyleSheet("background: transparent;")
+        cmd_lay = QHBoxLayout(self._fw_cmd_row)
+        cmd_lay.setContentsMargins(0, 2, 0, 0)
+        cmd_lay.setSpacing(8)
+
+        self.txt_firewall_cmd = QLineEdit()
+        self.txt_firewall_cmd.setReadOnly(True)
+        self.txt_firewall_cmd.setFixedHeight(30)
+        self.txt_firewall_cmd.setStyleSheet(
+            "QLineEdit { background-color: #060a12; color: #38bdf8; border: 1px solid #334155; "
+            "border-radius: 5px; padding: 3px 8px; font-family: monospace; font-size: 11px; }"
+        )
+        cmd_lay.addWidget(self.txt_firewall_cmd, stretch=1)
+
+        self.btn_copy_fw = QPushButton("📋 Copia comando")
+        self.btn_copy_fw.setFixedHeight(30)
+        self.btn_copy_fw.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_copy_fw.clicked.connect(lambda: self._copy_firewall_cmd(self.btn_copy_fw))
+        cmd_lay.addWidget(self.btn_copy_fw)
+
+        fw_lay.addWidget(self._fw_cmd_row)
+        lay.addWidget(grp_fw)
+
+        # 3. OSC Commands Cheat Sheet
         grp_osc = QGroupBox("🎛 PRONTUARIO COMANDI OSC (QLab / Mixer Luci / TouchOSC)")
         osc_lay = QVBoxLayout(grp_osc)
         osc_lay.setSpacing(4)
 
         self.lbl_osc_cheat = QLabel()
+        self.lbl_osc_cheat.setWordWrap(True)
         self.lbl_osc_cheat.setTextFormat(Qt.TextFormat.RichText)
-        self.lbl_osc_cheat.setStyleSheet("font-size: 11px; line-height: 1.3; background: transparent;")
+        self.lbl_osc_cheat.setStyleSheet("font-size: 11px; line-height: 1.35; font-weight: normal; background: transparent;")
         self.lbl_osc_cheat.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         osc_lay.addWidget(self.lbl_osc_cheat)
 
@@ -600,12 +796,27 @@ class RemoteControlDialog(QDialog):
         self.lbl_last_cmd = QLabel("Ultima attività: Nessun comando ricevuto")
         self.lbl_last_cmd.setStyleSheet("font-size: 11px; color: #94a3b8; font-style: italic; background: transparent;")
         lay.addWidget(self.lbl_last_cmd)
-
         lay.addStretch()
+
+        scroll.setWidget(container)
+        outer.addWidget(scroll)
+
+    def _refresh_firewall_boxes(self, *_args) -> None:
+        """Keep both firewall command boxes synced with the selected Web/OSC ports."""
+        w_port = self.spin_web_port.value()
+        o_port = self.spin_osc_port.value()
+        fw_desc, fw_cmd = firewall_hint_parts(w_port, o_port)
+        self.lbl_firewall_hint.setText(fw_desc)
+        self.txt_firewall_cmd.setText(fw_cmd)
+        self._fw_cmd_row.setVisible(bool(fw_cmd))
+        self.lbl_firewall_hint_op.setText(fw_desc)
+        self.txt_firewall_cmd_op.setText(fw_cmd)
+        self._fw_cmd_row_op.setVisible(bool(fw_cmd))
 
     def _update_display(self) -> None:
         web_ok = self._remote_mgr.is_web_active()
         osc_ok = self._remote_mgr.is_osc_active()
+        self._refresh_firewall_boxes()
 
         if web_ok or osc_ok:
             pin_badge = f" [PIN {self._remote_mgr.get_pin()}]" if self._remote_mgr.is_pin_enabled() else ""
@@ -736,11 +947,18 @@ class RemoteControlDialog(QDialog):
     def _open_op_browser(self) -> None:
         QDesktopServices.openUrl(QUrl(self._remote_mgr.get_qr_url()))
 
+    def _copy_firewall_cmd(self, button: QPushButton | None = None) -> None:
+        cmd = self.txt_firewall_cmd.text().strip()
+        clipboard = QApplication.clipboard()
+        if clipboard and cmd:
+            clipboard.setText(cmd)
+            self._flash_button_text(button or self.btn_copy_fw, "✓ Copiato!", "📋 Copia comando")
+
     def _copy_dir_url(self) -> None:
         clipboard = QApplication.clipboard()
         if clipboard:
             clipboard.setText(self._remote_mgr.get_monitor_qr_url())
-            self._flash_button_text(self.btn_copy_dir, "✓ Copiato!", "📋 Copia Link Monitor")
+            self._flash_button_text(self.btn_copy_dir, "✓ Copiato!", "📋 Copia Link")
 
     def _open_dir_browser(self) -> None:
         QDesktopServices.openUrl(QUrl(self._remote_mgr.get_monitor_qr_url()))

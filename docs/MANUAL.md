@@ -336,7 +336,7 @@ Quattro schede, che cambiano in base al tipo di cue:
 - **Superficie** di destinazione (vedi §11).
 - **Loop** e numero di ripetizioni.
 
-#### 🎵 Audio · Tagli
+#### 🎵 Audio
 
 - **Volume** della cue.
 - **IN / OUT** del media.

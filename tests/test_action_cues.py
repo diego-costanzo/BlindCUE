@@ -813,3 +813,34 @@ def test_action_done_reports_nothing_to_do(window):
     window._cues = [act]
     window.action_cue_done(act, [])
     assert "niente da fare" in window._status_label.text() or "nic" in window._status_label.text()
+
+
+def test_add_checklist_inserts_at_top_auto_shows_in_live_with_green_check(window):
+    # Pre-populate cue list with two cues and select the last one
+    c1 = _media(101, layer=1)
+    c2 = _media(102, layer=2)
+    window._cues = [c1, c2]
+    window._refresh_cue_list()
+    window._cue_list.setCurrentRow(1)
+
+    window._on_add_action_cue(ACTION_CHECKLIST)
+    # Checklist must be inserted automatically at index 0 (top of cue list, root level)
+    assert len(window._cues) == 3
+    chk = window._cues[0]
+    assert chk.media_type == MediaType.ACTION
+    assert chk.action_spec.get("kind") == ACTION_CHECKLIST
+    assert chk.parent_id is None
+    assert window._cue_list.currentRow() == 0
+
+    # Entering LIVE immediately shows the checklist without pressing GO
+    banner = window._note_banner
+    banner.dismiss()
+    window.set_live_mode(False)
+    window.set_live_mode(True)
+    assert banner.is_shown() is True
+    assert banner.is_checklist() is True
+    assert banner.cue_id() == chk.cue_id
+    # Green checked indicator style
+    assert "#16a34a" in banner.styleSheet()
+    window.set_live_mode(False)
+    banner.dismiss()

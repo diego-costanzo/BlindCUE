@@ -713,7 +713,7 @@ class SurfaceMappingDialog(QDialog):
 
         self.setWindowTitle("BlindCue – Studio Superfici di Proiezione, Mapping & Maschere")
         self.setMinimumSize(1080, 720)
-        self.resize(1180, 760)
+        self.resize(1260, 780)
 
         self._build_ui()
         self._refresh_surface_list()
@@ -1203,11 +1203,11 @@ class SurfaceMappingDialog(QDialog):
 
         left_lay.addWidget(span_frame)
 
-        # Wrap left panel in resilient ScrollArea
+        # Wrap left panel in resilient ScrollArea (wide enough so no spinbox/button is clipped)
         scroll_area = QScrollArea()
         scroll_area.setWidgetResizable(True)
-        scroll_area.setFixedWidth(380)
-        scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll_area.setFixedWidth(470)
+        scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         scroll_area.setStyleSheet("QScrollArea { background: #0f172a; border: 1px solid #334155; border-radius: 8px; }")
         scroll_area.setWidget(left_panel)
@@ -1221,6 +1221,7 @@ class SurfaceMappingDialog(QDialog):
         right_panel.addWidget(self.canvas)
 
         hint_lbl = QLabel("💡 Mouse: trascina i vertici o il riquadro. Trascina direttamente il buco sul canvas. Bordo Guida: proietta il contorno esatto sul palco per allinearlo al millimetro.")
+        hint_lbl.setWordWrap(True)
         hint_lbl.setStyleSheet("font-size: 11px; color: #94a3b8; font-style: italic;")
         right_panel.addWidget(hint_lbl)
 

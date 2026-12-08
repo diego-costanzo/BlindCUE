@@ -276,10 +276,12 @@ class InstallerWindow:
 
     # ── azioni ───────────────────────────────────────────────────────────────
     def start_install(self) -> None:
+        self._last_mode = "install"
         extra = ["/yes"] if self.platform == "windows" else ["--yes"]
         self._run(extra, "Installazione in corso — non chiudere la finestra.")
 
     def start_check(self) -> None:
+        self._last_mode = "check"
         extra = ["/check"] if self.platform == "windows" else ["--check"]
         self._run(extra, "Verifica dei requisiti in corso.")
 
@@ -382,6 +384,29 @@ class InstallerWindow:
         self.running = False
         self.btn_check.configure(state="normal")
         self.btn_later.configure(state="normal", text="Chiudi")
+        is_check = getattr(self, "_last_mode", "install") == "check"
+        installed = installer_core.is_installed(self.platform)
+
+        if is_check:
+            install_label = "Aggiorna BlindCue" if installed else "Installa BlindCue"
+            self.btn_install.configure(
+                text=install_label, state="normal", bg=ACCENT, fg=BG,
+                command=self.start_install,
+            )
+            if installed:
+                self.btn_remove.pack(side="left", padx=(8, 0))
+            if exit_code == 0:
+                self.progress.configure(value=self.progress.cget("maximum"))
+                self.status.configure(
+                    text="Verifica requisiti completata — pronto per l'installazione.", fg=OK_COLOR
+                )
+            elif exit_code == 130:
+                self.status.configure(text="Verifica annullata.", fg=WARN_COLOR)
+            else:
+                self.status.configure(
+                    text="Verifica requisiti: controlla gli avvisi nel log sopra.", fg=ERR_COLOR
+                )
+            return
 
         if exit_code == 0:
             self.progress.configure(value=self.progress.cget("maximum"))
@@ -391,7 +416,7 @@ class InstallerWindow:
                 text="Avvia BlindCue", state="normal", bg=OK_COLOR, fg=BG,
                 command=self.launch_now,
             )
-            if installer_core.is_installed(self.platform):
+            if installed:
                 self.btn_remove.pack(side="left", padx=(8, 0))
         elif exit_code == 130:
             self.status.configure(text="Installazione annullata.", fg=WARN_COLOR)

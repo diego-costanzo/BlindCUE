@@ -649,10 +649,26 @@ def main() -> int:
         if expected_gen is not None and layer_fire_gen.get(layer) != expected_gen:
             return
         cue = _resolve_current_cue(cue)
+        will_follow = _follows_on_its_own(cue)
+        preserve_for_crossfade = False
+        if will_follow:
+            next_idx = ShowEngine.auto_follow_target(
+                main_win._cues, cue, getattr(main_win, "_released_groups", set())
+            )
+            if 0 <= next_idx < len(main_win._cues):
+                next_cue = main_win._cues[next_idx]
+                preserve_for_crossfade = (
+                    next_cue.media_type in (MediaType.VIDEO, MediaType.IMAGE)
+                    and _effective_layer(next_cue) == layer
+                    and float(getattr(next_cue, "crossfade", 0.0)) > 0.0
+                    and float(getattr(next_cue, "pre_delay", 0.0)) <= 0.02
+                )
+
         lp = live_players.get(layer)
-        if lp is not None:
-            lp.stop()
-        _clear_layer(layer)
+        if not preserve_for_crossfade:
+            if lp is not None:
+                lp.stop()
+            _clear_layer(layer)
         live_image_envelopes.pop(layer, None)
         active_on_layer = active_live_cues.get(layer)
         if active_on_layer is not None and active_on_layer.cue_id == cue.cue_id:
@@ -676,8 +692,14 @@ def main() -> int:
                 source_tag="PRE-VIZ",
             )
 
-        if _follows_on_its_own(cue):
+        if will_follow:
+            gen_before_follow = layer_fire_gen.get(layer)
             main_win.trigger_auto_follow_from(cue)
+            # If the follow-up did not fire (e.g. already started manually), clean up safely.
+            if preserve_for_crossfade and layer_fire_gen.get(layer) == gen_before_follow:
+                if lp is not None:
+                    lp.stop()
+                _clear_layer(layer)
 
     def _follows_on_its_own(cue: Cue) -> bool:
         """True when the end of *cue* starts the next one without a GO.
