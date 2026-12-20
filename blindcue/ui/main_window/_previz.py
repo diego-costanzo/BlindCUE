@@ -47,9 +47,19 @@ class _PrevizMixin:
             dur = self._effective_timeline_end(cue)
             self.set_waveform_playhead_seconds(0.0, dur, "PRE-VIZ")
             self.set_preview_time(0.0, dur)
-            self._preview_monitor.set_opacity(cue.opacity)
+            self._preview_monitor.update_video_layout(
+                scale=cue.scale,
+                crop=cue.crop,
+                pos_x=cue.position_x,
+                pos_y=cue.position_y,
+                opacity=cue.opacity,
+                aspect_ratio=cue.aspect_ratio,
+                rotation=cue.rotation,
+            )
 
     def _on_img_previz_tick(self, advance: bool = True) -> None:
+        from engine.text_render import compute_text_motion_transform, has_motion_effect
+
         cue = self._selected_cue()
         if cue is None or cue.media_type != MediaType.IMAGE:
             self._img_previz_timer.stop()
@@ -72,6 +82,25 @@ class _PrevizMixin:
             base_level=cue.opacity,
             apply_fade_out_at_end=(cue.hold_time > 0),
         )
-        self._preview_monitor.set_opacity(op)
+        if has_motion_effect(cue.text_spec):
+            dx, dy, sm = compute_text_motion_transform(
+                cue.text_spec,
+                self._img_previz_elapsed,
+                fade_in=cue.fade_in,
+                fade_out=cue.fade_out if cue.hold_time > 0 else 0.0,
+                hold_time=cue.hold_time,
+                fade_curve=cue.fade_curve,
+            )
+            self._preview_monitor.update_video_layout(
+                scale=cue.scale * sm,
+                crop=cue.crop,
+                pos_x=cue.position_x + dx,
+                pos_y=cue.position_y + dy,
+                opacity=op,
+                aspect_ratio=cue.aspect_ratio,
+                rotation=cue.rotation,
+            )
+        else:
+            self._preview_monitor.set_opacity(op)
         self.set_waveform_playhead_seconds(self._img_previz_elapsed, dur, "PRE-VIZ")
         self.set_preview_time(self._img_previz_elapsed, dur)

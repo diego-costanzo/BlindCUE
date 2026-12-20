@@ -112,6 +112,11 @@ from engine.player_test import TestPlayer
 from engine.show_engine import ShowEngine
 from engine.show_scheduler import ScheduledWindow, ShowScheduler
 from engine.sleep_inhibitor import SleepInhibitor
+from engine.text_render import (
+    compute_text_motion_transform,
+    has_motion_effect,
+    motion_animation_end,
+)
 from engine.video_preview_frame import ExactFrameProbe, PreviewFrameProbe
 from models.cue import (
     ACTION_CHECKLIST,
@@ -581,7 +586,31 @@ def main() -> int:
                     continue
 
                 op = _eval_image_opacity(cue_item, elapsed)
-                _set_layer_opacity(l_idx, op)
+                if has_motion_effect(cue_item.text_spec):
+                    dx, dy, sm = compute_text_motion_transform(
+                        cue_item.text_spec,
+                        elapsed,
+                        fade_in=cue_item.fade_in,
+                        fade_out=cue_item.fade_out,
+                        hold_time=cue_item.hold_time,
+                        fade_curve=cue_item.fade_curve,
+                    )
+                    _out_window(l_idx).show_image(
+                        layer=_local_layer(l_idx),
+                        file_path=cue_item.file_path,
+                        opacity=op,
+                        crop=cue_item.crop,
+                        scale=cue_item.scale * sm,
+                        pos_x=cue_item.position_x + dx,
+                        pos_y=cue_item.position_y + dy,
+                        aspect_ratio=cue_item.aspect_ratio,
+                        surface_id=cue_item.surface_id,
+                        rotation=cue_item.rotation,
+                        mask_polygon=cue_item.mask_polygon,
+                        mask_feather=cue_item.mask_feather,
+                    )
+                else:
+                    _set_layer_opacity(l_idx, op)
                 if cue_item.hold_time > 0:
                     main_win.update_live_layer_progress(
                         l_idx,
@@ -830,14 +859,27 @@ def main() -> int:
                 if lp is not None:
                     lp.stop()
                 init_op = _eval_image_opacity(cue, 0.0)
+                text_motion = has_motion_effect(cue.text_spec)
+                dx0, dy0, sm0 = (
+                    compute_text_motion_transform(
+                        cue.text_spec,
+                        0.0,
+                        fade_in=cue.fade_in,
+                        fade_out=cue.fade_out,
+                        hold_time=cue.hold_time,
+                        fade_curve=cue.fade_curve,
+                    )
+                    if text_motion
+                    else (0.0, 0.0, 1.0)
+                )
                 _out_window(layer).show_image(
                     layer=_local_layer(layer),
                     file_path=cue.file_path,
                     opacity=init_op,
                     crop=cue.crop,
-                    scale=cue.scale,
-                    pos_x=cue.position_x,
-                    pos_y=cue.position_y,
+                    scale=cue.scale * sm0,
+                    pos_x=cue.position_x + dx0,
+                    pos_y=cue.position_y + dy0,
                     aspect_ratio=cue.aspect_ratio,
                     surface_id=cue.surface_id,
                     rotation=cue.rotation,
@@ -846,9 +888,10 @@ def main() -> int:
                 )
                 anim_end = max(
                     cue.fade_in,
+                    motion_animation_end(cue.text_spec, cue.fade_in),
                     max((float(p[0]) for p in cue.opacity_points), default=0.0),
                 )
-                if cue.fade_in > 0 or cue.opacity_points or cue.hold_time > 0:
+                if cue.fade_in > 0 or cue.opacity_points or cue.hold_time > 0 or text_motion:
                     live_image_envelopes[layer] = {
                         "cue": cue,
                         "started": time.monotonic(),

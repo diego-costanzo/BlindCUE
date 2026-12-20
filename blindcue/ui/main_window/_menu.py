@@ -300,6 +300,7 @@ class _MenuMixin:
         self._inspector.restore_original_requested.connect(self._on_restore_original_requested)
         self._inspector.open_surface_mapping_requested.connect(self._open_surface_mapping_dialog)
         self._inspector.mask_edit_requested.connect(self._on_mask_edit_requested)
+        self._inspector.text_spec_edited.connect(self._on_inspector_text_spec_edited)
         self._inspector.set_available_surfaces(self._surfaces)
         self._inspector.set_cue_catalog_provider(lambda: self._cues)
         self._bind_inspector_aliases()

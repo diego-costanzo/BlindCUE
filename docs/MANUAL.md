@@ -335,6 +335,14 @@ Quattro schede, che cambiano in base al tipo di cue:
 - **Aspect ratio** forzato.
 - **Superficie** di destinazione (vedi §11).
 
+#### 📝 Testo (scheda contestuale per cue di testo)
+
+Visibile automaticamente quando selezioni una cue **Testo**: permette di modificare la didascalia in tempo reale (su Anteprima Pre-Viz e MIRROR LIVE) senza riaprire la finestra popup.
+- **Font di sistema**, **dimensione in pixel** con pulsanti espliciti **`−`** / **`+`** (`±2 px`, `Shift` = `±10 px`), **interlinea**, **colore**, **grassetto**, **corsivo**, **ombra**.
+- **Fascia sfondo** personalizzabile (colore e opacità `%`) e **contorno testo (outline)** per massima leggibilità sopra video chiari.
+- **Posizionamento rapido** (*In alto / Al centro / In basso*), **allineamento orizzontale** (*SX / Centro / DX*), **4 preset rapidi** e **trascinamento libero** sull'anteprima 16:9 della finestra *Cue di testo*.
+- **Effetti movimento** (*Ingresso / Uscita*): `slide` (dal basso, alto, destra, sinistra) e `zoom in/out` animati in tempo reale sul Layer 3 senza rigenerare PNG durante lo spettacolo.
+
 #### 🎵 Audio e Loop
 
 - **Volume** della cue (valido sia per cue Audio sia per la traccia audio dei Video).

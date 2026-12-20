@@ -220,6 +220,7 @@ sostituire.
 - Modalità di avanzamento: **manuale**, **auto-follow**, **simultanea**.
 - Gruppi con cinque modalità: **simultaneo**, **sequenziale**, **passo-passo**, **random**, **loop**.
 - **Studio Timeline** multi-traccia per comporre visivamente le scene su 3 layer.
+- **Cue di testo potenziate** (Layer 3 trasparente): font di sistema, pulsanti `−`/`+` per i pixel, colore/opacità fascia, contorno (outline), preset rapidi, posizionamento libero con drag su anteprima `16:9`, **tab contestuale `📝 Testo` nell'Inspector** per modifiche in tempo reale ed effetti di movimento (**slide / zoom** in ingresso e uscita senza rigenerare PNG in Live).
 - **Timeline - Tagli e Automazioni** per singola cue con indicatori `IN` / `OUT` / `Dur` sempre visibili, traccia lineare virtuale anche per i **video senza audio**, limiti `IN`/`OUT` vincolati alla durata reale del media e anteprima istantanea del fotogramma esatto mentre trascini o modifichi sia `IN` sia `OUT`.
 - **Anteprima Pre-Viz affidabile**: se un video inizia sul nero (es. fade-in già nel file), mostra in sola lettura e in background il primo fotogramma utile con badge `ANTEPRIMA · +Xs (IN nero)`, senza modificare il punto `IN` né il Live Mirror; segnala in modo esplicito file mancanti o illeggibili.
 - **Sezioni virtuali** (A/B/C…) con loop N volte o vamp infinito, salto e skip.

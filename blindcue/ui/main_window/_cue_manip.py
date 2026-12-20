@@ -132,6 +132,40 @@ class _CueManipMixin:
         self._mark_modified(True)
         self._auto_save()
 
+    @Slot(dict)
+    def _on_inspector_text_spec_edited(self, spec: dict) -> None:
+        """Apply live caption edits from the contextual Inspector 'Testo' tab."""
+        from engine.text_render import normalize_spec, render_text_png, text_cue_name
+
+        sel_cues = self._selected_cues()
+        if len(sel_cues) != 1:
+            return
+        cue = sel_cues[0]
+        if not cue.text_spec:
+            return
+        clean = normalize_spec(spec)
+        if clean == normalize_spec(cue.text_spec):
+            return
+        try:
+            path = render_text_png(clean)
+        except OSError as exc:
+            self._status_label.setText(f"Errore rigenerazione testo: {exc}")
+            return
+        if cue.name == text_cue_name(cue.text_spec):
+            cue.name = text_cue_name(clean)
+        cue.text_spec = clean
+        cue.file_path = path
+        row = self._cue_list.currentRow()
+        if 0 <= row < len(self._cues):
+            self._refresh_rows_in_place([row])
+            self._inspector.sync_header_and_text(row, cue)
+            self._update_cue_readouts(row, cue)
+        self._render_cue_in_preview(cue, load_image=True)
+        if self._live_mirror_active:
+            self._mirror_active_cue_to_live()
+        self._schedule_undo_point()
+        self._mark_modified(True)
+
     @Slot(str)
     def _on_file_dropped(self, file_path: str) -> None:
         self._add_cue_from_file(file_path)

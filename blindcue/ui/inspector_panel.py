@@ -43,6 +43,7 @@ from ui.theme import CLR_ACCENT, CUE_COLOR_PALETTE, NUDGE_BTN_STYLE, get_active_
 
 # Preset index <-> repetition count mapping (0 = infinite loop)
 _ACTION_TAB = 4  # index of the "Azione" tab (after Cue·Tempi, Visual, Audio, Gruppo)
+_TEXT_TAB = 5     # index of the contextual "Testo" tab (visible only for text cues)
 _LOOP_PRESET_COUNTS = (0, 2, 3, 4, 5, 10)
 _COUNT_TO_PRESET_IDX = {count: idx for idx, count in enumerate(_LOOP_PRESET_COUNTS)}
 _LOOP_CUSTOM_IDX = len(_LOOP_PRESET_COUNTS)
@@ -210,6 +211,7 @@ class CueInspectorPanel(QGroupBox):
     restore_original_requested = Signal()
     open_surface_mapping_requested = Signal()
     mask_edit_requested = Signal()
+    text_spec_edited = Signal(dict)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """Create the cue inspector in its empty (no selection) state."""
@@ -364,8 +366,25 @@ class CueInspectorPanel(QGroupBox):
         self._build_tab_audio_and_cuts()
         self._build_tab_group()
         self._build_tab_action()
+        self._build_tab_text()
         self.tab_widget.setTabVisible(3, False)
         self.tab_widget.setTabVisible(_ACTION_TAB, False)
+        self.tab_widget.setTabVisible(_TEXT_TAB, False)
+
+    # ── Tab 6: Text cue (contextual — visible only for text cues) ─────
+
+    def _build_tab_text(self) -> None:
+        from ui.text_cue_editor import TextCueEditorWidget
+
+        self.text_editor = TextCueEditorWidget(None, compact=True)
+        self.text_editor.spec_changed.connect(self._on_text_editor_changed)
+        self.tab_text = self._wrap_tab_scroll(self.text_editor)
+        self.tab_widget.addTab(self.tab_text, "📝 Testo")
+
+    def _on_text_editor_changed(self, spec: dict) -> None:
+        if self._updating or self._multi_mode:
+            return
+        self.text_spec_edited.emit(dict(spec))
 
     # ── Tab 5: Action cue (stop, fade, level, opacity, note) ─────────
 
@@ -2124,6 +2143,7 @@ class CueInspectorPanel(QGroupBox):
             self.tab_widget.setTabVisible(2, False)
             self.tab_widget.setTabVisible(3, True)
             self.tab_widget.setTabVisible(_ACTION_TAB, False)
+            self.tab_widget.setTabVisible(_TEXT_TAB, False)
             self.tab_widget.setCurrentIndex(3)
         elif is_action:
             self.tab_widget.setTabVisible(0, True)
@@ -2131,6 +2151,7 @@ class CueInspectorPanel(QGroupBox):
             self.tab_widget.setTabVisible(2, False)
             self.tab_widget.setTabVisible(3, False)
             self.tab_widget.setTabVisible(_ACTION_TAB, True)
+            self.tab_widget.setTabVisible(_TEXT_TAB, False)
             if self.tab_widget.currentIndex() not in (0, _ACTION_TAB):
                 self.tab_widget.setCurrentIndex(_ACTION_TAB)
         else:
@@ -2415,6 +2436,7 @@ class CueInspectorPanel(QGroupBox):
 
         if cue is None:
             self.setTitle("ISPETTORE CUE (Nessuna cue selezionata)")
+            self.tab_widget.setTabVisible(_TEXT_TAB, False)
             self.set_enabled_for_cue(False)
             return
 
@@ -2454,6 +2476,12 @@ class CueInspectorPanel(QGroupBox):
                 self._populate_media_fields(cue)
                 if cue.media_type == MediaType.ACTION:
                     self.action_editor.load(cue.action_spec, cue.cue_id)
+                is_text_cue = bool(getattr(cue, "text_spec", None))
+                self.tab_widget.setTabVisible(_TEXT_TAB, is_text_cue)
+                if is_text_cue:
+                    self.text_editor.load_spec(cue.text_spec, emit=False)
+                elif self.tab_widget.currentIndex() == _TEXT_TAB:
+                    self.tab_widget.setCurrentIndex(0)
         finally:
             self._updating = False
 
@@ -2469,6 +2497,8 @@ class CueInspectorPanel(QGroupBox):
             self.load_cue(cues[0], anchor_row)
             return
 
+        if len(cues) > 1:
+            self.tab_widget.setTabVisible(_TEXT_TAB, False)
         self.frame_group_membership.setVisible(False)
 
         media_types = {c.media_type for c in cues}
@@ -2484,6 +2514,7 @@ class CueInspectorPanel(QGroupBox):
                 "border-radius: 4px; padding: 5px 7px; font-size: 10px; font-weight: bold;"
             )
             self.lbl_multi_banner.setVisible(True)
+            self.tab_widget.setTabVisible(_TEXT_TAB, False)
             self.set_enabled_for_cue(False)
             return
 
