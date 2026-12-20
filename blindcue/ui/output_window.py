@@ -55,7 +55,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from engine.envelope import ramp_value
+from engine.envelope import ramp_value, scurve_dissolve
 from models.surface import (
     DEFAULT_SURFACE_ID,
     MaskType,
@@ -1315,8 +1315,8 @@ class OutputWindow(QWidget):
                 self._reapply_video_layout(target_layer)
         return self._secondary_video_items[target_layer]
 
-    def activate_video_deck(self, layer: int, deck_idx: int) -> None:
-        """Bring deck 0 or 1 cleanly to front without black flash during section jumps."""
+    def activate_video_deck(self, layer: int, deck_idx: int, crossfade_sec: float = 0.0) -> None:
+        """Bring deck 0 or 1 cleanly to front without black flash during jumps or loops."""
         target_layer = layer if layer in self._video_containers else 1
         deck = 1 if (deck_idx == 1 and target_layer in self._secondary_video_items) else 0
         self._stop_timer_entry(self._deck_swap_timers, target_layer)
@@ -1331,8 +1331,46 @@ class OutputWindow(QWidget):
 
         new_item = secondary if deck == 1 else primary
         old_item = primary if deck == 1 else secondary
-        op = self._video_layouts.get(target_layer, {}).get("opacity", old_item.opacity())
-        new_item.setOpacity(max(0.0, min(1.0, op)))
+        op = max(0.0, min(1.0, float(self._video_layouts.get(target_layer, {}).get("opacity", old_item.opacity()))))
+
+        if old_item.isVisible() and crossfade_sec > 0.0:
+            old_item.setOpacity(op)
+            new_item.setOpacity(0.0)
+            new_item.setZValue(2)
+            old_item.setZValue(1)
+            new_item.show()
+            self._active_video_deck[target_layer] = deck
+
+            start_t = time.monotonic()
+            dur = max(0.05, float(crossfade_sec))
+            t = QTimer(self)
+            self._deck_swap_timers[target_layer] = t
+
+            def _step_dissolve(
+                old_ref=old_item,
+                new_ref=new_item,
+                act_deck=deck,
+                l_idx=target_layer,
+                t0=start_t,
+                d_sec=dur,
+            ) -> None:
+                if self._active_video_deck.get(l_idx) != act_deck:
+                    self._stop_timer_entry(self._deck_swap_timers, l_idx)
+                    return
+                u = min(1.0, (time.monotonic() - t0) / d_sec)
+                _, w_in = scurve_dissolve(u)
+                cur_op = max(0.0, min(1.0, float(self._video_layouts.get(l_idx, {}).get("opacity", op))))
+                old_ref.setOpacity(cur_op)
+                new_ref.setOpacity(cur_op * w_in)
+                if u >= 1.0:
+                    self._stop_timer_entry(self._deck_swap_timers, l_idx)
+                    old_ref.hide()
+
+            t.timeout.connect(_step_dissolve)
+            t.start(33)
+            return
+
+        new_item.setOpacity(op)
         new_item.setZValue(2)
         old_item.setZValue(1)
         new_item.show()

@@ -14,7 +14,7 @@ from collections.abc import Callable, Sequence
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QAudioDevice, QAudioOutput, QMediaPlayer
 
-from engine.envelope import SectionSequencer, evaluate_cue_level
+from engine.envelope import SectionSequencer, clamp_loop_crossfade, evaluate_cue_level
 from models.cue import CueSection
 
 logger = logging.getLogger(__name__)
@@ -26,6 +26,7 @@ class _TestSignals(QObject):
     duration_changed = Signal(float)
     section_changed = Signal(int)
     eof_reached = Signal()
+    loop_crossfade_started = Signal(float)
     error_occurred = Signal(str)
 
 
@@ -290,11 +291,20 @@ class TestPlayer(QObject):
         if self._is_looping and self._loop_fade_sec > 0.0 and not self._sequencer.active:
             is_last_iter = self._loop_count > 0 and self._current_loop_iteration >= self._loop_count - 1
             allow_fo = (not has_inf_sec) and is_last_iter
-            lfi = self._loop_fade_sec if self._current_loop_iteration > 0 else 0.0
-            lfo = self._loop_fade_sec if (not is_last_iter and not has_inf_sec) else 0.0
-            return allow_fi, allow_fo, lfi, lfo
+            # True crossfade is handled by Live dual-deck and Pre-Viz ghost dissolve
+            # — never dip to black or silence before/after the seam.
+            return allow_fi, allow_fo, 0.0, 0.0
         allow_fo = (not looping_inf) and (not has_inf_sec)
         return allow_fi, allow_fo, 0.0, 0.0
+
+    def _effective_loop_crossfade_sec(self) -> float:
+        if not self._is_looping or self._loop_fade_sec <= 0.0 or self._sequencer.active:
+            return 0.0
+        if self._end_ms is None and self._duration_sec <= 0.0:
+            return 0.0
+        start_s = self._start_ms / 1000.0
+        end_s = (self._end_ms / 1000.0) if (self._end_ms is not None and self._end_ms > self._start_ms) else self._duration_sec
+        return clamp_loop_crossfade(self._loop_fade_sec, end_s - start_s)
 
     def _apply_envelope_at(self, pos_sec: float) -> None:
         allow_fi, allow_fo, loop_fi, loop_fo = self._loop_fade_terms()
@@ -372,6 +382,9 @@ class TestPlayer(QObject):
                 if self._loop_count > 0 and self._current_loop_iteration >= self._loop_count:
                     self._handle_eof()
                     return
+                xfade = self._effective_loop_crossfade_sec()
+                if xfade > 0.01:
+                    self.signals.loop_crossfade_started.emit(xfade)
                 self._last_loop_pos_ms = self._start_ms
                 self._player.setPosition(self._start_ms)
                 self._boundary_armed = False
@@ -411,6 +424,9 @@ class TestPlayer(QObject):
         if self._is_looping and not self._sequencer.active and self._end_ms is None:
             if self._last_loop_pos_ms > 250 and pos_ms < self._last_loop_pos_ms - 250:
                 self._current_loop_iteration += 1
+                xfade = self._effective_loop_crossfade_sec()
+                if xfade > 0.01:
+                    self.signals.loop_crossfade_started.emit(xfade)
             self._last_loop_pos_ms = pos_ms
         pos_sec = pos_ms / 1000.0
         self.signals.position_changed.emit(pos_sec)
@@ -578,6 +594,9 @@ class TestPlayer(QObject):
         self._enforce_mute()
         try:
             pos_ms = max(0, int(position * 1000))
+            if self._duration_sec > 0.05:
+                # Clamp slightly inside EOF so silent MP4 decoders still emit a real frame.
+                pos_ms = min(pos_ms, max(0, int(self._duration_sec * 1000) - 40))
             if self._sequencer.active:
                 idx = self._sequencer.section_index_for_time(position)
                 if idx is not None:
@@ -643,6 +662,13 @@ class TestPlayer(QObject):
     def is_idle(self) -> bool:
         """True while the preview is stopped."""
         return self._player.playbackState() == QMediaPlayer.PlaybackState.StoppedState
+
+    def position_ms(self) -> int:
+        """Current backend playhead position in milliseconds."""
+        try:
+            return int(self._player.position())
+        except Exception:
+            return 0
 
     def set_in_out(self, start: float, end: float | None = None,
                    seek_to_start: bool = True) -> None:

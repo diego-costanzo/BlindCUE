@@ -112,7 +112,7 @@ from engine.player_test import TestPlayer
 from engine.show_engine import ShowEngine
 from engine.show_scheduler import ScheduledWindow, ShowScheduler
 from engine.sleep_inhibitor import SleepInhibitor
-from engine.video_preview_frame import PreviewFrameProbe
+from engine.video_preview_frame import ExactFrameProbe, PreviewFrameProbe
 from models.cue import (
     ACTION_CHECKLIST,
     ACTION_FADE,
@@ -442,6 +442,9 @@ def main() -> int:
         local = _local_layer(layer)
         lp.set_secondary_video_output(win.get_secondary_video_item(local))
         lp.set_deck_switch_callback(lambda deck, w=win, l_idx=local: w.activate_video_deck(l_idx, deck))
+        lp.set_deck_crossfade_callback(
+            lambda deck, xfade, w=win, l_idx=local: w.activate_video_deck(l_idx, deck, crossfade_sec=xfade)
+        )
         lp.set_opacity_callback(lambda op, w=win, l_idx=local: w.set_layer_opacity(l_idx, op))
 
     # ── Connect GO signal to per-layer live engine & Timing Scheduler ─
@@ -1508,6 +1511,8 @@ def main() -> int:
             nonlocal preview_manual_position, preview_probe_gen
             preview_manual_position = True
             preview_probe_gen += 1
+            cut_seek_throttle_timer.stop()
+            cut_seek_fallback_timer.stop()
             main_win._preview_monitor.clear_awaiting_initial_frame()
             test_player.seek(sec)
             main_win.set_preview_time(sec, test_duration)
@@ -1517,6 +1522,7 @@ def main() -> int:
         test_player.signals.duration_changed.connect(_on_test_duration)
         test_player.signals.position_changed.connect(_on_test_position)
         test_player.signals.eof_reached.connect(_reset_preview_to_in)
+        test_player.signals.loop_crossfade_started.connect(main_win._preview_monitor.begin_loop_crossfade)
 
         def _on_test_error(msg: str) -> None:
             logger.warning("[MAIN] Pre-Viz error notice: %s", msg)
@@ -1534,6 +1540,77 @@ def main() -> int:
         preview_probe_gen = 0
         visible_frame_cache: OrderedDict[tuple[str, float, float], tuple[object, float] | None] = OrderedDict()
         active_preview_probes: dict[int, object] = {}
+        cut_seek_gen = 0
+        cut_seek_target: float | None = None
+        cut_seek_pending_seq = -1
+        cut_seek_throttle_timer = QTimer(main_win)
+        cut_seek_throttle_timer.setSingleShot(True)
+        cut_seek_fallback_timer = QTimer(main_win)
+        cut_seek_fallback_timer.setSingleShot(True)
+
+        class _CutFrameReceiver(QObject):
+            @Slot(int, str, float, object, float)
+            def on_ready(self, gen: int, abs_path: str, _at_sec: float, img, _offset: float) -> None:
+                active_preview_probes.pop(-gen, None)
+                if gen != cut_seek_gen or img is None or test_player.is_playing():
+                    return
+                sel = main_win._selected_cue()
+                if (
+                    sel is None
+                    or sel.media_type != MediaType.VIDEO
+                    or os.path.abspath(sel.file_path) != abs_path
+                ):
+                    return
+                main_win._preview_monitor.show_preview_exact_frame(img)
+
+        cut_frame_receiver = _CutFrameReceiver(main_win)
+
+        def _dispatch_cut_seek() -> None:
+            nonlocal cut_seek_gen, cut_seek_pending_seq, test_duration
+            if cut_seek_target is None:
+                return
+            sec = cut_seek_target
+            if test_duration <= 0 and main_win._active_test_duration > 0:
+                test_duration = main_win._active_test_duration
+            cut_seek_gen += 1
+            cut_seek_pending_seq = main_win._preview_monitor.video_frame_seq()
+            test_player.seek(sec, apply_envelope=False)
+            main_win.set_preview_time(sec, test_duration)
+            if test_duration > 0:
+                main_win.set_waveform_playhead_seconds(sec, test_duration, "PRE-VIZ")
+            sel = main_win._selected_cue()
+            if sel is not None and sel.media_type == MediaType.VIDEO and sel.file_path and os.path.isfile(sel.file_path):
+                cut_seek_fallback_timer.start(120)
+
+        def _on_cut_seek_fallback_timeout() -> None:
+            if test_player.is_playing() or cut_seek_target is None:
+                return
+            sel = main_win._selected_cue()
+            if sel is None or sel.media_type != MediaType.VIDEO or not sel.file_path or not os.path.isfile(sel.file_path):
+                return
+            target_s = max(0.0, float(cut_seek_target))
+            if test_duration > 0.05:
+                target_s = min(target_s, max(0.0, test_duration - 0.04))
+            target_ms = int(target_s * 1000)
+            actual_ms = test_player.position_ms()
+            no_new_frame = main_win._preview_monitor.video_frame_seq() == cut_seek_pending_seq
+            # Single-/sparse-keyframe files (e.g. VLC exports) emit frame 0 and
+            # report position=0ms even when seeking to 5.0s: detect position drift!
+            snapped_to_wrong_pos = abs(actual_ms - target_ms) > 180
+            if not no_new_frame and not snapped_to_wrong_pos:
+                return
+            abs_p = os.path.abspath(sel.file_path)
+            gen = cut_seek_gen
+            probe = ExactFrameProbe(gen, abs_p, target_s)
+            active_preview_probes[-gen] = probe.signals
+            probe.signals.ready.connect(
+                cut_frame_receiver.on_ready,
+                Qt.ConnectionType.QueuedConnection,
+            )
+            QThreadPool.globalInstance().start(probe)
+
+        cut_seek_throttle_timer.timeout.connect(_dispatch_cut_seek)
+        cut_seek_fallback_timer.timeout.connect(_on_cut_seek_fallback_timeout)
 
         def _cache_key_for_video(file_path: str, start_sec: float) -> tuple[str, float, float]:
             abs_p = os.path.abspath(file_path)
@@ -1598,36 +1675,42 @@ def main() -> int:
 
         def _on_preview_in_out(start: float, end, seek_to_start: bool = True) -> None:
             """Update IN/OUT bounds on TestPlayer; seek to IN when requested."""
-            nonlocal preview_manual_position, preview_probe_gen
+            nonlocal preview_manual_position, preview_probe_gen, cut_seek_target
             if test_player is not None:
                 if seek_to_start:
                     preview_manual_position = True
                     preview_probe_gen += 1
                     main_win._preview_monitor.clear_awaiting_initial_frame()
-                test_player.set_in_out(start, end, seek_to_start=seek_to_start)
+                test_player.set_in_out(start, end, seek_to_start=False)
                 if seek_to_start:
-                    main_win.set_preview_time(start, test_duration)
-                    if test_duration > 0:
-                        main_win.set_waveform_playhead_seconds(start, test_duration, "PRE-VIZ")
+                    cut_seek_target = float(start)
+                    _dispatch_cut_seek()
 
         def _on_preview_cut_seek(sec: float) -> None:
-            """Show the exact video frame while dragging IN or OUT (ignoring fade-to-black)."""
-            nonlocal preview_manual_position, preview_probe_gen
+            """Show the exact video frame while dragging IN or OUT (coalesced + fallback)."""
+            nonlocal preview_manual_position, preview_probe_gen, cut_seek_target, test_duration
             preview_manual_position = True
             preview_probe_gen += 1
+            cut_seek_target = float(sec)
+            if test_duration <= 0 and main_win._active_test_duration > 0:
+                test_duration = main_win._active_test_duration
             main_win._preview_monitor.clear_awaiting_initial_frame()
-            test_player.seek(sec, apply_envelope=False)
             main_win.set_preview_time(sec, test_duration)
             if test_duration > 0:
                 main_win.set_waveform_playhead_seconds(sec, test_duration, "PRE-VIZ")
+            if not cut_seek_throttle_timer.isActive():
+                cut_seek_throttle_timer.start(45)
 
         main_win.preview_in_out_changed.connect(_on_preview_in_out)
         main_win.preview_seek_requested.connect(_on_preview_seek)
         main_win.preview_cut_seek_requested.connect(_on_preview_cut_seek)
 
         def _on_cue_preview_requested(cue) -> None:
-            nonlocal test_duration, preview_manual_position, preview_probe_gen
+            nonlocal test_duration, preview_manual_position, preview_probe_gen, cut_seek_target
             try:
+                cut_seek_throttle_timer.stop()
+                cut_seek_fallback_timer.stop()
+                cut_seek_target = None
                 test_duration = 0.0
                 preview_manual_position = False
                 preview_probe_gen += 1
@@ -1707,6 +1790,8 @@ def main() -> int:
             try:
                 preview_manual_position = True
                 preview_probe_gen += 1
+                cut_seek_throttle_timer.stop()
+                cut_seek_fallback_timer.stop()
                 mw._preview_monitor.clear_awaiting_initial_frame()
                 if cue.media_type == MediaType.VIDEO:
                     mw.show_preview_video(

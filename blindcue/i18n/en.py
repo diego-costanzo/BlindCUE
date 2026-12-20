@@ -613,14 +613,14 @@ T: dict[str, str] = {
         'Reset IN to 0.00s and OUT to End',
     '🔁  4 · RIPETI IN LOOP (AUDIO & VIDEO)':
         '🔁  4 · LOOP (AUDIO & VIDEO)',
-    'Valido per Audio e Video. Aggiungi un fade anello per chiudere il giro senza scatti.':
-        'Works for both Audio and Video. Add a loop fade to close the seam smoothly.',
-    'Fade anello:':
-        'Loop fade:',
+    'Valido per Audio e Video. Aggiungi una dissolvenza incrociata per chiudere il giro senza stacchi.':
+        'Works for both Audio and Video. Add a loop crossfade to blend the seam seamlessly.',
+    'Dissolvenza loop:':
+        'Loop crossfade:',
     'Off (0 s)':
         'Off (0 s)',
-    "Dissolvenza automatica a S-curve applicata in uscita a fine giro e in entrata all'inizio del giro successivo (audio e opacità video). 0 s = stacco diretto; 0.3–1.5 s = anello morbido.":
-        'Automatic S-curve fade applied at the end of each pass and start of the next (audio and video opacity). 0 s = hard loop; 0.3–1.5 s = smooth seam.',
+    'Dissolvenza incrociata reale tra fine e inizio del giro su doppio deck A/B:\n• Audio: Equal-Power (cos/sin, potenza costante senza calo di volume)\n• Video: S-curve (dissolvenza morbida senza flash al nero)\n0 s = stacco diretto; 0.3–1.5 s = anello continuo.':
+        'Real dual-deck A/B crossfade between loop tail and head:\n• Audio: Equal-Power (cos/sin, constant loudness with no -3 dB dip)\n• Video: S-curve dissolve (no flash to black)\n0 s = hard loop; 0.3–1.5 s = seamless loop.',
     '5 · LIVELLAMENTO & LOUDNESS (EBU R128)':
         '5 · LEVELLING & LOUDNESS (EBU R128)',
     'Calcola il volume percepito (LUFS) per livellare tracce troppo basse o troppo alte senza distorsione.':
@@ -643,6 +643,8 @@ T: dict[str, str] = {
         '↺ Restore Original',
     "Annulla l'ottimizzazione e torna al file media originale":
         'Undo the optimisation and go back to the original media file',
+    '🎵 Audio e Loop':
+        '🎵 Audio & Loop',
     '🎵 Audio · Tagli':
         '🎵 Audio · Trims',
     '1 · IDENTITÀ SCENA / GRUPPO & COLORE':
@@ -779,14 +781,14 @@ T: dict[str, str] = {
         'Use IN / OUT or Timeline',
     'Nota: Cue Audio selezionata — Posizione, Zoom, Opacità e Ritaglio sono attivi solo per Video e Immagini.':
         'Note: Audio Cue selected — Position, Zoom, Opacity and Crop are active only for Video and Images.',
-    "Regola Volume, Fade, punti IN/OUT o Loop (con Fade anello); usa la Timeline sotto per curve e Sezioni A/B/C.":
-        'Adjust Volume, Fade, IN/OUT points or Loop (with Loop fade); use the Timeline below for curves and A/B/C Sections.',
+    "Regola Volume, Fade, punti IN/OUT o Loop (con dissolvenza incrociata); usa la Timeline sotto per curve e Sezioni A/B/C.":
+        'Adjust Volume, Fade, IN/OUT points or Loop (with crossfade); use the Timeline below for curves and A/B/C Sections.',
     'Usa IN / OUT del video':
         "Use the video's IN / OUT",
     "Video selezionato: trascina posizione/crop sull'Anteprima Pre-Viz e attiva MIRROR LIVE per calibrare sul proiettore.":
         'Video selected: drag position/crop on the Pre-Viz Preview and enable MIRROR LIVE to calibrate on the projector.',
-    'Regola Volume traccia video, Fade In/Out, punti IN/OUT e Loop con Fade anello (o Sezioni nella Timeline).':
-        'Adjust video track Volume, Fade In/Out, IN/OUT points and Loop with Loop fade (or Sections in the Timeline).',
+    'Regola Volume traccia video, Fade In/Out, punti IN/OUT e Loop con dissolvenza incrociata (o Sezioni nella Timeline).':
+        'Adjust video track Volume, Fade In/Out, IN/OUT points and Loop with crossfade (or Sections in the Timeline).',
     '📁 Questa cue appartiene a una Scena / Gruppo':
         '📁 This cue belongs to a Scene / Group',
     'BUIO TOTALE':

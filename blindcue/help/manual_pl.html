@@ -56,7 +56,7 @@ przesuwanie <b>W górę / W dół</b> i <b>Usuń</b>.</li>
 Przyciski <b>Odtwórz / Pauza / Stop</b> sprawdzają zaznaczony cue.</li>
 <li><b>Duży zielony przycisk GO</b> – odpala następny cue (to samo co <kbd>Spacja</kbd>).</li>
 <li><b>Inspektor cue (prawa kolumna)</b> – wszystkie ustawienia zaznaczonego cue, w kartach
-<b>Cue · czasy</b>, <b>Wideo · zdjęcie</b>, <b>Audio</b>.</li>
+<b>Cue · czasy</b>, <b>Wideo · zdjęcie</b>, <b>Audio i pętla</b>.</li>
 <li><b>Timeline – Cięcia i Automatyzacje (dół, lewo)</b> – fala dźwięku (lub płaska linia dla wideo bez dźwięku) ze stale widocznymi punktami IN/OUT i czasem trwania, krzywą głośności/krycia oraz podziałem na sekcje.</li>
 <li><b>Stan wyjścia Live (dół, środek)</b> – co teraz gra na warstwach 1–3, przyciski
 <b>Wygaś</b> i <b>Wygaszenie główne</b>.</li>
@@ -250,7 +250,7 @@ dzięki której działają cięcia IN/OUT, zanikanie, krycie, zoom i sekcje.</p>
 <h2><a name="dzwiek"></a>6. Audio i Wideo: głośność, przycięcie, pętla, wyrównanie</h2>
 <p><img src="img/pl/06_list_audio.png" width="760" height="404"></p>
 <ul>
-<li><b>Głośność</b> – suwak 0–100% (karta <b>Audio</b>).</li>
+<li><b>Głośność</b> – suwak 0–100% (karta <b>Audio i pętla</b>).</li>
 <li><b>Przycięcie IN / OUT</b> – od którego momentu do którego grać utwór lub film. Zakres IN i OUT
 zawsze respektuje <b>rzeczywistą długość</b> pliku (<code>0 s = Koniec pliku</code> dla OUT), a wartości
 <b>IN / OUT / Dur</b> są stale widoczne na pasku panelu Timeline. Przesuwanie lub zmiana IN/OUT
@@ -261,9 +261,10 @@ Timeline, potem <b>IN na głowicy</b> (<kbd>I</kbd>) lub <b>OUT na głowicy</b> 
 w tle pierwszą widoczną klatkę z małą etykietą <i>PODGLĄD · +Xs (IN czarne)</i> bez zmiany punktu IN
 ani obrazu na projektorze.</li>
 <li><b>Zapętl (Audio i Wideo)</b> – zaznacz i wybierz liczbę powtórzeń albo „bez końca”
-(muzyka w tle, tła wideo). Opcja <b>Fade pętli</b> (<code>0.0–10.0 s</code>, <code>0 s = Wył.</code>)
-dodaje automatyczne łagodne wygaszenie i wejście na łączeniu pętli (głośność audio i krycie wideo),
-aby przejście było płynne i bez skoków.</li>
+(muzyka w tle, tła wideo). Opcja <b>Przenikanie pętli</b> (<code>0.0–10.0 s</code>, <code>0 s = Wył.</code>)
+włącza prawdziwe <b>przenikanie</b> na podwójnym decku A/B, łącząc koniec z początkiem obiegu bez
+dziury w dźwięku i bez mignięcia czerni (<i>Equal-Power</i> <code>cos/sin</code> dla audio; krzywa
+<i>S-curve</i> dla wideo).</li>
 <li><b>Podziel</b> – dzieli plik na sekcje A, B, C… (np. zwrotka / refren). Każdą sekcję
 można powtarzać; <b>Wyjdź z pętli</b> przechodzi do następnej.</li>
 <li><b>Wyrównanie głośności (EBU R128)</b>: <b>Zbadaj</b> mierzy głośność utworu, a

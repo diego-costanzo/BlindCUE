@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
+import time
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, Signal, Slot
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QBrush, QColor, QFont, QImage, QMouseEvent, QPainter, QPen, QPixmap
 from PySide6.QtMultimedia import QVideoFrame, QVideoSink
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
+from engine.envelope import scurve_dissolve
 from engine.video_preview_frame import is_image_mostly_black
 from models.cue import MediaType
 from ui.layout_math import (
@@ -50,10 +52,19 @@ class StudioPreviewMonitor(QWidget):
         self._image_pixmap: QPixmap | None = None
         self._image_qimage: QImage | None = None
         self._video_frame_image: QImage | None = None
+        self._video_frame_seq: int = 0
         self._active_media_type: MediaType | None = None
         self._media_missing: bool = False
         self._awaiting_initial_frame: bool = False
         self._fallback_frame_offset: float | None = None
+        # Snapshot ghost used for zero-dip S-curve video loop dissolve in Pre-Viz
+        self._loop_ghost_image: QImage | None = None
+        self._loop_ghost_t0: float = 0.0
+        self._loop_ghost_dur: float = 0.0
+        self._loop_ghost_alpha: float = 0.0
+        self._loop_ghost_timer = QTimer(self)
+        self._loop_ghost_timer.setInterval(33)
+        self._loop_ghost_timer.timeout.connect(self._tick_loop_ghost)
 
         self._scale: float = 1.0
         self._position_x: float = 0.0
@@ -96,6 +107,7 @@ class StudioPreviewMonitor(QWidget):
         if frame.isValid():
             img = frame.toImage()
             self._video_frame_image = img
+            self._video_frame_seq += 1
             self._media_missing = False
             self._fallback_frame_offset = None
             res = (img.width(), img.height())
@@ -115,6 +127,19 @@ class StudioPreviewMonitor(QWidget):
         if self._fallback_frame_offset is not None:
             self._fallback_frame_offset = None
             self.update()
+
+    def video_frame_seq(self) -> int:
+        """Monotonic counter incremented each time QtMultimedia delivers a real video frame."""
+        return self._video_frame_seq
+
+    def show_preview_exact_frame(self, img: QImage) -> None:
+        """Display an exact cut-frame fallback image without touching playback or Live Mirror."""
+        if self._active_media_type != MediaType.VIDEO or img.isNull():
+            return
+        self._video_frame_image = img
+        self._media_missing = False
+        self._fallback_frame_offset = None
+        self.update()
 
     def show_preview_fallback_frame(self, img: QImage, offset_sec: float) -> None:
         """Display a non-black preview thumbnail without touching playback or Live Mirror."""
@@ -141,8 +166,44 @@ class StudioPreviewMonitor(QWidget):
 
     def clear_video_frame(self) -> None:
         """Forget the stored frame (called when a cue is unloaded)."""
+        self._clear_loop_ghost()
         self._video_frame_image = None
         self._fallback_frame_offset = None
+
+    def begin_loop_crossfade(self, duration_sec: float) -> None:
+        """Freeze the outgoing loop tail frame and dissolve incoming frames on top (S-curve)."""
+        if (
+            self._active_media_type != MediaType.VIDEO
+            or self._video_frame_image is None
+            or self._video_frame_image.isNull()
+            or duration_sec <= 0.01
+        ):
+            return
+        self._loop_ghost_image = self._video_frame_image.copy()
+        self._loop_ghost_t0 = time.monotonic()
+        self._loop_ghost_dur = max(0.05, float(duration_sec))
+        self._loop_ghost_alpha = 1.0
+        if not self._loop_ghost_timer.isActive():
+            self._loop_ghost_timer.start()
+        self.update()
+
+    def _tick_loop_ghost(self) -> None:
+        if self._loop_ghost_image is None or self._loop_ghost_dur <= 0.0:
+            self._clear_loop_ghost()
+            return
+        u = min(1.0, (time.monotonic() - self._loop_ghost_t0) / self._loop_ghost_dur)
+        w_out, _ = scurve_dissolve(u)
+        self._loop_ghost_alpha = w_out
+        if u >= 1.0:
+            self._clear_loop_ghost()
+        else:
+            self.update()
+
+    def _clear_loop_ghost(self) -> None:
+        self._loop_ghost_timer.stop()
+        self._loop_ghost_image = None
+        self._loop_ghost_alpha = 0.0
+        self.update()
 
     def get_video_sink(self) -> QVideoSink:
         """Sink where QMediaPlayer pushes decoded frames for this monitor."""
@@ -240,6 +301,7 @@ class StudioPreviewMonitor(QWidget):
         self._active_media_type = MediaType.IMAGE
         self._awaiting_initial_frame = False
         self._fallback_frame_offset = None
+        self._clear_loop_ghost()
         self._video_frame_image = None
         self._scale = scale
         self._crop = crop or {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
@@ -268,6 +330,7 @@ class StudioPreviewMonitor(QWidget):
         self._media_missing = False
         self._awaiting_initial_frame = False
         self._fallback_frame_offset = None
+        self._clear_loop_ghost()
         self._video_frame_image = None
         self._rendered_media_rect = None
         self._full_media_rect = None
@@ -279,6 +342,7 @@ class StudioPreviewMonitor(QWidget):
         self._media_missing = False
         self._awaiting_initial_frame = False
         self._fallback_frame_offset = None
+        self._clear_loop_ghost()
         self._image_pixmap = None
         self._image_qimage = None
         self._video_frame_image = None
@@ -552,6 +616,27 @@ class StudioPreviewMonitor(QWidget):
                             )
                         )
                 painter.setOpacity(max(0.0, min(1.0, self._opacity)))
+                if (
+                    self._active_media_type == MediaType.VIDEO
+                    and self._loop_ghost_image is not None
+                    and not self._loop_ghost_image.isNull()
+                ):
+                    # Base tail stays at full opacity; incoming head dissolves on top via S-curve
+                    ghost_slice = self._loop_ghost_image.copy(
+                        min(cx, max(0, self._loop_ghost_image.width() - 1)),
+                        min(cy, max(0, self._loop_ghost_image.height() - 1)),
+                        max(1, min(cw, self._loop_ghost_image.width())),
+                        max(1, min(ch, self._loop_ghost_image.height())),
+                    ).scaled(
+                        rendered_w,
+                        rendered_h,
+                        Qt.AspectRatioMode.IgnoreAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                    painter.drawImage(ix, iy, ghost_slice)
+                    painter.setOpacity(
+                        max(0.0, min(1.0, self._opacity * (1.0 - self._loop_ghost_alpha)))
+                    )
                 painter.drawImage(ix, iy, scaled_slice)
                 painter.restore()
                 painter.setOpacity(1.0)

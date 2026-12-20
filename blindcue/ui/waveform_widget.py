@@ -619,6 +619,10 @@ class WaveformWidget(QWidget):
             if abs(sec - self._last_emitted_seek) >= 0.005:
                 self._last_emitted_seek = sec
                 self.seek_requested.emit(sec)
+        elif self._dragging_kind == "IN" and self._duration_sec > 0:
+            self.in_changed.emit(self._in_sec)
+        elif self._dragging_kind == "OUT" and self._duration_sec > 0:
+            self.out_changed.emit(0.0 if self._out_sec is None else self._out_sec)
         self._dragging_kind = None
         self._dragging_idx = -1
         self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))

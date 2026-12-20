@@ -172,20 +172,21 @@ def test_live_and_test_player_loop_fade_terms_and_wrap_detection(qapp):
     tp = TestPlayer()
     try:
         for player in (lp, tp):
+            # True crossfade never dips to silence/black via evaluate_cue_level
             player.set_loop(True, 0, loop_fade=0.8)
-            assert player._loop_fade_terms() == (True, False, 0.0, 0.8)
+            assert player._loop_fade_terms() == (True, False, 0.0, 0.0)
 
             player._current_loop_iteration = 1
-            assert player._loop_fade_terms() == (False, False, 0.8, 0.8)
+            assert player._loop_fade_terms() == (False, False, 0.0, 0.0)
 
             player.set_loop(True, 3, loop_fade=0.6)
-            assert player._loop_fade_terms() == (True, False, 0.0, 0.6)
+            assert player._loop_fade_terms() == (True, False, 0.0, 0.0)
             player._current_loop_iteration = 1
-            assert player._loop_fade_terms() == (False, False, 0.6, 0.6)
+            assert player._loop_fade_terms() == (False, False, 0.0, 0.0)
             player._current_loop_iteration = 2
-            assert player._loop_fade_terms() == (False, True, 0.6, 0.0)
+            assert player._loop_fade_terms() == (False, True, 0.0, 0.0)
 
-            # Disabled loop fade restores original behavior
+            # Disabled loop crossfade restores original behavior
             player.set_loop(True, 0, loop_fade=0.0)
             assert player._loop_fade_terms() == (True, False, 0.0, 0.0)
 
@@ -205,9 +206,12 @@ def test_live_and_test_player_loop_fade_terms_and_wrap_detection(qapp):
         tp.set_loop(True, 0, loop_fade=0.5)
         tp._on_position_changed(4800)
         assert tp._current_loop_iteration == 0
+        xfades: list[float] = []
+        tp.signals.loop_crossfade_started.connect(xfades.append)
+        tp._duration_sec = 5.0
         tp._on_position_changed(40)
         assert tp._current_loop_iteration == 1
-        assert tp._loop_fade_terms() == (False, False, 0.5, 0.5)
+        assert xfades == [pytest.approx(0.5)]
 
         lp._player = _PlayingPlayer()
         lp._end_ms = None
@@ -216,10 +220,185 @@ def test_live_and_test_player_loop_fade_terms_and_wrap_detection(qapp):
         assert lp._current_loop_iteration == 0
         lp._on_deck_pos(0, 40)
         assert lp._current_loop_iteration == 1
-        assert lp._loop_fade_terms() == (False, False, 0.5, 0.5)
+        assert lp._loop_fade_terms() == (False, False, 0.0, 0.0)
     finally:
         lp.shutdown()
         tp.shutdown()
+
+
+def test_equal_power_and_scurve_crossfade_math_invariants():
+    import math
+
+    from engine.envelope import (
+        clamp_loop_crossfade,
+        equal_power_crossfade,
+        scurve_dissolve,
+    )
+
+    assert clamp_loop_crossfade(5.0, 4.0) == pytest.approx(1.8)
+    assert clamp_loop_crossfade(0.8, 10.0) == pytest.approx(0.8)
+    assert clamp_loop_crossfade(0.0, 10.0) == 0.0
+
+    # Equal-Power Audio: g_out^2 + g_in^2 == 1.0 everywhere (zero -3 dB dip!)
+    for i in range(101):
+        u = i / 100.0
+        g_out, g_in = equal_power_crossfade(u)
+        assert g_out * g_out + g_in * g_in == pytest.approx(1.0, abs=1e-9)
+    mid_out, mid_in = equal_power_crossfade(0.5)
+    assert mid_out == pytest.approx(math.sqrt(0.5), abs=1e-6)
+    assert mid_in == pytest.approx(math.sqrt(0.5), abs=1e-6)
+
+    # S-curve Video dissolve: w_out + w_in == 1.0, C1 zero slope at both ends
+    for i in range(101):
+        u = i / 100.0
+        w_out, w_in = scurve_dissolve(u)
+        assert w_out + w_in == pytest.approx(1.0, abs=1e-9)
+    assert scurve_dissolve(0.0) == (pytest.approx(1.0), pytest.approx(0.0))
+    assert scurve_dissolve(0.5) == (pytest.approx(0.5), pytest.approx(0.5))
+    assert scurve_dissolve(1.0) == (pytest.approx(0.0), pytest.approx(1.0))
+    # Near-zero derivative at u=0 and u=1
+    eps = 1e-3
+    assert scurve_dissolve(eps)[1] < 1e-5
+    assert 1.0 - scurve_dissolve(1.0 - eps)[1] < 1e-5
+
+
+def test_live_player_dual_deck_equal_power_loop_crossfade(qapp, tmp_path):
+    import time
+
+    from PySide6.QtCore import QUrl
+
+    media = tmp_path / "loop.mp4"
+    media.write_bytes(b"0")
+
+    class _FakeAudio:
+        def __init__(self):
+            self.vol = 1.0
+
+        def setVolume(self, v):
+            self.vol = float(v)
+
+        def volume(self):
+            return self.vol
+
+    class _FakeDeck:
+        def __init__(self):
+            self.src = QUrl.fromLocalFile(str(media))
+            self.pos = 0
+            self.playing = False
+            self.loops = None
+
+        def source(self):
+            return self.src
+
+        def setSource(self, u):
+            self.src = u
+
+        def setPosition(self, ms):
+            self.pos = ms
+
+        def position(self):
+            return self.pos
+
+        def play(self):
+            self.playing = True
+
+        def pause(self):
+            self.playing = False
+
+        def stop(self):
+            self.playing = False
+
+        def setLoops(self, val):
+            self.loops = val
+
+        def playbackState(self):
+            return (
+                QMediaPlayer.PlaybackState.PlayingState
+                if self.playing
+                else QMediaPlayer.PlaybackState.PausedState
+            )
+
+    lp = LivePlayer()
+    try:
+        d0, a0 = _FakeDeck(), _FakeAudio()
+        d1, a1 = _FakeDeck(), _FakeAudio()
+        d0.playing = True
+        d0.pos = 9200
+        lp._player, lp._audio = d0, a0
+        lp._standby_player, lp._standby_audio = d1, a1
+        lp._file_path = str(media)
+        lp._is_video_cue = True
+        lp._base_volume = 1.0
+        lp._duration_sec = 10.0
+        lp._start_ms = 0
+        lp._end_ms = 10000
+
+        xfade_calls: list[tuple[int, float]] = []
+        lp.set_deck_crossfade_callback(lambda idx, sec: xfade_calls.append((idx, sec)))
+        lp.set_loop(True, 0, loop_fade=1.0)
+
+        # Trigger overlap window (pos=9200 >= 10000 - 1000)
+        lp._check_boundaries(9200)
+        assert lp._loop_xfade_active is True
+        assert d1.playing is True
+        assert d1.pos == 0
+        assert xfade_calls == [(1, pytest.approx(1.0))]
+
+        # Step at midpoint (u ~= 0.5) -> constant power: a0^2 + a1^2 ~= 1.0
+        lp._loop_xfade_t0 = time.monotonic() - 0.5
+        lp._step_loop_crossfade()
+        assert a0.vol * a0.vol + a1.vol * a1.vol == pytest.approx(1.0, abs=0.05)
+
+        # Step at completion (u >= 1.0) -> swap active deck, pause outgoing, bump iteration
+        lp._loop_xfade_t0 = time.monotonic() - 1.2
+        lp._step_loop_crossfade()
+        assert lp._loop_xfade_active is False
+        assert lp._active_deck == 1
+        assert lp._current_loop_iteration == 1
+        assert d0.playing is False
+        assert a0.vol == pytest.approx(0.0)
+    finally:
+        lp.shutdown()
+
+
+def test_preview_monitor_and_qml_output_scurve_loop_dissolve(qapp):
+    from PySide6.QtGui import QColor, QImage
+    from PySide6.QtMultimedia import QVideoFrame
+    from ui.output_qml.qml_output_window import QmlOutputWindow
+    from ui.preview_monitor import StudioPreviewMonitor
+
+    mon = StudioPreviewMonitor()
+    mon.resize(640, 360)
+    red = QImage(160, 90, QImage.Format.Format_ARGB32)
+    red.fill(QColor(220, 40, 40))
+    blue = QImage(160, 90, QImage.Format.Format_ARGB32)
+    blue.fill(QColor(40, 80, 220))
+    mon.show_video(opacity=1.0)
+    mon._on_video_frame_changed(QVideoFrame(red))
+    mon.begin_loop_crossfade(0.6)
+    assert mon._loop_ghost_image is not None
+    mon._on_video_frame_changed(QVideoFrame(blue))
+    mon.grab()  # paintEvent composites tail ghost + head via S-curve
+    mon._clear_loop_ghost()
+    assert mon._loop_ghost_image is None
+
+    out = QmlOutputWindow()
+    try:
+        lb = out._layer_bridges[1]
+        out._video_layouts[1] = {"opacity": 0.9}
+        lb.set_deck_visible(0, True)
+        lb.set_deck_opacity(0, 0.9)
+        out._active_video_deck[1] = 0
+
+        out.activate_video_deck(1, 1, crossfade_sec=0.5)
+        assert out._active_video_deck[1] == 1
+        assert lb.is_deck_visible(0) is True
+        assert lb.is_deck_visible(1) is True
+        # Outgoing stays at FULL opacity (no black dip!) while incoming starts at 0.0 on top
+        assert lb.get_deck_opacity(0) == pytest.approx(0.9)
+        assert lb.get_deck_opacity(1) == pytest.approx(0.0)
+    finally:
+        out.force_close()
 
 
 def test_inspector_loop_card_mentions_audio_and_video_and_persists_loop_fade(qapp):

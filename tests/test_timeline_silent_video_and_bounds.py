@@ -315,6 +315,112 @@ def test_preview_monitor_black_initial_frame_fallback_does_not_mirror(qapp):
     assert detected == []
 
 
+def test_exact_frame_fallback_and_audio_e_loop_tab_label(qapp, tmp_path):
+    import shutil
+    import subprocess
+
+    from engine.video_preview_frame import extract_frame_at
+    from PySide6.QtGui import QColor, QImage
+    from PySide6.QtMultimedia import QVideoFrame
+    from ui.preview_monitor import StudioPreviewMonitor
+
+    insp = CueInspectorPanel()
+    tab_titles = [insp.tab_widget.tabText(i) for i in range(insp.tab_widget.count())]
+    assert "🎵 Audio e Loop" in tab_titles
+
+    mon = StudioPreviewMonitor()
+    mon.show_video(opacity=1.0)
+    seq0 = mon.video_frame_seq()
+    red = QImage(160, 90, QImage.Format.Format_ARGB32)
+    red.fill(QColor(255, 0, 0))
+    mon._on_video_frame_changed(QVideoFrame(red))
+    assert mon.video_frame_seq() == seq0 + 1
+
+    # show_preview_exact_frame updates canvas without emitting video_frame_changed
+    mirrored: list[QImage] = []
+    mon.video_frame_changed.connect(mirrored.append)
+    mon._fallback_frame_offset = 1.0
+    green = QImage(160, 90, QImage.Format.Format_ARGB32)
+    green.fill(QColor(0, 200, 0))
+    mon.show_preview_exact_frame(green)
+    assert mon._fallback_frame_offset is None
+    assert mirrored == []
+    assert mon.current_video_frame().pixelColor(80, 45).green() == 200
+
+    if shutil.which("ffmpeg") is None:
+        return
+
+    vid = tmp_path / "silent_rgb.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=320x180:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=320x180:d=2",
+            "-filter_complex",
+            "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+            "-map",
+            "[v]",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(vid),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    f0 = extract_frame_at(str(vid), 0.5)
+    f1 = extract_frame_at(str(vid), 3.0)
+    assert f0 is not None and f0.pixelColor(160, 90).red() > 200
+    assert f1 is not None and f1.pixelColor(160, 90).blue() > 200
+
+    # Single-keyframe MP4 (like VLC stream outputs): input seek fails after t=0,
+    # so extract_frame_at must fall back to output seek and still return the exact frame.
+    single_kf = tmp_path / "single_kf.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=320x180:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=green:s=320x180:d=2",
+            "-filter_complex",
+            "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+            "-map",
+            "[v]",
+            "-c:v",
+            "libx264",
+            "-g",
+            "999",
+            "-keyint_min",
+            "999",
+            "-sc_threshold",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
+            str(single_kf),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    sk_green = extract_frame_at(str(single_kf), 3.0)
+    assert sk_green is not None and sk_green.pixelColor(160, 90).green() > 100
+
+
 def test_waveform_in_and_out_drags_emit_preview_cut_seek(qapp, tmp_path):
     fake_vid = tmp_path / "cut.mp4"
     fake_vid.write_bytes(b"")
@@ -404,9 +510,10 @@ def test_test_player_cut_seek_pauses_stopped_player_and_keeps_base_opacity(qapp)
         # Override is_idle so _show_base_opacity_for_cut simulates a paused frame ready to show
         tp.is_idle = lambda: False
 
-        # Cut seek at OUT (10.0s) with 2.0s fade_out must pause first and keep base opacity (0.85)
+        # Cut seek at OUT (10.0s) with 2.0s fade_out pauses first, clamps 40ms inside EOF
+        # so silent MP4 decoders emit a real frame, and keeps base opacity (0.85)
         tp.seek(10.0, apply_envelope=False)
-        assert actions == [("pause", None), ("pos", 10000)]
+        assert actions == [("pause", None), ("pos", 9960)]
         assert seen_opacity == [pytest.approx(0.85)]
 
         # set_in_out(seek_to_start=True) must also pause a stopped player before setPosition

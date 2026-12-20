@@ -44,7 +44,7 @@ gruppo <code>GRP</code><!--IF:action_cues-->, azione <code>ACT</code><!--/IF:act
 <b>Play / Pausa / Stop</b> provano la cue selezionata.</li>
 <li><b>Il grande pulsante verde GO</b> – lancia la cue successiva (come <kbd>Spazio</kbd>).</li>
 <li><b>Ispettore cue (colonna destra)</b> – tutte le impostazioni della cue selezionata, nelle schede
-<b>Cue · Tempi</b>, <b>Video · Foto</b>, <b>Audio</b>.</li>
+<b>Cue · Tempi</b>, <b>Video · Foto</b>, <b>Audio e Loop</b>.</li>
 <li><b>Timeline - Tagli e Automazioni (in basso a sinistra)</b> – onda sonora (o linea piatta per i video senza audio) con punti IN/OUT e durata sempre visibili,
 la curva del volume e le sezioni.</li>
 <li><b>Live Output Status (in basso al centro)</b> – cosa sta andando sui layer 1–3, con i pulsanti
@@ -244,7 +244,7 @@ che mantiene attivi tagli IN/OUT, fade, opacità, zoom e sezioni.</p>
 <h2><a name="audio"></a>6. Audio e Video: volume, tagli, loop, livellamento</h2>
 <p><img src="img/it/06_list_audio.png" width="760"></p>
 <ul>
-<li><b>Volume</b> – cursore 0–100% (scheda <b>Audio</b>).</li>
+<li><b>Volume</b> – cursore 0–100% (scheda <b>Audio e Loop</b>).</li>
 <li><b>Taglio IN / OUT</b> – da dove a dove suonare il brano o il video. I limiti di IN e OUT rispettano
 sempre la <b>durata reale</b> del file (<code>0 s = Fine File</code> per OUT) e i valori <b>IN / OUT / Dur</b>
 restano sempre visibili nella barra della <b>Timeline - Tagli e Automazioni</b>. Trascinando le testine
@@ -256,9 +256,10 @@ Il modo più comodo: fai clic su un punto della Timeline, poi
 l'anteprima mostra in sola lettura il primo fotogramma visibile con un piccolo badge
 <i>ANTEPRIMA · +Xs (IN nero)</i>, senza cambiare il punto IN né il proiettore.</li>
 <li><b>Ripeti in loop (Audio &amp; Video)</b> – spunta e scegli il numero di ripetizioni oppure "infinito"
-(musica di sottofondo, sfondi video, texture animate). Con <b>Fade anello</b> (<code>0.0–10.0 s</code>,
-<code>0 s = Off</code>) aggiungi una dissolvenza morbida automatica in uscita a fine giro e in entrata
-al giro successivo (volume audio e opacità video) per chiudere l'anello senza stacchi o scatti.</li>
+(musica di sottofondo, sfondi video, texture animate). Con <b>Dissolvenza loop</b> (<code>0.0–10.0 s</code>,
+<code>0 s = Off</code>) si attiva una vera <b>dissolvenza incrociata</b> su doppio deck A/B che fonde
+coda e testa del giro senza vuoti né flash al nero (audio a potenza costante <i>Equal-Power</i>
+<code>cos/sin</code>; video con curva morbida <i>S-curve</i>).</li>
 <li><b>Dividi</b> – divide il file in sezioni A, B, C… (per esempio strofa / ritornello). Ogni sezione
 può ripetersi; <b>Esci Loop</b> passa alla successiva.</li>
 <li><b>Livellamento (EBU R128)</b>: <b>Analizza</b> misura il volume percepito del brano e

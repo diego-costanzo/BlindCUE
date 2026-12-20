@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import shiboken6
-from engine.envelope import ramp_value
+from engine.envelope import ramp_value, scurve_dissolve
 from models.surface import (
     DEFAULT_SURFACE_ID,
     MaskType,
@@ -641,8 +641,14 @@ class QmlOutputWindow(QQuickView):
                 rotation=cfg.get("rotation", 0.0),
             )
 
-    def activate_video_deck(self, layer: int, deck_idx: int) -> None:
-        """Bring deck 0 or 1 to front cleanly without black flash (45 ms overlap handoff)."""
+    def activate_video_deck(self, layer: int, deck_idx: int, crossfade_sec: float = 0.0) -> None:
+        """Bring deck 0 or 1 to front cleanly without black flash.
+
+        When *crossfade_sec* > 0 and the outgoing deck is visible, keeps the
+        outgoing deck at full base opacity underneath (``z=1``) and dissolves
+        the incoming deck on top (``z=2``) along a C1-smooth raised-cosine
+        S-curve (zero luminance dip). Otherwise uses the 45 ms handoff swap.
+        """
         target = self._normalize_layer(layer)
         deck = 1 if deck_idx == 1 else 0
         old_deck = 0 if deck == 1 else 1
@@ -657,6 +663,49 @@ class QmlOutputWindow(QQuickView):
                 float(self._video_layouts.get(target, {}).get("opacity", lbridge.get_deck_opacity(old_deck))),
             ),
         )
+
+        if old_was_visible and crossfade_sec > 0.0:
+            lbridge.set_deck_opacity(old_deck, op)
+            lbridge.set_deck_opacity(deck, 0.0)
+            lbridge.set_deck_z(deck, 2)
+            lbridge.set_deck_z(old_deck, 1)
+            lbridge.set_deck_visible(deck, True)
+            self._active_video_deck[target] = deck
+
+            start_t = time.monotonic()
+            dur = max(0.05, float(crossfade_sec))
+            timer = QTimer(self)
+            self._deck_swap_timers[target] = timer
+
+            def _step_dissolve(
+                old_d: int = old_deck,
+                act_d: int = deck,
+                l_idx: int = target,
+                t0: float = start_t,
+                d_sec: float = dur,
+            ) -> None:
+                if self._active_video_deck.get(l_idx) != act_d:
+                    self._stop_timer_entry(self._deck_swap_timers, l_idx)
+                    return
+                u = min(1.0, (time.monotonic() - t0) / d_sec)
+                _, w_in = scurve_dissolve(u)
+                cur_op = max(
+                    0.0,
+                    min(
+                        1.0,
+                        float(self._video_layouts.get(l_idx, {}).get("opacity", op)),
+                    ),
+                )
+                lb = self._layer_bridges[l_idx]
+                lb.set_deck_opacity(old_d, cur_op)
+                lb.set_deck_opacity(act_d, cur_op * w_in)
+                if u >= 1.0:
+                    self._stop_timer_entry(self._deck_swap_timers, l_idx)
+                    lb.set_deck_visible(old_d, False)
+
+            timer.timeout.connect(_step_dissolve)
+            timer.start(33)
+            return
 
         lbridge.set_deck_opacity(deck, op)
         lbridge.set_deck_z(deck, 2)

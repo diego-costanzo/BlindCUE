@@ -996,7 +996,7 @@ class CueInspectorPanel(QGroupBox):
         loop_card_layout.addLayout(loop_top_row)
 
         self.lbl_loop_hint = QLabel(
-            "Valido per Audio e Video. Aggiungi un fade anello per chiudere il giro senza scatti."
+            "Valido per Audio e Video. Aggiungi una dissolvenza incrociata per chiudere il giro senza stacchi."
         )
         self.lbl_loop_hint.setWordWrap(True)
         self.lbl_loop_hint.setStyleSheet("color: #94a3b8; font-size: 10px; background: transparent;")
@@ -1032,7 +1032,7 @@ class CueInspectorPanel(QGroupBox):
         loop_card_layout.addLayout(loop_options_row)
 
         loop_fade_row = QHBoxLayout()
-        loop_fade_row.addWidget(self._make_field_label("Fade anello:"))
+        loop_fade_row.addWidget(self._make_field_label("Dissolvenza loop:"))
         self.spin_loop_fade = SmartDoubleSpinBox()
         self.spin_loop_fade.setRange(0.0, 10.0)
         self.spin_loop_fade.setDecimals(1)
@@ -1040,8 +1040,10 @@ class CueInspectorPanel(QGroupBox):
         self.spin_loop_fade.setSuffix(" s")
         self.spin_loop_fade.setSpecialValueText("Off (0 s)")
         self.spin_loop_fade.setToolTip(
-            "Dissolvenza automatica a S-curve applicata in uscita a fine giro e in entrata all'inizio "
-            "del giro successivo (audio e opacità video). 0 s = stacco diretto; 0.3–1.5 s = anello morbido."
+            "Dissolvenza incrociata reale tra fine e inizio del giro su doppio deck A/B:\n"
+            "• Audio: Equal-Power (cos/sin, potenza costante senza calo di volume)\n"
+            "• Video: S-curve (dissolvenza morbida senza flash al nero)\n"
+            "0 s = stacco diretto; 0.3–1.5 s = anello continuo."
         )
         loop_fade_row.addWidget(self.spin_loop_fade, 1)
         loop_card_layout.addLayout(loop_fade_row)
@@ -1156,7 +1158,7 @@ class CueInspectorPanel(QGroupBox):
         lay.addStretch()
 
         self.tab_audio_cuts = self._wrap_tab_scroll(page)
-        self.tab_widget.addTab(self.tab_audio_cuts, "🎵 Audio")
+        self.tab_widget.addTab(self.tab_audio_cuts, "🎵 Audio e Loop")
 
     # ── Tab 4: Gruppo · Scena ─────────────────────────────────────────
 
@@ -2296,7 +2298,7 @@ class CueInspectorPanel(QGroupBox):
                 "background-color: #261b05; color: #fef08a; border: 1px solid #d97706; border-radius: 5px; font-size: 11px; padding: 6px 10px;"
             )
             self.lbl_audio_guide.setText(
-                "Regola Volume, Fade, punti IN/OUT o Loop (con Fade anello); usa la Timeline sotto per curve e Sezioni A/B/C."
+                "Regola Volume, Fade, punti IN/OUT o Loop (con dissolvenza incrociata); usa la Timeline sotto per curve e Sezioni A/B/C."
             )
             self.lbl_audio_guide.setStyleSheet(
                 "background-color: #0c1f33; color: #7dd3fc; border: 1px solid #1e3a5f; border-radius: 5px; font-size: 11px; padding: 6px 10px;"
@@ -2310,7 +2312,7 @@ class CueInspectorPanel(QGroupBox):
                 "background-color: #0c1f33; color: #7dd3fc; border: 1px solid #1e3a5f; border-radius: 5px; font-size: 11px; padding: 6px 10px;"
             )
             self.lbl_audio_guide.setText(
-                "Regola Volume traccia video, Fade In/Out, punti IN/OUT e Loop con Fade anello (o Sezioni nella Timeline)."
+                "Regola Volume traccia video, Fade In/Out, punti IN/OUT e Loop con dissolvenza incrociata (o Sezioni nella Timeline)."
             )
             self.lbl_audio_guide.setStyleSheet(
                 "background-color: #0c1f33; color: #7dd3fc; border: 1px solid #1e3a5f; border-radius: 5px; font-size: 11px; padding: 6px 10px;"

@@ -56,7 +56,7 @@ group <code>GRP</code>, action <code>ACT</code>; captions have a 📝 icon. Unde
 <b>Play / Pause / Stop</b> check the selected cue.</li>
 <li><b>The big green GO button</b> – fires the next cue (same as <kbd>Space</kbd>).</li>
 <li><b>Cue inspector (right column)</b> – all settings of the selected cue, on the tabs
-<b>Cue · Timing</b>, <b>Video · Photo</b>, <b>Audio</b>.</li>
+<b>Cue · Timing</b>, <b>Video · Photo</b>, <b>Audio &amp; Loop</b>.</li>
 <li><b>Timeline - Trims and Automation (bottom left)</b> – the sound wave (or a flat line for silent videos) with always-visible IN/OUT points and duration,
 the volume curve and sections.</li>
 <li><b>Live Output Status (bottom middle)</b> – what is playing on layers 1–3, with the
@@ -251,7 +251,7 @@ fades, opacity, zoom and sections remain fully active.</p>
 <h2><a name="sound"></a>6. Audio &amp; Video: volume, trimming, loops, levelling</h2>
 <p><img src="img/en/06_list_audio.png" width="760" height="404"></p>
 <ul>
-<li><b>Volume</b> – slider 0–100% (tab <b>Audio</b>).</li>
+<li><b>Volume</b> – slider 0–100% (tab <b>Audio &amp; Loop</b>).</li>
 <li><b>IN / OUT trim</b> – where the track or video starts and ends. IN and OUT limits always respect
 the file's <b>real duration</b> (<code>0 s = End of File</code> for OUT), and <b>IN / OUT / Dur</b>
 stay visible in the <b>Timeline - Trims and Automation</b> strip. Dragging or editing either handle
@@ -262,9 +262,10 @@ Easiest: click on the Timeline, then <b>IN at Playhead</b> (<kbd>I</kbd>) or <b>
 the first visible frame in read-only mode with a small <i>PREVIEW · +Xs (IN black)</i> badge,
 without changing the real IN point or the projector output.</li>
 <li><b>Loop (Audio &amp; Video)</b> – tick it and choose the number of repeats or "forever"
-(background music, video loops, animated backdrops). With <b>Loop fade</b> (<code>0.0–10.0 s</code>,
-<code>0 s = Off</code>) an automatic smooth fade-out/fade-in closes each loop seam (audio volume and
-video opacity) so repeats transition naturally without abrupt jumps.</li>
+(background music, video loops, animated backdrops). With <b>Loop crossfade</b> (<code>0.0–10.0 s</code>,
+<code>0 s = Off</code>) a true dual-deck A/B <b>crossfade</b> blends the tail and head of each pass
+with no silence dip or flash to black (<i>Equal-Power</i> <code>cos/sin</code> for audio; smooth
+<i>S-curve</i> dissolve for video).</li>
 <li><b>Split</b> – divides the file into sections A, B, C… (e.g. verse / chorus). Each section
 can repeat; <b>Exit Loop</b> moves on to the next one.</li>
 <li><b>Loudness levelling (EBU R128)</b>: <b>Analyse</b> measures how loud the track is and

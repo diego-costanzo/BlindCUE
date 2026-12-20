@@ -17,7 +17,13 @@ from collections.abc import Callable, Sequence
 from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QAudioDevice, QAudioOutput, QMediaPlayer
 
-from engine.envelope import SectionSequencer, evaluate_cue_level, ramp_value
+from engine.envelope import (
+    SectionSequencer,
+    clamp_loop_crossfade,
+    equal_power_crossfade,
+    evaluate_cue_level,
+    ramp_value,
+)
 from models.cue import CueSection
 
 logger = logging.getLogger(__name__)
@@ -61,6 +67,7 @@ class LivePlayer(QObject):
         self._video_output = video_output or video_widget
         self._standby_video_output: Any | None = None
         self._deck_switch_cb: Callable[[int], None] | None = None
+        self._deck_xfade_cb: Callable[[int, float], None] | None = None
         self._opacity_cb: Callable[[float], None] | None = None
 
         self._fade_timer: QTimer | None = None
@@ -73,6 +80,12 @@ class LivePlayer(QObject):
         self._loop_fade_sec: float = 0.0
         self._current_loop_iteration: int = 0
         self._last_loop_pos_ms: int = 0
+        self._loop_xfade_active: bool = False
+        self._loop_xfade_t0: float = 0.0
+        self._loop_xfade_paused_at: float | None = None
+        self._loop_xfade_dur: float = 0.0
+        self._loop_xfade_out_deck: int = 0
+        self._loop_xfade_in_deck: int = 1
 
         # Lazy standby deck for pre-cued anti-stutter jumps (allocated only when needed)
         self._audio_device: QAudioDevice | None = None
@@ -195,6 +208,10 @@ class LivePlayer(QObject):
         during contiguous-section jumps.
         """
         self._deck_switch_cb = callback
+
+    def set_deck_crossfade_callback(self, callback: Callable[[int, float], None] | None) -> None:
+        """Register a callback ``(deck_idx, crossfade_sec)`` for dual-deck loop dissolves."""
+        self._deck_xfade_cb = callback
 
     def set_opacity_callback(self, callback: Callable[[float], None] | None) -> None:
         """Register the callback that applies the video opacity envelope (0.0-1.0)."""
@@ -355,8 +372,9 @@ class LivePlayer(QObject):
         target_sec: float | None = None
         if self._sequencer.active:
             target_sec = self._sequencer.peek_next_jump_target()
-        elif self._is_video_cue and self._is_looping and self._file_path:
-            target_sec = self._start_ms / 1000.0
+        elif self._is_looping and self._file_path and (self._is_video_cue or self._loop_fade_sec > 0.0):
+            if self._loop_count <= 0 or self._current_loop_iteration < self._loop_count - 1:
+                target_sec = self._start_ms / 1000.0
 
         if target_sec is None or not self._file_path or not os.path.isfile(self._file_path):
             return
@@ -421,11 +439,99 @@ class LivePlayer(QObject):
         if self._is_looping and self._loop_fade_sec > 0.0 and not self._sequencer.active:
             is_last_iter = self._loop_count > 0 and self._current_loop_iteration >= self._loop_count - 1
             allow_fo = self._apply_fade_out_at_end and (not has_inf_section) and is_last_iter
-            lfi = self._loop_fade_sec if self._current_loop_iteration > 0 else 0.0
-            lfo = self._loop_fade_sec if (not is_last_iter and not has_inf_section) else 0.0
-            return allow_fi, allow_fo, lfi, lfo
+            # True dual-deck crossfade keeps BOTH decks at full envelope level;
+            # never dip to silence or black before/after the seam.
+            return allow_fi, allow_fo, 0.0, 0.0
         allow_fo = self._apply_fade_out_at_end and (not looping_inf) and (not has_inf_section)
         return allow_fi, allow_fo, 0.0, 0.0
+
+    def _effective_loop_crossfade_sec(self) -> float:
+        if not self._is_looping or self._loop_fade_sec <= 0.0 or self._sequencer.active:
+            return 0.0
+        if self._end_ms is None and self._duration_sec <= 0.0:
+            return 0.0
+        start_s = self._start_ms / 1000.0
+        end_s = (self._end_ms / 1000.0) if (self._end_ms is not None and self._end_ms > self._start_ms) else self._duration_sec
+        return clamp_loop_crossfade(self._loop_fade_sec, end_s - start_s)
+
+    def _start_loop_crossfade(self, overlap_sec: float) -> bool:
+        """Overlap the outgoing tail with the incoming head on the standby deck."""
+        if self._loop_xfade_active or overlap_sec <= 0.01:
+            return False
+        if not self._file_path or not os.path.isfile(self._file_path):
+            return False
+        self._ensure_standby_deck()
+        out_idx = self._active_deck
+        in_idx = self._idle_deck_idx()
+        in_p, in_a = self._deck_pair(in_idx)
+        want_url = QUrl.fromLocalFile(self._file_path)
+        if in_p.source() != want_url:
+            in_p.setSource(want_url)
+        in_p.setPosition(self._start_ms)
+        in_a.setVolume(0.0)
+        in_p.play()
+
+        if self._is_video_cue:
+            if self._deck_xfade_cb is not None:
+                self._deck_xfade_cb(in_idx, overlap_sec)
+            elif self._deck_switch_cb is not None:
+                self._deck_switch_cb(in_idx)
+
+        self._loop_xfade_active = True
+        self._loop_xfade_t0 = time.monotonic()
+        self._loop_xfade_paused_at = None
+        self._loop_xfade_dur = overlap_sec
+        self._loop_xfade_out_deck = out_idx
+        self._loop_xfade_in_deck = in_idx
+        self._standby_target_ms = None
+        self._boundary_armed = False
+        return True
+
+    def _step_loop_crossfade(self) -> None:
+        """Drive equal-power cosine/sine audio gain across both overlapping decks."""
+        if not self._loop_xfade_active:
+            return
+        if self._loop_xfade_paused_at is not None:
+            return
+        out_p, out_a = self._deck_pair(self._loop_xfade_out_deck)
+        in_p, in_a = self._deck_pair(self._loop_xfade_in_deck)
+        u = min(1.0, (time.monotonic() - self._loop_xfade_t0) / max(0.01, self._loop_xfade_dur))
+        g_out, g_in = equal_power_crossfade(u)
+        if not self._manual_fade_active:
+            base_out = self._compute_audio_gain(out_p.position() / 1000.0)
+            base_in = self._compute_audio_gain(in_p.position() / 1000.0)
+            out_a.setVolume(base_out * g_out)
+            in_a.setVolume(base_in * g_in)
+        if u >= 1.0:
+            self._finish_loop_crossfade()
+
+    def _finish_loop_crossfade(self) -> None:
+        if not self._loop_xfade_active:
+            return
+        out_p, out_a = self._deck_pair(self._loop_xfade_out_deck)
+        in_idx = self._loop_xfade_in_deck
+        self._loop_xfade_active = False
+        self._loop_xfade_paused_at = None
+        out_a.setVolume(0.0)
+        out_p.pause()
+        out_p.setPosition(self._start_ms)
+        self._active_deck = in_idx
+        self._current_loop_iteration += 1
+        self._last_loop_pos_ms = self._start_ms
+        self._boundary_armed = True
+        in_p, _ = self._deck_pair(in_idx)
+        self._apply_envelope_at(in_p.position() / 1000.0)
+        self._pre_cue_next_target()
+
+    def _cancel_loop_crossfade(self) -> None:
+        if not self._loop_xfade_active:
+            return
+        self._loop_xfade_active = False
+        self._loop_xfade_paused_at = None
+        in_p, in_a = self._deck_pair(self._loop_xfade_in_deck)
+        in_a.setVolume(0.0)
+        in_p.pause()
+        in_p.setPosition(self._start_ms)
 
     def _compute_audio_gain(self, pos_sec: float) -> float:
         allow_fi, allow_fo, loop_fi, loop_fo = self._loop_fade_terms()
@@ -504,6 +610,24 @@ class LivePlayer(QObject):
                     return
             return
 
+        if self._loop_xfade_active:
+            self._step_loop_crossfade()
+            return
+
+        if self._is_looping and self._loop_fade_sec > 0.0 and not self._sequencer.active:
+            is_last_iter = self._loop_count > 0 and self._current_loop_iteration >= self._loop_count - 1
+            if not is_last_iter:
+                overlap_sec = self._effective_loop_crossfade_sec()
+                if overlap_sec > 0.01:
+                    eff_end_s = (
+                        self._end_ms / 1000.0
+                        if (self._end_ms is not None and self._end_ms > self._start_ms)
+                        else self._duration_sec
+                    )
+                    if eff_end_s > 0.0 and pos_ms >= int((eff_end_s - overlap_sec) * 1000):
+                        if self._start_loop_crossfade(overlap_sec):
+                            return
+
         if self._end_ms is not None and pos_ms >= self._end_ms - 18:
             if self._is_looping:
                 self._current_loop_iteration += 1
@@ -527,6 +651,9 @@ class LivePlayer(QObject):
     # ── Signal Handlers ───────────────────────────────────────────────
 
     def _on_driver_tick(self) -> None:
+        if self._loop_xfade_active:
+            self._step_loop_crossfade()
+            return
         player, _ = self._deck_pair()
         if player.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
             self._driver_timer.stop()
@@ -639,6 +766,7 @@ class LivePlayer(QObject):
             self._boundary_armed = True
             self._finished = False
             self._driver_timer.stop()
+            self._cancel_loop_crossfade()
             self._stop_fade_timer()
             self._reset_level_trim()
             if self._standby_player is not None:
@@ -655,6 +783,7 @@ class LivePlayer(QObject):
             self._sections_cfg.clear()
             self._sequencer.configure([], 0.0, 0.0)
 
+            self._cancel_loop_crossfade()
             self._active_deck = 0
             if self._deck_switch_cb is not None and self._is_video_cue:
                 self._deck_switch_cb(0)
@@ -745,6 +874,15 @@ class LivePlayer(QObject):
             if clock[1] is not None:  # a level ramp held by pause() goes on from where it was
                 clock[0] += time.monotonic() - clock[1]
                 clock[1] = None
+            if self._loop_xfade_active and self._loop_xfade_paused_at is not None:
+                self._loop_xfade_t0 += time.monotonic() - self._loop_xfade_paused_at
+                self._loop_xfade_paused_at = None
+                out_p, _ = self._deck_pair(self._loop_xfade_out_deck)
+                in_p, _ = self._deck_pair(self._loop_xfade_in_deck)
+                out_p.play()
+                in_p.play()
+                self._ensure_driver_timer()
+                return
             self._apply_envelope_at(pos_ms / 1000.0)
             if player.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
                 player.play()
@@ -831,8 +969,15 @@ class LivePlayer(QObject):
             self._driver_timer.stop()
             if self._level_timer is not None and self._level_ramp_clock[1] is None:
                 self._level_ramp_clock[1] = time.monotonic()  # hold a running level ramp
-            player, _ = self._deck_pair()
-            _pause_unless_at_end(player)
+            if self._loop_xfade_active:
+                self._loop_xfade_paused_at = time.monotonic()
+                out_p, _ = self._deck_pair(self._loop_xfade_out_deck)
+                in_p, _ = self._deck_pair(self._loop_xfade_in_deck)
+                _pause_unless_at_end(out_p)
+                _pause_unless_at_end(in_p)
+            else:
+                player, _ = self._deck_pair()
+                _pause_unless_at_end(player)
             logger.debug("[LIVE] pause()")
         except Exception as exc:
             logger.error("[LIVE] pause() failed: %s", exc, exc_info=True)
@@ -877,6 +1022,7 @@ class LivePlayer(QObject):
             self._load_watchdog.stop()
             self._watchdog_trials = 0
             self._watchdog_armed = False
+            self._cancel_loop_crossfade()
             self._stop_fade_timer()
             self._reset_level_trim()
             self._player.stop()
@@ -945,14 +1091,19 @@ class LivePlayer(QObject):
                 self._player.setLoops(QMediaPlayer.Loops.Once)
                 return
             if not loop:
+                self._cancel_loop_crossfade()
                 self._player.setLoops(QMediaPlayer.Loops.Once)
+            elif self._loop_fade_sec > 0.0:
+                # Dual-deck crossfade manages loop seams explicitly before EOF.
+                self._player.setLoops(QMediaPlayer.Loops.Once)
+                if self._standby_player is not None:
+                    self._standby_player.setLoops(QMediaPlayer.Loops.Once)
             elif loop_count <= 0:
                 self._player.setLoops(QMediaPlayer.Loops.Infinite)
             else:
                 self._player.setLoops(loop_count)
-            # Only allocate the standby video decoder when looping across an
-            # explicit OUT point; full-file loops are handled natively by Qt.
-            if self._is_video_cue and loop and self._end_ms is not None:
+            # Pre-cue the standby deck for video loops and for audio loop crossfades.
+            if loop and (self._is_video_cue and self._end_ms is not None or self._loop_fade_sec > 0.0):
                 self._pre_cue_next_target()
             self._ensure_driver_timer()
         except Exception as exc:
@@ -976,6 +1127,7 @@ class LivePlayer(QObject):
     def fade_in(self, target_volume: int, duration_sec: float) -> None:
         """Direct manual fade-in helper (also preserved for standalone callers)."""
         try:
+            self._cancel_loop_crossfade()
             self._stop_fade_timer()
 
             if duration_sec <= 0:
@@ -1011,6 +1163,7 @@ class LivePlayer(QObject):
                  callback: Callable[[], None] | None = None) -> None:
         """Smooth manual fade-out (e.g. Cut/Blackout) down to 0 and optional stop."""
         try:
+            self._cancel_loop_crossfade()
             self._stop_fade_timer()
 
             self._manual_fade_active = True
@@ -1159,6 +1312,7 @@ class LivePlayer(QObject):
             self._load_watchdog.stop()
             self._watchdog_armed = False
             self._driver_timer.stop()
+            self._cancel_loop_crossfade()
             self._stop_fade_timer()
             self._reset_level_trim()
             self._player.stop()

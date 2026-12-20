@@ -245,6 +245,130 @@ class _ProbeSignals(QObject):
     ready = Signal(int, str, float, object, float)
 
 
+def _run_single_frame_ffmpeg(
+    ffmpeg: str,
+    file_path: str,
+    at_sec: float,
+    *,
+    input_seek: bool,
+) -> QImage | None:
+    safe_sec = max(0.0, float(at_sec))
+    seek_args = ["-ss", f"{safe_sec:.3f}"]
+    if input_seek:
+        cmd = [
+            *low_priority_prefix(),
+            ffmpeg,
+            *ffmpeg_thread_args(),
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            *seek_args,
+            "-i",
+            file_path,
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=640:-2",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "ppm",
+            "pipe:1",
+        ]
+    else:
+        # Output seek decodes sequentially from the previous keyframe: slower on
+        # very long clips, but works on single-keyframe exports (e.g. VLC).
+        cmd = [
+            *low_priority_prefix(),
+            ffmpeg,
+            *ffmpeg_thread_args(),
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            file_path,
+            *seek_args,
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=640:-2",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "ppm",
+            "pipe:1",
+        ]
+    proc: subprocess.Popen[bytes] | None = None
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            **child_process_kwargs(),
+        )
+        if proc.stdout is None:
+            return None
+        frame = _read_next_ppm(proc.stdout)
+        if frame is None:
+            return None
+        w, h, data = frame
+        return _rgb24_to_qimage(w, h, data)
+    except Exception:
+        logger.debug("[PREVIEW_PROBE] extract_frame_at failed for %s @ %.2fs (input_seek=%s)", file_path, safe_sec, input_seek, exc_info=True)
+        return None
+    finally:
+        if proc is not None:
+            _reap_process(proc)
+
+
+_NO_FAST_SEEK_PATHS: set[str] = set()
+
+
+def extract_frame_at(
+    file_path: str,
+    at_sec: float,
+    *,
+    timeout_sec: float = 2.0,
+) -> QImage | None:
+    """Decode a single exact preview frame at *at_sec* via ``ffmpeg``.
+
+    Tries fast input seek first, then falls back to accurate output seek so
+    sparse- or single-keyframe videos (such as VLC stream outputs) still return
+    the exact requested frame. Remembers files where fast input seek fails so
+    subsequent IN/OUT drags skip the wasted first pass.
+    """
+    _ = timeout_sec
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        return None
+    abs_path = file_path
+    if at_sec > 0.0 and abs_path not in _NO_FAST_SEEK_PATHS:
+        img = _run_single_frame_ffmpeg(ffmpeg, file_path, at_sec, input_seek=True)
+        if img is not None:
+            return img
+        if len(_NO_FAST_SEEK_PATHS) < 64:
+            _NO_FAST_SEEK_PATHS.add(abs_path)
+    if at_sec > 0.0:
+        return _run_single_frame_ffmpeg(ffmpeg, file_path, at_sec, input_seek=False)
+    return _run_single_frame_ffmpeg(ffmpeg, file_path, 0.0, input_seek=True)
+
+
+class ExactFrameProbe(QRunnable):
+    """Background runnable that decodes a single frame at an exact timestamp."""
+
+    def __init__(self, gen: int, abs_path: str, at_sec: float) -> None:
+        super().__init__()
+        self.setAutoDelete(True)
+        self.signals = _ProbeSignals()
+        self._gen = gen
+        self._abs_path = abs_path
+        self._at_sec = at_sec
+
+    def run(self) -> None:
+        img = extract_frame_at(self._abs_path, self._at_sec)
+        self.signals.ready.emit(self._gen, self._abs_path, self._at_sec, img, 0.0)
+
+
 class PreviewFrameProbe(QRunnable):
     """Background runnable that finds a visible preview frame for a black-start video."""
 

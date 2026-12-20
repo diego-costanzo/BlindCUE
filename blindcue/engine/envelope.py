@@ -25,6 +25,38 @@ def clamp01(val: float) -> float:
     return 0.0 if val <= 0.0 else (1.0 if val >= 1.0 else float(val))
 
 
+def clamp_loop_crossfade(crossfade_sec: float, span_sec: float) -> float:
+    """Clamp loop crossfade duration so head and tail overlaps never collide."""
+    if crossfade_sec <= 0.0 or span_sec <= 0.0:
+        return 0.0
+    return min(float(crossfade_sec), float(span_sec) * 0.45)
+
+
+def equal_power_crossfade(progress: float) -> tuple[float, float]:
+    """Return ``(gain_out, gain_in)`` using constant-power cosine/sine law.
+
+    For uncorrelated audio (music, ambience, crowd), ``g_out**2 + g_in**2 == 1``
+    holds for every ``progress`` in ``[0, 1]``, preventing the -3 dB dip of a
+    linear fade.
+    """
+    u = clamp01(progress)
+    angle = 0.5 * math.pi * u
+    return math.cos(angle), math.sin(angle)
+
+
+def scurve_dissolve(progress: float) -> tuple[float, float]:
+    """Return ``(weight_out, weight_in)`` using a C1-smooth raised-cosine S-curve.
+
+    Zero slope at both endpoints eliminates abrupt start/end jerks. For normal
+    video compositing with the incoming deck stacked above the full-opacity
+    outgoing deck (``z=2`` over ``z=1``), applying ``weight_in`` to the incoming
+    deck produces exact brightness conservation with zero darkening dip.
+    """
+    u = clamp01(progress)
+    w_in = 0.5 * (1.0 - math.cos(math.pi * u))
+    return 1.0 - w_in, w_in
+
+
 def section_label_for_index(idx: int) -> str:
     """Return 'A'..'Z' for 0..25, then 'S27'.. beyond."""
     if 0 <= idx < 26:
