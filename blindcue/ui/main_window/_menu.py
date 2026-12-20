@@ -540,6 +540,22 @@ class _MenuMixin:
         self._btn_remote_status.clicked.connect(self.open_remote_control_dialog)
         sb.addWidget(self._btn_remote_status)
 
+        self._btn_countdown = QPushButton("⏱ Timer")
+        self._btn_countdown.setFixedHeight(22)
+        self._btn_countdown.setMinimumWidth(112)
+        self._btn_countdown.setStyleSheet(
+            "QPushButton { background-color: #16202e; color: #94a3b8; border: 1px solid #2d3e56; "
+            "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 0 8px; }"
+            "QPushButton:hover { border-color: #38bdf8; color: #e2e8f0; }"
+        )
+        self._btn_countdown.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_countdown.setToolTip(
+            "Timer & Conto alla Rovescia Live (Orologio di sistema / Conferenze).\n"
+            "Overlay trasparente su Uscita A o B con evento automatico allo ZERO."
+        )
+        self._btn_countdown.clicked.connect(self.open_countdown_dialog)
+        sb.addWidget(self._btn_countdown)
+
         self._status_label = QLabel("Ready — No show loaded")
         self._status_label.setMinimumWidth(0)
         self._status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -560,3 +576,56 @@ class _MenuMixin:
             return
         self._lbl_perf_hint.setText(hint)
         self._lbl_perf_hint.setVisible(bool(hint))
+
+    def set_countdown_controller(self, controller) -> None:
+        """Register the Live Countdown controller for the status-bar button & dialog."""
+        self._countdown_ctrl = controller
+
+    @Slot()
+    def open_countdown_dialog(self) -> None:
+        """Open (or raise) the non-modal Live Countdown director dialog."""
+        ctrl = getattr(self, "_countdown_ctrl", None)
+        if ctrl is None:
+            return
+        from ui.countdown_dialog import CountdownDialog
+
+        dlg = getattr(self, "_countdown_dialog", None)
+        if dlg is None:
+            dlg = CountdownDialog(ctrl, lambda: self._cues, parent=self)
+            self._countdown_dialog = dlg
+        dlg.refresh_cue_catalog()
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
+    def set_countdown_status_pill(self, state: str, text: str) -> None:
+        """Reflect armed/live countdown status directly on the status-bar button."""
+        btn = getattr(self, "_btn_countdown", None)
+        if btn is None:
+            return
+        if state == "RUNNING":
+            short = text.split("(")[0].strip()
+            btn.setText(f"⏱ {short}")
+            btn.setStyleSheet(
+                "QPushButton { background-color: #064e3b; color: #6ee7b7; border: 1px solid #10b981; "
+                "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 0 8px; }"
+            )
+        elif state == "ARMED_WAITING":
+            btn.setText("⏱ ARMATO")
+            btn.setStyleSheet(
+                "QPushButton { background-color: #451a03; color: #fcd34d; border: 1px solid #f59e0b; "
+                "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 0 8px; }"
+            )
+        elif state == "ZERO_MESSAGE":
+            btn.setText("⏱ ZERO!")
+            btn.setStyleSheet(
+                "QPushButton { background-color: #1e3a8a; color: #93c5fd; border: 1px solid #3b82f6; "
+                "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 0 8px; }"
+            )
+        else:
+            btn.setText("⏱ Timer")
+            btn.setStyleSheet(
+                "QPushButton { background-color: #16202e; color: #94a3b8; border: 1px solid #2d3e56; "
+                "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 0 8px; }"
+                "QPushButton:hover { border-color: #38bdf8; color: #e2e8f0; }"
+            )

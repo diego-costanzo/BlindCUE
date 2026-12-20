@@ -343,6 +343,19 @@ Visibile automaticamente quando selezioni una cue **Testo**: permette di modific
 - **Posizionamento rapido** (*In alto / Al centro / In basso*), **allineamento orizzontale** (*SX / Centro / DX*), **4 preset rapidi** e **trascinamento libero** sull'anteprima 16:9 della finestra *Cue di testo*.
 - **Effetti movimento** (*Ingresso / Uscita*): `slide` (dal basso, alto, destra, sinistra) e `zoom in/out` animati in tempo reale sul Layer 3 senza rigenerare PNG durante lo spettacolo.
 
+#### ⏱ Timer & Conto alla Rovescia Live (pulsante `⏱ Timer` nella barra in basso)
+
+Finestra non modale sempre accessibile (anche mentre selezioni video, audio o gruppi) per sovrapporre un conto alla rovescia trasparente su **Uscita A** o **Uscita B** (monitor di servizio sul palco):
+- **3 modalità operative**:
+  - **Orologio di sistema** (es. Capodanno `00:00:00` o qualsiasi orario target): premi **ARMA** → resta in attesa e **appare da solo sullo schermo** ai secondi impostati in *Appare prima di* (es. `60 s` → compare alle `23:59:00`), con gestione automatica del cambio giorno.
+  - **Conto alla rovescia** (conferenze, quiz, tempi relatori): parte subito per i minuti/secondi impostati, con **Pausa** e **`+30 s`** al volo.
+  - **Cronometro (`00:00 →`)**: conteggio in avanti solo visivo con **Pausa** e **Ferma**.
+- **5 stili trasparenti, 9 zone & Titolo opzionale**: *Digitale Moderno*, *Broadcast / LED*, *Anello Circolare*, *Analogico a Lancette*, *Barra Palco*; griglia **9 zone** (`↖ ↑ ↗ / ← ● → / ↙ ↓ ↘`) per scegliere dove posizionarlo e **Titolo opzionale** (es. *"Aspettando la Mezzanotte..."*) trascinabile liberamente sull'anteprima `16:9` con dimensione regolabile.
+- **Climax ultimi 10 secondi**: passaggio fluido dallo stile scelto ai **soli numeri grandi al centro** (senza cerchio, quadrante o riquadro), pulsazione ritmica a ogni secondo, crescendo progressivo deciso ed **esplosione allo ZERO**.
+- **Effetti audio opzionali (sintetizzati localmente)**: 3 suoni per gli ultimi 10 secondi (*Ticchettio legno*, *Beep studio*, *Battito cardiaco*) e 3 suoni finali allo ZERO (*Carillon festivo*, *Gong teatrale*, *Buzzer quiz*), con volume dedicato e pulsante di prova `🔊`.
+- **Evento allo ZERO**: allo scoccare esatto dello zero avvia subito la **Cue o il Gruppo** collegato (video, audio, testo o scena completa), oppure esegue `GO` sulla prossima cue in Standby, oppure lascia la scena pulita se non è impostata alcuna azione; supporta anche un messaggio finale opzionale.
+- **Prova rapida 15 s** per collaudare tutto il ciclo (climax + audio + ZERO) prima dell'evento; **PANIC (`Esc ×2`)** e **Blackout** fermano e disarmano subito il timer.
+
 #### 🎵 Audio e Loop
 
 - **Volume** della cue (valido sia per cue Audio sia per la traccia audio dei Video).

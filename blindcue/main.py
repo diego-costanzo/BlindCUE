@@ -441,6 +441,46 @@ def main() -> int:
     remote_mgr = RemoteManager(main_win)
     main_win.set_remote_manager(remote_mgr)
 
+    # ── Live Countdown Overlay (isolated, zero-disk transparent overlay) ──
+    from engine.countdown_sfx import CountdownAudioPlayer
+    from ui.countdown_dialog import CountdownController
+    countdown_ctrl = CountdownController(main_win)
+    countdown_sfx = CountdownAudioPlayer(main_win)
+    main_win.set_countdown_controller(countdown_ctrl)
+
+    def _countdown_window(target: str):
+        if target == "B" and getattr(main_win, "_dual_output_active", False):
+            return output_win_b
+        return output_win
+
+    def _on_countdown_frame(target: str, layer: int, img) -> None:
+        win = _countdown_window(target)
+        win.show_mirrored_frame(layer, img, opacity=1.0)
+
+    def _on_countdown_cleared(target: str, layer: int) -> None:
+        win = _countdown_window(target)
+        win.clear_layer(layer)
+
+    def _on_countdown_zero(action: str, cue_id) -> None:
+        try:
+            if action == "fire_cue" and cue_id is not None:
+                for idx, c in enumerate(main_win._cues):
+                    if c.cue_id == cue_id:
+                        main_win._fire_cue_chain(idx, auto=True)
+                        return
+                logger.warning("[COUNTDOWN] Target cue_id=%s not found in cue list", cue_id)
+            elif action == "go_next":
+                main_win._on_go_clicked()
+        except Exception as exc:
+            logger.error("[COUNTDOWN] Error executing ZERO action (%s): %s", action, exc, exc_info=True)
+
+    countdown_ctrl.frame_ready.connect(_on_countdown_frame)
+    countdown_ctrl.overlay_cleared.connect(_on_countdown_cleared)
+    countdown_ctrl.zero_triggered.connect(_on_countdown_zero)
+    countdown_ctrl.status_changed.connect(main_win.set_countdown_status_pill)
+    countdown_ctrl.tick_sound_requested.connect(countdown_sfx.play)
+    countdown_ctrl.zero_sound_requested.connect(countdown_sfx.play)
+
     # ── Wire per-layer video deck swap + real-time opacity callbacks ──
     for layer, lp in live_players.items():
         win = _out_window(layer)
@@ -1370,6 +1410,7 @@ def main() -> int:
     def _on_blackout_requested() -> None:
         """Master Blackout: micro-fade out ALL active layers and reveal Layer 0 (Tappo)."""
         try:
+            countdown_ctrl.emergency_stop()
             scheduler.cancel_all()
             scheduler.set_paused(False)
             for out in (output_win, output_win_b):
@@ -1393,6 +1434,7 @@ def main() -> int:
     def _on_panic_requested() -> None:
         """Immediate 0ms PANIC hard stop across every player, timer, and output layer."""
         try:
+            countdown_ctrl.emergency_stop()
             scheduler.cancel_all()
             scheduler.set_paused(False)
             for out in (output_win, output_win_b):
