@@ -105,14 +105,17 @@ def evaluate_cue_level(
     points: Sequence[Sequence[float]],
     base_level: float,
     apply_fade_out_at_end: bool = True,
+    loop_fade_in: float = 0.0,
+    loop_fade_out: float = 0.0,
 ) -> float:
-    """Evaluate effective gain/opacity (0..1) combining keyframes and IN/OUT fade ramps."""
+    """Evaluate effective gain/opacity (0..1) combining keyframes, IN/OUT and loop-seam fades."""
     eff_start = max(0.0, float(start_sec))
     eff_end = (
         float(end_sec)
         if (end_sec is not None and end_sec > eff_start)
         else max(eff_start, float(duration_sec))
     )
+    span = max(0.0, eff_end - eff_start)
 
     level = evaluate_points_envelope(t_sec, points, base_level)
 
@@ -131,6 +134,24 @@ def evaluate_cue_level(
                 level *= 0.0
             elif t_sec > fo_start:
                 level *= apply_fade_curve((t_sec - fo_start) / actual_fo, fade_curve, fade_out=True)
+
+    # Automatic loop-seam fade ("chiusura anello") always uses a smooth S-curve
+    # and is clamped to 45% of the loop span so short loops never collapse.
+    max_loop_fade = span * 0.45
+    if loop_fade_in > 0.0 and max_loop_fade > 1e-4:
+        lfi = min(float(loop_fade_in), max_loop_fade)
+        if t_sec < eff_start:
+            level *= 0.0
+        elif t_sec < eff_start + lfi:
+            level *= apply_fade_curve((t_sec - eff_start) / lfi, "scurve", fade_out=False)
+
+    if loop_fade_out > 0.0 and max_loop_fade > 1e-4:
+        lfo = min(float(loop_fade_out), max_loop_fade)
+        lfo_start = eff_end - lfo
+        if t_sec >= eff_end:
+            level *= 0.0
+        elif t_sec > lfo_start:
+            level *= apply_fade_curve((t_sec - lfo_start) / lfo, "scurve", fade_out=True)
 
     return clamp01(level)
 

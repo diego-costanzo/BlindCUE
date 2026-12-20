@@ -450,6 +450,7 @@ class Cue:
     volume: float = 1.0
     loop: bool = False
     loop_count: int = 0  # 0 = infinite loop; N >= 1 = repeat N times
+    loop_fade: float = 0.0  # seconds of automatic fade-out/fade-in closing each loop seam (0 = instant)
     in_point: float = 0.0
     out_point: float | None = None
     fade_in: float = 0.0
@@ -640,6 +641,7 @@ class Cue:
             "volume": self.volume,
             "loop": self.loop,
             "loop_count": self.loop_count,
+            "loop_fade": self.loop_fade,
             "in_point": self.in_point,
             "out_point": self.out_point,
             "fade_in": self.fade_in,
@@ -722,6 +724,7 @@ class Cue:
             volume=_safe_float(data.get("volume", 1.0), 1.0, min_val=0.0, max_val=1.0),
             loop=bool(data.get("loop", False)),
             loop_count=_safe_int(data.get("loop_count", 0), 0, min_val=0),
+            loop_fade=_safe_float(data.get("loop_fade", 0.0), 0.0, min_val=0.0, max_val=10.0),
             in_point=in_pt,
             out_point=out_pt,
             fade_in=_safe_float(data.get("fade_in", 0.0), 0.0, min_val=0.0),

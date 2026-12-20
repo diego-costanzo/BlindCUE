@@ -971,7 +971,7 @@ class CueInspectorPanel(QGroupBox):
         loop_card_layout.setSpacing(6)
 
         loop_top_row = QHBoxLayout()
-        self.chk_loop = QCheckBox("🔁  4 · RIPETI CUE IN LOOP")
+        self.chk_loop = QCheckBox("🔁  4 · RIPETI IN LOOP (AUDIO & VIDEO)")
         self.chk_loop.setCursor(Qt.CursorShape.PointingHandCursor)
         self.chk_loop.setStyleSheet("""
             QCheckBox {
@@ -994,6 +994,13 @@ class CueInspectorPanel(QGroupBox):
         loop_top_row.addWidget(self.chk_loop)
         loop_top_row.addStretch()
         loop_card_layout.addLayout(loop_top_row)
+
+        self.lbl_loop_hint = QLabel(
+            "Valido per Audio e Video. Aggiungi un fade anello per chiudere il giro senza scatti."
+        )
+        self.lbl_loop_hint.setWordWrap(True)
+        self.lbl_loop_hint.setStyleSheet("color: #94a3b8; font-size: 10px; background: transparent;")
+        loop_card_layout.addWidget(self.lbl_loop_hint)
 
         loop_options_row = QHBoxLayout()
         loop_options_row.addWidget(self._make_field_label("Ripetizioni:"))
@@ -1023,6 +1030,21 @@ class CueInspectorPanel(QGroupBox):
         self.spin_loop_count.setVisible(False)
         loop_options_row.addWidget(self.spin_loop_count)
         loop_card_layout.addLayout(loop_options_row)
+
+        loop_fade_row = QHBoxLayout()
+        loop_fade_row.addWidget(self._make_field_label("Fade anello:"))
+        self.spin_loop_fade = SmartDoubleSpinBox()
+        self.spin_loop_fade.setRange(0.0, 10.0)
+        self.spin_loop_fade.setDecimals(1)
+        self.spin_loop_fade.setSingleStep(0.1)
+        self.spin_loop_fade.setSuffix(" s")
+        self.spin_loop_fade.setSpecialValueText("Off (0 s)")
+        self.spin_loop_fade.setToolTip(
+            "Dissolvenza automatica a S-curve applicata in uscita a fine giro e in entrata all'inizio "
+            "del giro successivo (audio e opacità video). 0 s = stacco diretto; 0.3–1.5 s = anello morbido."
+        )
+        loop_fade_row.addWidget(self.spin_loop_fade, 1)
+        loop_card_layout.addLayout(loop_fade_row)
         lay.addWidget(self.loop_card)
 
         # Card 5: Livellamento & Loudness EBU R128
@@ -1595,6 +1617,7 @@ class CueInspectorPanel(QGroupBox):
             (self.slider_opacity.valueChanged, "opacity"),
             (self.slider_volume.valueChanged, "volume"),
             (self.spin_loop_count.valueChanged, "loop"),
+            (self.spin_loop_fade.valueChanged, "loop"),
             (self.combo_aspect.currentIndexChanged, "aspect_ratio"),
             (self.edit_cue_q.textEdited, "q_label"),
             (self.edit_cue_name.textEdited, "name"),
@@ -1684,6 +1707,7 @@ class CueInspectorPanel(QGroupBox):
     def _on_loop_chk_toggled(self, checked: bool) -> None:
         self.combo_loop_mode.setEnabled(checked)
         self.spin_loop_count.setEnabled(checked)
+        self.spin_loop_fade.setEnabled(checked)
         self._emit_change("loop")
 
     def _on_loop_mode_changed(self, index: int) -> None:
@@ -1991,6 +2015,19 @@ class CueInspectorPanel(QGroupBox):
             w.setValue(self._norm_to_spin_val(val, horiz))
             w.blockSignals(False)
 
+    def set_media_duration(self, duration_sec: float) -> None:
+        """Clamp IN/OUT inspector spinboxes to the real duration of the selected media."""
+        dur = max(0.0, float(duration_sec))
+        self._media_duration = dur
+        self.spin_in.blockSignals(True)
+        self.spin_out.blockSignals(True)
+        try:
+            self.spin_in.set_media_duration(dur)
+            self.spin_out.set_media_duration(dur)
+        finally:
+            self.spin_in.blockSignals(False)
+            self.spin_out.blockSignals(False)
+
     def set_in_silent(self, new_in: float) -> None:
         """Update the in-point control without emitting a change signal."""
         self.spin_in.blockSignals(True)
@@ -2146,7 +2183,7 @@ class CueInspectorPanel(QGroupBox):
             self.spin_rotation, self.btn_rot_left, self.btn_rot_zero, self.btn_rot_right,
             self.btn_mask_edit, self.btn_mask_clear,
             self.combo_aspect, self.slider_volume, self.btn_volume_reset,
-            self.loop_card, self.chk_loop, self.combo_loop_mode, self.spin_loop_count,
+            self.loop_card, self.chk_loop, self.combo_loop_mode, self.spin_loop_count, self.spin_loop_fade,
             self.spin_in, self.spin_out, self.btn_io_reset, self.spin_hold_time,
             self.spin_pre_delay, self.spin_post_delay,
             self.card_loudness, self.btn_scan_loudness, self.chk_normalize_cue,
@@ -2234,6 +2271,7 @@ class CueInspectorPanel(QGroupBox):
         self.spin_hold_time.setEnabled(media_type == MediaType.IMAGE)
         self.combo_loop_mode.setEnabled(is_timed and self.chk_loop.isChecked())
         self.spin_loop_count.setEnabled(is_timed and self.chk_loop.isChecked())
+        self.spin_loop_fade.setEnabled(is_timed and self.chk_loop.isChecked())
 
         if media_type == MediaType.IMAGE:
             self.lbl_hold_hint.setText("0 s = Infinita in Live")
@@ -2250,7 +2288,7 @@ class CueInspectorPanel(QGroupBox):
                 "background-color: #0c1f33; color: #7dd3fc; border: 1px solid #1e3a5f; border-radius: 5px; font-size: 11px; padding: 6px 10px;"
             )
         elif media_type == MediaType.AUDIO:
-            self.lbl_hold_hint.setText("Usa IN / OUT o Forma d'Onda")
+            self.lbl_hold_hint.setText("Usa IN / OUT o Timeline")
             self.lbl_visual_guide.setText(
                 "Nota: Cue Audio selezionata — Posizione, Zoom, Opacità e Ritaglio sono attivi solo per Video e Immagini."
             )
@@ -2258,7 +2296,7 @@ class CueInspectorPanel(QGroupBox):
                 "background-color: #261b05; color: #fef08a; border: 1px solid #d97706; border-radius: 5px; font-size: 11px; padding: 6px 10px;"
             )
             self.lbl_audio_guide.setText(
-                "Regola Volume, Fade, punti IN/OUT o Loop; usa la Forma d'Onda sotto per curve e Sezioni A/B/C."
+                "Regola Volume, Fade, punti IN/OUT o Loop (con Fade anello); usa la Timeline sotto per curve e Sezioni A/B/C."
             )
             self.lbl_audio_guide.setStyleSheet(
                 "background-color: #0c1f33; color: #7dd3fc; border: 1px solid #1e3a5f; border-radius: 5px; font-size: 11px; padding: 6px 10px;"
@@ -2272,7 +2310,7 @@ class CueInspectorPanel(QGroupBox):
                 "background-color: #0c1f33; color: #7dd3fc; border: 1px solid #1e3a5f; border-radius: 5px; font-size: 11px; padding: 6px 10px;"
             )
             self.lbl_audio_guide.setText(
-                "Regola Volume traccia video, Fade In/Out, punti IN/OUT e Loop (o Sezioni nella Timeline)."
+                "Regola Volume traccia video, Fade In/Out, punti IN/OUT e Loop con Fade anello (o Sezioni nella Timeline)."
             )
             self.lbl_audio_guide.setStyleSheet(
                 "background-color: #0c1f33; color: #7dd3fc; border: 1px solid #1e3a5f; border-radius: 5px; font-size: 11px; padding: 6px 10px;"
@@ -2318,6 +2356,8 @@ class CueInspectorPanel(QGroupBox):
         self.chk_loop.setChecked(cue.loop)
         self.combo_loop_mode.setEnabled(cue.loop)
         self.spin_loop_count.setEnabled(cue.loop)
+        self.spin_loop_fade.setEnabled(cue.loop)
+        self.spin_loop_fade.setValue(float(getattr(cue, "loop_fade", 0.0)))
 
         count = getattr(cue, "loop_count", 0)
         preset_idx = _COUNT_TO_PRESET_IDX.get(count)
@@ -2591,6 +2631,7 @@ class CueInspectorPanel(QGroupBox):
 
     def _apply_loop_to_cue(self, cue: Cue) -> None:
         cue.loop = self.chk_loop.isChecked()
+        cue.loop_fade = round(max(0.0, min(10.0, float(self.spin_loop_fade.value()))), 2)
         if cue.loop:
             idx = self.combo_loop_mode.currentIndex()
             if 0 <= idx < len(_LOOP_PRESET_COUNTS):
@@ -2673,18 +2714,36 @@ class CueInspectorPanel(QGroupBox):
             elif field_key == "loop":
                 self._apply_loop_to_cue(cue)
             elif field_key == "in_point":
+                dur = getattr(self, "_media_duration", 0.0)
                 new_in = self.spin_in.value()
-                cue.in_point = new_in
-                if cue.out_point is not None and cue.out_point <= new_in:
-                    cue.out_point = round(new_in + 0.05, 2)
+                if dur > 0:
+                    max_in = max(0.0, round(dur - 0.05, 2)) if dur > 0.05 else round(dur, 2)
+                    new_in = max(0.0, min(max_in, new_in))
+                cue.in_point = round(new_in, 2)
+                if cue.out_point is not None and cue.out_point <= cue.in_point:
+                    bumped = round(cue.in_point + 0.05, 2)
+                    if dur > 0 and bumped >= dur:
+                        cue.out_point = None
+                    else:
+                        cue.out_point = bumped
+                    self.set_out_silent(cue.out_point or 0.0)
             elif field_key == "out_point":
+                dur = getattr(self, "_media_duration", 0.0)
                 out_val = self.spin_out.value()
                 if out_val <= 0.0:
                     cue.out_point = None
-                elif out_val <= cue.in_point:
-                    cue.out_point = round(cue.in_point + 0.05, 2)
                 else:
-                    cue.out_point = out_val
+                    if dur > 0:
+                        out_val = min(round(dur, 2), out_val)
+                    if out_val <= cue.in_point:
+                        bumped = round(cue.in_point + 0.05, 2)
+                        if dur > 0 and bumped >= dur:
+                            cue.out_point = None
+                        else:
+                            cue.out_point = bumped
+                    else:
+                        cue.out_point = round(out_val, 2)
+                    self.set_out_silent(cue.out_point or 0.0)
             elif field_key == "aspect_ratio":
                 ar_data = self.combo_aspect.currentData()
                 cue.aspect_ratio = ar_data if ar_data is not None else None

@@ -32,11 +32,13 @@ class _PreviewMixin:
 
     def show_preview_video(self, scale: float = 1.0, crop: dict | None = None,
                            pos_x: float = 0.0, pos_y: float = 0.0, opacity: float = 1.0,
-                           aspect_ratio: str | None = None, rotation: float = 0.0) -> None:
+                           aspect_ratio: str | None = None, rotation: float = 0.0,
+                           missing: bool = False) -> None:
         """Switch the preview surface to video mode with the given geometry."""
         self._preview_monitor.show_video(
             scale=scale, crop=crop, pos_x=pos_x, pos_y=pos_y,
             opacity=opacity, aspect_ratio=aspect_ratio, rotation=rotation,
+            missing=missing,
         )
 
     def update_preview_video_layout(self, scale: float = 1.0, crop: dict | None = None,

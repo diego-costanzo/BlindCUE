@@ -1,0 +1,265 @@
+"""Read-only preview helper that detects black initial video frames.
+
+When a video cue starts on black (for example a fade-in baked into the file),
+clicking it in the cue list gives no visual confirmation of what is selected.
+This module samples brightness on the initial frame and, only on a background
+thread, extracts the first clearly visible frame shortly after ``in_point``
+strictly for the director's Pre-Viz thumbnail.
+
+It never modifies the cue's ``in_point``, playback position, timeline or live
+projector output.
+"""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import subprocess
+import time
+from typing import BinaryIO
+
+from PySide6.QtCore import QObject, QRunnable, Signal
+from PySide6.QtGui import QImage
+
+from engine.runtime_limits import (
+    child_process_kwargs,
+    ffmpeg_thread_args,
+    low_priority_prefix,
+)
+
+logger = logging.getLogger(__name__)
+
+# Thresholds in BT.601 luma (0..255).
+BLACK_MEAN_LUMA = 12.0
+BLACK_MAX_LUMA = 28.0
+VISIBLE_MEAN_LUMA = 16.0
+VISIBLE_MAX_LUMA = 64.0
+
+_DEFAULT_MAX_SCAN_SEC = 8.0
+_DEFAULT_FPS = 4
+_DEFAULT_TIMEOUT_SEC = 4.0
+_MAX_PPM_BYTES = 16 * 1024 * 1024  # guard against corrupt headers
+
+
+def _sample_luma_stats_qimage(img: QImage) -> tuple[float, float]:
+    """Return ``(mean_luma, max_luma)`` sampled on a 16×9 grid."""
+    w, h = img.width(), img.height()
+    if w <= 0 or h <= 0:
+        return 0.0, 0.0
+    total = 0.0
+    peak = 0.0
+    count = 0
+    for gy in range(9):
+        y = min(h - 1, int((gy + 0.5) * h / 9.0))
+        for gx in range(16):
+            x = min(w - 1, int((gx + 0.5) * w / 16.0))
+            c = img.pixelColor(x, y)
+            luma = 0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()
+            total += luma
+            peak = max(peak, luma)
+            count += 1
+    return (total / count if count else 0.0), peak
+
+
+def _sample_luma_stats_rgb24(data: bytes, w: int, h: int) -> tuple[float, float]:
+    """Return ``(mean_luma, max_luma)`` sampled on a 16×9 grid from RGB24 bytes."""
+    if w <= 0 or h <= 0 or len(data) < w * h * 3:
+        return 0.0, 0.0
+    total = 0.0
+    peak = 0.0
+    count = 0
+    for gy in range(9):
+        y = min(h - 1, int((gy + 0.5) * h / 9.0))
+        row_off = y * w
+        for gx in range(16):
+            x = min(w - 1, int((gx + 0.5) * w / 16.0))
+            p = (row_off + x) * 3
+            luma = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2]
+            total += luma
+            peak = max(peak, luma)
+            count += 1
+    return (total / count if count else 0.0), peak
+
+
+def is_image_mostly_black(
+    img: QImage | None,
+    *,
+    mean_threshold: float = BLACK_MEAN_LUMA,
+    max_threshold: float = BLACK_MAX_LUMA,
+) -> bool:
+    """Return ``True`` when *img* is empty or visually black across the grid."""
+    if img is None or img.isNull():
+        return False
+    mean_luma, max_luma = _sample_luma_stats_qimage(img)
+    return mean_luma < mean_threshold and max_luma < max_threshold
+
+
+def _read_exact(stream: BinaryIO, n: int) -> bytes | None:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = stream.read(n - len(buf))
+        if not chunk:
+            return None
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _read_next_ppm(stream: BinaryIO) -> tuple[int, int, bytes] | None:
+    magic = stream.readline().strip()
+    if magic != b"P6":
+        return None
+    line = stream.readline().strip()
+    while line.startswith(b"#"):
+        line = stream.readline().strip()
+    parts = line.split()
+    if len(parts) != 2:
+        return None
+    try:
+        w, h = int(parts[0]), int(parts[1])
+    except ValueError:
+        return None
+    if w <= 0 or h <= 0:
+        return None
+    maxval = stream.readline().strip()
+    if maxval != b"255":
+        return None
+    size = w * h * 3
+    if size > _MAX_PPM_BYTES:
+        return None
+    data = _read_exact(stream, size)
+    if data is None:
+        return None
+    return w, h, data
+
+
+def _rgb24_to_qimage(w: int, h: int, data: bytes) -> QImage:
+    """Convert raw RGB24 bytes into a detached, thread-safe ``QImage``."""
+    return QImage(data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
+
+
+def _reap_process(proc: subprocess.Popen[bytes]) -> None:
+    if proc.stdout is not None:
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+    if proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=0.5)
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                proc.kill()
+                proc.wait(timeout=0.5)
+            except (OSError, subprocess.TimeoutExpired):
+                logger.debug("[PREVIEW_PROBE] Could not reap ffmpeg child", exc_info=True)
+
+
+def extract_first_visible_frame(
+    file_path: str,
+    start_sec: float = 0.0,
+    *,
+    max_scan_sec: float = _DEFAULT_MAX_SCAN_SEC,
+    fps: int = _DEFAULT_FPS,
+    timeout_sec: float = _DEFAULT_TIMEOUT_SEC,
+) -> tuple[QImage, float] | None:
+    """Return ``(frame, offset_sec)`` for the first visible frame after *start_sec*.
+
+    Stops decoding as soon as a clearly visible frame is found. Returns ``None``
+    when ``ffmpeg`` is unavailable, the file cannot be read, or the whole scan
+    window remains black.
+    """
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        return None
+
+    safe_fps = max(1, int(fps))
+    safe_start = max(0.0, float(start_sec))
+    safe_scan = max(0.5, float(max_scan_sec))
+    deadline = time.monotonic() + max(0.5, float(timeout_sec))
+
+    cmd = [
+        *low_priority_prefix(),
+        ffmpeg,
+        *ffmpeg_thread_args(),
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-ss",
+        f"{safe_start:.3f}",
+        "-i",
+        file_path,
+        "-t",
+        f"{safe_scan:.2f}",
+        "-vf",
+        f"fps={safe_fps},scale=640:-2",
+        "-f",
+        "image2pipe",
+        "-vcodec",
+        "ppm",
+        "pipe:1",
+    ]
+
+    proc: subprocess.Popen[bytes] | None = None
+    best_fallback: tuple[float, int, int, bytes, float] | None = None
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            **child_process_kwargs(),
+        )
+        if proc.stdout is None:
+            return None
+        idx = 0
+        max_frames = int(safe_scan * safe_fps) + 1
+        while idx < max_frames and time.monotonic() < deadline:
+            frame = _read_next_ppm(proc.stdout)
+            if frame is None:
+                break
+            w, h, data = frame
+            offset = idx / float(safe_fps)
+            idx += 1
+            mean_l, max_l = _sample_luma_stats_rgb24(data, w, h)
+            # Track the brightest non-black frame seen in case the video stays dark.
+            if mean_l >= BLACK_MEAN_LUMA or max_l >= BLACK_MAX_LUMA:
+                score = mean_l + max_l * 0.25
+                if best_fallback is None or score > best_fallback[0]:
+                    best_fallback = (score, w, h, data, offset)
+            if offset > 0.0 and (mean_l >= VISIBLE_MEAN_LUMA or max_l >= VISIBLE_MAX_LUMA):
+                return _rgb24_to_qimage(w, h, data), offset
+    except Exception:
+        logger.debug("[PREVIEW_PROBE] ffmpeg probe failed for %s", file_path, exc_info=True)
+        return None
+    finally:
+        if proc is not None:
+            _reap_process(proc)
+
+    if best_fallback is not None:
+        _, w, h, data, offset = best_fallback
+        return _rgb24_to_qimage(w, h, data), offset
+    return None
+
+
+class _ProbeSignals(QObject):
+    ready = Signal(int, str, float, object, float)
+
+
+class PreviewFrameProbe(QRunnable):
+    """Background runnable that finds a visible preview frame for a black-start video."""
+
+    def __init__(self, gen: int, abs_path: str, start_sec: float) -> None:
+        super().__init__()
+        self.setAutoDelete(True)
+        self.signals = _ProbeSignals()
+        self._gen = gen
+        self._abs_path = abs_path
+        self._start_sec = start_sec
+
+    def run(self) -> None:
+        result = extract_first_visible_frame(self._abs_path, self._start_sec)
+        if result is None:
+            self.signals.ready.emit(self._gen, self._abs_path, self._start_sec, None, 0.0)
+        else:
+            img, offset = result
+            self.signals.ready.emit(self._gen, self._abs_path, self._start_sec, img, offset)

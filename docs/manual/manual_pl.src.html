@@ -45,8 +45,7 @@ Przyciski <b>Odtwórz / Pauza / Stop</b> sprawdzają zaznaczony cue.</li>
 <li><b>Duży zielony przycisk GO</b> – odpala następny cue (to samo co <kbd>Spacja</kbd>).</li>
 <li><b>Inspektor cue (prawa kolumna)</b> – wszystkie ustawienia zaznaczonego cue, w kartach
 <b>Cue · czasy</b>, <b>Wideo · zdjęcie</b>, <b>Audio</b>.</li>
-<li><b>Przebieg i automatyzacja (dół, lewo)</b> – fala dźwięku z punktami IN/OUT,
-krzywą głośności i podziałem na sekcje.</li>
+<li><b>Timeline – Cięcia i Automatyzacje (dół, lewo)</b> – fala dźwięku (lub płaska linia dla wideo bez dźwięku) ze stale widocznymi punktami IN/OUT i czasem trwania, krzywą głośności/krycia oraz podziałem na sekcje.</li>
 <li><b>Stan wyjścia Live (dół, środek)</b> – co teraz gra na warstwach 1–3, przyciski
 <b>Wygaś</b> i <b>Wygaszenie główne</b>.</li>
 <li><b>Szybkie dodawanie (dół, prawo)</b> – przeciągnij tu pliki z menedżera plików.</li>
@@ -233,21 +232,29 @@ widać od razu na projektorze. Używaj przy ustawianiu obrazu na próbie;
 <b>na przedstawieniu wyłącz</b>.</li>
 </ul>
 <h3>Krzywe w czasie (automatyzacja)</h3>
-<p>W panelu <b>Przebieg</b> wybierz <b>Głośność</b> lub <b>Krycie</b> i klikaj na linii,
+<p>W panelu <b>Timeline – Cięcia i Automatyzacje</b> wybierz <b>Głośność</b> lub <b>Krycie</b> i klikaj na linii,
 żeby dodać punkty – np. ścisz muzykę na czas dialogu i podgłośnij później.
-<b>Wyzeruj punkty</b> usuwa krzywą.</p>
+<b>Wyzeruj punkty</b> usuwa krzywą. <b>Filmy bez dźwięku</b> pokazują płaską linię wirtualną,
+dzięki której działają cięcia IN/OUT, zanikanie, krycie, zoom i sekcje.</p>
 
 <!-- ================================================================== -->
-<h2><a name="dzwiek"></a>6. Dźwięk: głośność, przycięcie, pętla, wyrównanie</h2>
+<h2><a name="dzwiek"></a>6. Audio i Wideo: głośność, przycięcie, pętla, wyrównanie</h2>
 <p><img src="img/pl/06_list_audio.png" width="760"></p>
 <ul>
 <li><b>Głośność</b> – suwak 0–100% (karta <b>Audio</b>).</li>
-<li><b>Przycięcie IN / OUT</b> – od którego momentu do którego grać utwór.
-Najwygodniej: w panelu Przebieg kliknij w miejsce na fali, potem
-<b>IN na głowicy</b> (<kbd>I</kbd>) lub <b>OUT na głowicy</b> (<kbd>O</kbd>).
-<b>Reset IN/OUT</b> przywraca cały plik. Tak samo przycinasz film.</li>
-<li><b>Zapętl cue</b> – zaznacz i wybierz liczbę powtórzeń albo „bez końca”
-(np. muzyka w tle podczas przerwy).</li>
+<li><b>Przycięcie IN / OUT</b> – od którego momentu do którego grać utwór lub film. Zakres IN i OUT
+zawsze respektuje <b>rzeczywistą długość</b> pliku (<code>0 s = Koniec pliku</code> dla OUT), a wartości
+<b>IN / OUT / Dur</b> są stale widoczne na pasku panelu Timeline. Przesuwanie lub zmiana IN/OUT
+odświeża podgląd na dokładnej klatce cięcia bez przyciemnienia przez fade. Najwygodniej: kliknij na osi
+Timeline, potem <b>IN na głowicy</b> (<kbd>I</kbd>) lub <b>OUT na głowicy</b> (<kbd>O</kbd>).
+<b>Reset IN/OUT</b> przywraca cały plik.</li>
+<li><b>Inteligentny podgląd startowy</b> – jeśli film zaczyna się od czerni, podgląd Pre-Viz pokazuje
+w tle pierwszą widoczną klatkę z małą etykietą <i>PODGLĄD · +Xs (IN czarne)</i> bez zmiany punktu IN
+ani obrazu na projektorze.</li>
+<li><b>Zapętl (Audio i Wideo)</b> – zaznacz i wybierz liczbę powtórzeń albo „bez końca”
+(muzyka w tle, tła wideo). Opcja <b>Fade pętli</b> (<code>0.0–10.0 s</code>, <code>0 s = Wył.</code>)
+dodaje automatyczne łagodne wygaszenie i wejście na łączeniu pętli (głośność audio i krycie wideo),
+aby przejście było płynne i bez skoków.</li>
 <li><b>Podziel</b> – dzieli plik na sekcje A, B, C… (np. zwrotka / refren). Każdą sekcję
 można powtarzać; <b>Wyjdź z pętli</b> przechodzi do następnej.</li>
 <li><b>Wyrównanie głośności (EBU R128)</b>: <b>Zbadaj</b> mierzy głośność utworu, a

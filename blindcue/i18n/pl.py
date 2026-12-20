@@ -681,8 +681,16 @@ T: dict[str, str] = {
         'Pozycja końca przycięcia lub odtwarzania.',
     'Ripristina IN a 0.00s e OUT a Fine':
         'Przywróć IN na 0,00 s i OUT na koniec',
-    '🔁  4 · RIPETI CUE IN LOOP':
-        '🔁  4 · ZAPĘTL CUE',
+    '🔁  4 · RIPETI IN LOOP (AUDIO & VIDEO)':
+        '🔁  4 · ZAPĘTL (AUDIO I WIDEO)',
+    'Valido per Audio e Video. Aggiungi un fade anello per chiudere il giro senza scatti.':
+        'Działa dla audio i wideo. Dodaj fade pętli, aby płynnie zamknąć pętlę.',
+    'Fade anello:':
+        'Fade pętli:',
+    'Off (0 s)':
+        'Wył. (0 s)',
+    "Dissolvenza automatica a S-curve applicata in uscita a fine giro e in entrata all'inizio del giro successivo (audio e opacità video). 0 s = stacco diretto; 0.3–1.5 s = anello morbido.":
+        'Automatyczne wygaszenie S-curve na końcu obiegu i wejście na początku kolejnego (audio i krycie wideo). 0 s = bezpośrednie cięcie; 0,3–1,5 s = płynna pętla.',
     '5 · LIVELLAMENTO & LOUDNESS (EBU R128)':
         '5 · WYRÓWNANIE GŁOŚNOŚCI (EBU R128)',
     'Calcola il volume percepito (LUFS) per livellare tracce troppo basse o troppo alte senza distorsione.':
@@ -849,18 +857,18 @@ T: dict[str, str] = {
         '▶ Zwiń grupę na liście',
     'Schermo':
         'Ekran',
-    "Usa IN / OUT o Forma d'Onda":
-        'Użyj IN / OUT lub przebiegu',
+    "Usa IN / OUT o Timeline":
+        'Użyj IN / OUT lub osi Timeline',
     'Nota: Cue Audio selezionata — Posizione, Zoom, Opacità e Ritaglio sono attivi solo per Video e Immagini.':
         'Uwaga: wybrano cue audio — pozycja, zoom, krycie i przycięcie działają tylko dla wideo i obrazów.',
-    "Regola Volume, Fade, punti IN/OUT o Loop; usa la Forma d'Onda sotto per curve e Sezioni A/B/C.":
-        'Ustaw głośność, przejścia, punkty IN/OUT lub pętlę; przebieg poniżej służy do krzywych i sekcji A/B/C.',
+    "Regola Volume, Fade, punti IN/OUT o Loop (con Fade anello); usa la Timeline sotto per curve e Sezioni A/B/C.":
+        'Ustaw głośność, przejścia, punkty IN/OUT lub pętlę (z fade pętli); oś Timeline poniżej służy do krzywych i sekcji A/B/C.',
     'Usa IN / OUT del video':
         'Użyj IN / OUT filmu',
     "Video selezionato: trascina posizione/crop sull'Anteprima Pre-Viz e attiva MIRROR LIVE per calibrare sul proiettore.":
         'Wybrano wideo: przeciągnij pozycję/przycięcie w podglądzie Pre-Viz i włącz MIRROR LIVE, aby skalibrować na projektorze.',
-    'Regola Volume traccia video, Fade In/Out, punti IN/OUT e Loop (o Sezioni nella Timeline).':
-        'Ustaw głośność ścieżki wideo, Fade In/Out, punkty IN/OUT i pętlę (lub sekcje na osi czasu).',
+    'Regola Volume traccia video, Fade In/Out, punti IN/OUT e Loop con Fade anello (o Sezioni nella Timeline).':
+        'Ustaw głośność ścieżki wideo, Fade In/Out, punkty IN/OUT i pętlę z fade pętli (lub sekcje na osi Timeline).',
     '📁 Questa cue appartiene a una Scena / Gruppo':
         '📁 Ten cue należy do sceny / grupy',
     'BUIO TOTALE':
@@ -1661,7 +1669,7 @@ T: dict[str, str] = {
         'Purpurowy — wydarzenie specjalne',
     'Curva Fade IN / OUT':
         'Krzywa Fade IN / OUT',
-    "Forma d'Onda e Automazioni (Timeline)":
+    "Timeline - Tagli e Automazioni":
         'Przebieg i automatyzacja (oś czasu)',
     '↦ IN Testina':
         '↦ IN na głowicy',

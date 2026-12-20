@@ -120,6 +120,20 @@ class InPointSpinBox(SmartDoubleSpinBox):
         self.setDecimals(2)
         self.setSingleStep(0.05)
         self.setSuffix(" s")
+        self._media_duration: float = 0.0
+
+    def set_media_duration(self, duration_sec: float) -> None:
+        """Clamp the IN spinbox upper bound to the real media duration."""
+        self._media_duration = max(0.0, float(duration_sec))
+        if self._media_duration > 0:
+            upper = (
+                round(self._media_duration - 0.05, 2)
+                if self._media_duration > 0.05
+                else round(self._media_duration, 2)
+            )
+            self.setMaximum(max(0.0, upper))
+        else:
+            self.setMaximum(99999.0)
 
 
 class OutPointSpinBox(SmartDoubleSpinBox):
@@ -137,7 +151,11 @@ class OutPointSpinBox(SmartDoubleSpinBox):
 
     def set_media_duration(self, duration_sec: float) -> None:
         """Update the upper bound of the time spinbox from the media length."""
-        self._media_duration = max(0.0, duration_sec)
+        self._media_duration = max(0.0, float(duration_sec))
+        if self._media_duration > 0:
+            self.setMaximum(round(self._media_duration, 2))
+        else:
+            self.setMaximum(99999.0)
 
     def stepBy(self, steps: int) -> None:  # noqa: N802
         """Step by seconds, clamping at the media duration instead of the sentinel."""

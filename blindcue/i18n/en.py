@@ -611,8 +611,16 @@ T: dict[str, str] = {
         'Final trim or end-of-playback position.',
     'Ripristina IN a 0.00s e OUT a Fine':
         'Reset IN to 0.00s and OUT to End',
-    '🔁  4 · RIPETI CUE IN LOOP':
-        '🔁  4 · LOOP CUE',
+    '🔁  4 · RIPETI IN LOOP (AUDIO & VIDEO)':
+        '🔁  4 · LOOP (AUDIO & VIDEO)',
+    'Valido per Audio e Video. Aggiungi un fade anello per chiudere il giro senza scatti.':
+        'Works for both Audio and Video. Add a loop fade to close the seam smoothly.',
+    'Fade anello:':
+        'Loop fade:',
+    'Off (0 s)':
+        'Off (0 s)',
+    "Dissolvenza automatica a S-curve applicata in uscita a fine giro e in entrata all'inizio del giro successivo (audio e opacità video). 0 s = stacco diretto; 0.3–1.5 s = anello morbido.":
+        'Automatic S-curve fade applied at the end of each pass and start of the next (audio and video opacity). 0 s = hard loop; 0.3–1.5 s = smooth seam.',
     '5 · LIVELLAMENTO & LOUDNESS (EBU R128)':
         '5 · LEVELLING & LOUDNESS (EBU R128)',
     'Calcola il volume percepito (LUFS) per livellare tracce troppo basse o troppo alte senza distorsione.':
@@ -767,18 +775,18 @@ T: dict[str, str] = {
         '▶ Collapse Group in Cue List',
     'Schermo':
         'Screen',
-    "Usa IN / OUT o Forma d'Onda":
-        'Use IN / OUT or Waveform',
+    "Usa IN / OUT o Timeline":
+        'Use IN / OUT or Timeline',
     'Nota: Cue Audio selezionata — Posizione, Zoom, Opacità e Ritaglio sono attivi solo per Video e Immagini.':
         'Note: Audio Cue selected — Position, Zoom, Opacity and Crop are active only for Video and Images.',
-    "Regola Volume, Fade, punti IN/OUT o Loop; usa la Forma d'Onda sotto per curve e Sezioni A/B/C.":
-        'Adjust Volume, Fade, IN/OUT points or Loop; use the Waveform below for curves and A/B/C Sections.',
+    "Regola Volume, Fade, punti IN/OUT o Loop (con Fade anello); usa la Timeline sotto per curve e Sezioni A/B/C.":
+        'Adjust Volume, Fade, IN/OUT points or Loop (with Loop fade); use the Timeline below for curves and A/B/C Sections.',
     'Usa IN / OUT del video':
         "Use the video's IN / OUT",
     "Video selezionato: trascina posizione/crop sull'Anteprima Pre-Viz e attiva MIRROR LIVE per calibrare sul proiettore.":
         'Video selected: drag position/crop on the Pre-Viz Preview and enable MIRROR LIVE to calibrate on the projector.',
-    'Regola Volume traccia video, Fade In/Out, punti IN/OUT e Loop (o Sezioni nella Timeline).':
-        'Adjust video track Volume, Fade In/Out, IN/OUT points and Loop (or Sections in the Timeline).',
+    'Regola Volume traccia video, Fade In/Out, punti IN/OUT e Loop con Fade anello (o Sezioni nella Timeline).':
+        'Adjust video track Volume, Fade In/Out, IN/OUT points and Loop with Loop fade (or Sections in the Timeline).',
     '📁 Questa cue appartiene a una Scena / Gruppo':
         '📁 This cue belongs to a Scene / Group',
     'BUIO TOTALE':
@@ -1513,8 +1521,8 @@ T: dict[str, str] = {
         'Magenta — Special Event',
     'Curva Fade IN / OUT':
         'Fade IN / OUT Curve',
-    "Forma d'Onda e Automazioni (Timeline)":
-        'Waveform and Automation (Timeline)',
+    "Timeline - Tagli e Automazioni":
+        'Timeline - Trims and Automation',
     '↦ IN Testina':
         '↦ IN at Playhead',
     'Imposta il punto IN esattamente sulla testina di lettura (Scorciatoia: I)':

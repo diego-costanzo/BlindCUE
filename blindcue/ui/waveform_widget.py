@@ -104,6 +104,7 @@ class WaveformWidget(QWidget):
         """Create the interactive waveform (peaks, envelopes, in/out and sections)."""
         super().__init__(parent)
         self._peaks: np.ndarray | None = None
+        self._silent_track: bool = False
         self._media_type: MediaType | None = MediaType.AUDIO
         self._envelope_mode: str = "volume"  # "volume" or "opacity"
 
@@ -151,7 +152,20 @@ class WaveformWidget(QWidget):
         only stores the array and repaints, so decoding never blocks the UI.
         """
         self._peaks = peaks
+        if peaks is not None and len(peaks) > 0:
+            self._silent_track = False
         self.update()
+
+    def set_silent_track(self, silent: bool) -> None:
+        """Mark the current video as having no audio track (linear silent timeline)."""
+        flag = bool(silent)
+        if self._silent_track != flag:
+            self._silent_track = flag
+            self.update()
+
+    def is_silent_track(self) -> bool:
+        """True when drawing a linear placeholder timeline for a mute video."""
+        return self._silent_track
 
     def set_media_context(
         self,
@@ -752,7 +766,13 @@ class WaveformWidget(QWidget):
         painter.fillRect(0, 0, w, h, QColor(CLR_PANEL))
 
         is_image = (self._media_type == MediaType.IMAGE)
-        if not is_image and (self._peaks is None or len(self._peaks) == 0):
+        has_peaks = self._peaks is not None and len(self._peaks) > 0
+        is_silent_video = (
+            self._media_type == MediaType.VIDEO
+            and not has_peaks
+            and self._duration_sec > 0
+        )
+        if not is_image and not has_peaks and not is_silent_video:
             painter.setPen(QPen(QColor("#888"), 1))
             painter.drawText(
                 self.rect(),
@@ -770,9 +790,11 @@ class WaveformWidget(QWidget):
         if len(self._sections) >= 2 and self._duration_sec > 0:
             self._paint_sections_bg(painter, w, h)
 
-        # 2. Waveform bars (Audio/Video) OR Subtle Opacity grid (Images)
+        # 2. Waveform bars (Audio/Video), flat silent line (Mute Video), OR Opacity grid (Images)
         if is_image:
             self._paint_image_opacity_backdrop(painter, w, h)
+        elif is_silent_video:
+            self._paint_silent_track_backdrop(painter, w, h)
         else:
             self._paint_waveform_peaks(painter, w, h)
 
@@ -903,6 +925,21 @@ class WaveformWidget(QWidget):
                 pen = QPen(QColor(div_clr), 2 if is_hot else 1.5, Qt.PenStyle.DashLine)
                 painter.setPen(pen)
                 painter.drawLine(dx, 18, dx, h)
+
+    def _paint_silent_track_backdrop(self, painter: QPainter, w: int, h: int) -> None:
+        """Draw a calm flat center line for videos without an audio track."""
+        mid_y = int(h / 2.0)
+        is_mono = get_active_theme().is_monochrome
+        line_clr = QColor("#525363" if is_mono else "#475569")
+        painter.setPen(QPen(line_clr, 1.5))
+        painter.drawLine(0, mid_y, w, mid_y)
+        painter.setFont(QFont("sans-serif", 8, QFont.Weight.DemiBold))
+        painter.setPen(QColor("#71717a" if is_mono else "#64748b"))
+        painter.drawText(
+            QRect(0, mid_y + 4, w, 16),
+            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
+            "Video senza audio",
+        )
 
     def _paint_image_opacity_backdrop(self, painter: QPainter, w: int, h: int) -> None:
         bot = int(max(_ENV_TOP_Y + 12.0, h - _ENV_BOT_PAD))
@@ -1123,6 +1160,10 @@ class WaveformWidget(QWidget):
                 painter.drawText(tx, ty, tag)
 
     def _paint_in_out_markers(self, painter: QPainter, w: int, h: int, in_x: int, out_x: int) -> None:
+        pill_font = QFont("sans-serif", 8, QFont.Weight.Bold)
+        painter.setFont(pill_font)
+        fm = painter.fontMetrics()
+
         if -16 <= in_x <= w + 16:
             painter.setPen(QPen(QColor(CLR_LIVE), 2))
             painter.drawLine(in_x, 0, in_x, h)
@@ -1131,12 +1172,11 @@ class WaveformWidget(QWidget):
             painter.drawPolygon([QPoint(in_x, h), QPoint(in_x - 6, h - 8), QPoint(in_x + 6, h - 8)])
 
             in_txt = f"IN: {self._in_sec:.2f}s" if self._in_sec > 0 else "IN: 0.00s"
-            in_pill_w = len(in_txt) * 7 + 8
+            in_pill_w = fm.horizontalAdvance(in_txt) + 10
             in_pill_x = max(0, in_x - in_pill_w - 2) if in_x + in_pill_w + 4 > w else in_x + 2
             painter.fillRect(in_pill_x, 2, in_pill_w, 16, QColor("#003314"))
             painter.setPen(QColor(CLR_LIVE))
-            painter.setFont(QFont("sans-serif", 8, QFont.Weight.Bold))
-            painter.drawText(in_pill_x + 4, 14, in_txt)
+            painter.drawText(in_pill_x + 5, 14, in_txt)
 
         if -16 <= out_x <= w + 16:
             painter.setPen(QPen(QColor("#ff5252"), 2))
@@ -1145,16 +1185,16 @@ class WaveformWidget(QWidget):
             painter.drawPolygon([QPoint(out_x, 0), QPoint(out_x - 6, 8), QPoint(out_x + 6, 8)])
             painter.drawPolygon([QPoint(out_x, h), QPoint(out_x - 6, h - 8), QPoint(out_x + 6, h - 8)])
 
-            out_txt = (
-                f"OUT: {self._out_sec:.2f}s"
-                if (self._out_sec is not None and self._out_sec > 0)
-                else "OUT: Fine"
-            )
-            out_pill_w = len(out_txt) * 7 + 8
-            out_pill_x = max(0, out_x - out_pill_w - 2) if out_x > w - 95 else out_x + 2
+            if self._out_sec is not None and self._out_sec > 0:
+                out_txt = f"OUT: {self._out_sec:.2f}s"
+            elif self._duration_sec > 0:
+                out_txt = f"OUT: {self._duration_sec:.2f}s"
+            else:
+                out_txt = "OUT: Fine"
+            out_pill_w = fm.horizontalAdvance(out_txt) + 10
+            out_pill_x = max(0, out_x - out_pill_w - 2) if out_x + out_pill_w + 4 > w else out_x + 2
             painter.fillRect(out_pill_x, 2, out_pill_w, 16, QColor("#3a0d0d"))
             painter.setPen(QColor("#ff5252"))
-            painter.setFont(QFont("sans-serif", 8, QFont.Weight.Bold))
             painter.drawText(out_pill_x + 5, 14, out_txt)
 
 
@@ -1186,7 +1226,7 @@ class WaveformPanel(QGroupBox):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """Create the waveform panel: timecode strip, canvas and zoom controls."""
-        super().__init__("Forma d'Onda e Automazioni (Timeline)", parent)
+        super().__init__("Timeline - Tagli e Automazioni", parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 10, 6, 6)
         layout.setSpacing(3)
@@ -1247,9 +1287,39 @@ class WaveformPanel(QGroupBox):
             "QPushButton:disabled { background-color: #161d26; color: #4b5563; border-color: #24303f; }"
         )
 
+        self.lbl_in_readout = QLabel("IN: --:--.--")
+        self.lbl_in_readout.setFixedHeight(22)
+        self.lbl_in_readout.setToolTip("Punto di inizio (IN) del media")
+        self.lbl_in_readout.setStyleSheet(
+            "background-color: #092116; color: #4ade80; border: 1px solid #166534; "
+            "border-radius: 3px; font-family: monospace; font-size: 10px; "
+            "font-weight: bold; padding: 0 6px;"
+        )
+
+        self.lbl_out_readout = QLabel("OUT: --:--.--")
+        self.lbl_out_readout.setFixedHeight(22)
+        self.lbl_out_readout.setToolTip("Punto di fine (OUT) del media")
+        self.lbl_out_readout.setStyleSheet(
+            "background-color: #291015; color: #fca5a5; border: 1px solid #7f1d1d; "
+            "border-radius: 3px; font-family: monospace; font-size: 10px; "
+            "font-weight: bold; padding: 0 6px;"
+        )
+
+        self.lbl_dur_readout = QLabel("Dur: --:--.--")
+        self.lbl_dur_readout.setFixedHeight(22)
+        self.lbl_dur_readout.setToolTip("Durata netta del segmento tagliato (OUT - IN)")
+        self.lbl_dur_readout.setStyleSheet(
+            "background-color: #111824; color: #cbd5e1; border: 1px solid #243447; "
+            "border-radius: 3px; font-family: monospace; font-size: 10px; "
+            "font-weight: bold; padding: 0 6px;"
+        )
+
         strip_top.addWidget(self.btn_snap_in)
         strip_top.addWidget(self.btn_snap_out)
         strip_top.addWidget(self.lbl_playhead)
+        strip_top.addWidget(self.lbl_in_readout)
+        strip_top.addWidget(self.lbl_out_readout)
+        strip_top.addWidget(self.lbl_dur_readout)
         strip_top.addWidget(self.btn_reset_io)
         strip_top.addStretch(1)
 
@@ -1346,14 +1416,14 @@ class WaveformPanel(QGroupBox):
             "QPushButton:disabled { background: #10141c; border-color: #1c222e; }"
         )
         self.btn_zoom_out = _ZoomStepButton(is_plus=False)
-        self.btn_zoom_out.setToolTip("Zoom indietro forma d'onda (rotella giù)")
+        self.btn_zoom_out.setToolTip("Zoom indietro timeline (rotella giù)")
         self.btn_zoom_out.setStyleSheet(zoom_btn_ss)
 
         self.btn_zoom_label = QPushButton("1.0×")
         self.btn_zoom_label.setFixedHeight(22)
         self.btn_zoom_label.setMinimumWidth(42)
         self.btn_zoom_label.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_zoom_label.setToolTip("Zoom forma d'onda — clicca per ripristinare 1.0× (o doppio clic / Ctrl+0)")
+        self.btn_zoom_label.setToolTip("Zoom timeline — clicca per ripristinare 1.0× (o doppio clic / Ctrl+0)")
         self.btn_zoom_label.setStyleSheet(
             "QPushButton { background: #0f121a; color: #38bdf8; border: 1px solid #2b384c; "
             "border-radius: 4px; font-size: 10px; font-weight: 700; padding: 0px 5px; }"
@@ -1362,7 +1432,7 @@ class WaveformPanel(QGroupBox):
         )
 
         self.btn_zoom_in = _ZoomStepButton(is_plus=True)
-        self.btn_zoom_in.setToolTip("Zoom avanti forma d'onda (rotella su)")
+        self.btn_zoom_in.setToolTip("Zoom avanti timeline (rotella su)")
         self.btn_zoom_in.setStyleSheet(zoom_btn_ss)
 
         strip_env.addWidget(self.btn_zoom_out)
@@ -1441,10 +1511,39 @@ class WaveformPanel(QGroupBox):
         )
 
     def _on_mode_pill_clicked(self, mode: str) -> None:
-        self.btn_mode_vol.setChecked(mode == "volume")
-        self.btn_mode_op.setChecked(mode == "opacity")
-        self.waveform.set_envelope_mode(mode)
-        self.envelope_mode_changed.emit(mode)
+        self.set_envelope_mode(mode, emit=True)
+
+    def set_envelope_mode(self, mode: str, *, emit: bool = False) -> None:
+        """Select Volume or Opacity envelope mode on both pills and canvas."""
+        target = "opacity" if mode == "opacity" else "volume"
+        self.btn_mode_vol.setChecked(target == "volume")
+        self.btn_mode_op.setChecked(target == "opacity")
+        self.waveform.set_envelope_mode(target)
+        if emit:
+            self.envelope_mode_changed.emit(target)
+
+    def set_in_out_display(
+        self,
+        in_sec: float,
+        out_sec: float | None,
+        duration_sec: float = 0.0,
+    ) -> None:
+        """Keep the always-visible IN, OUT and net duration badges in sync."""
+        if duration_sec <= 0.0:
+            self.lbl_in_readout.setText("IN: --:--.--")
+            self.lbl_out_readout.setText("OUT: --:--.--")
+            self.lbl_dur_readout.setText("Dur: --:--.--")
+            return
+        clamped_in = max(0.0, min(duration_sec, float(in_sec)))
+        eff_out = (
+            max(clamped_in, min(duration_sec, float(out_sec)))
+            if (out_sec is not None and out_sec > 0.0)
+            else float(duration_sec)
+        )
+        net_dur = max(0.0, eff_out - clamped_in)
+        self.lbl_in_readout.setText(f"IN: {_format_playhead_time(clamped_in)}")
+        self.lbl_out_readout.setText(f"OUT: {_format_playhead_time(eff_out)}")
+        self.lbl_dur_readout.setText(f"Dur: {_format_playhead_time(net_dur)}")
 
     def _on_curve_combo_changed(self, idx: int) -> None:
         key = self.combo_fade_curve.itemData(idx)

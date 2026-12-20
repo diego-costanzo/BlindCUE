@@ -14,18 +14,34 @@ from ui.main_window._common import (  # noqa: F401
 class _WaveformWorkerMixin:
     _WAVEFORM_CACHE_MAX = 32
 
+    def _ensure_silent_tracks(self) -> set[str]:
+        silent = getattr(self, "_silent_tracks", None)
+        if silent is None:
+            silent = set()
+            self._silent_tracks = silent
+        return silent
+
     def _request_waveform(self, cue: Cue) -> None:
         # Group containers and broken/offline cues have no media of their own:
         # running ffprobe on an empty path only spams the log with decode
         # errors and wastes a worker slot on every selection.
         if cue.media_type in (MediaType.IMAGE, MediaType.GROUP) or not cue.file_path:
+            self._waveform.set_silent_track(False)
             self._waveform.set_peaks(np.array([]))
             return
         path = os.path.abspath(cue.file_path)
+        silent_tracks = self._ensure_silent_tracks()
         cached = self._waveform_cache.get(path)
         if isinstance(cached, np.ndarray):
+            self._waveform.set_silent_track(False)
             self._waveform.set_peaks(cached)
             return
+        if cue.media_type == MediaType.VIDEO and path in silent_tracks:
+            self._waveform.set_peaks(np.array([]))
+            self._waveform.set_silent_track(True)
+            self._waveform_panel.set_envelope_mode("opacity")
+            return
+        self._waveform.set_silent_track(False)
         if any(os.path.abspath(a.file_path) == path for a in self._active_analyzers):
             # Already decoding this exact file in the background.  One job per
             # selection change floods the worker pool (a GO storm queues
@@ -62,9 +78,11 @@ class _WaveformWorkerMixin:
     def _on_analyzer_ready(self, analyzer, path: str, peaks: object) -> None:
         self._active_analyzers.discard(analyzer)
         if isinstance(peaks, np.ndarray):
+            self._ensure_silent_tracks().discard(os.path.abspath(path))
             self._cache_waveform(path, peaks)
             cue = self._selected_cue()
             if cue and os.path.abspath(cue.file_path) == os.path.abspath(path):
+                self._waveform.set_silent_track(False)
                 self._waveform.set_peaks(peaks)
 
     def _cache_waveform(self, path: str, peaks: np.ndarray) -> None:
@@ -75,7 +93,27 @@ class _WaveformWorkerMixin:
 
     def _on_analyzer_failed(self, analyzer, path: str, msg: str) -> None:
         self._active_analyzers.discard(analyzer)
-        logger.warning("Waveform error for %s: %s", path, msg)
+        abs_path = os.path.abspath(path)
         cue = self._selected_cue()
-        if cue is not None and cue.file_path and os.path.abspath(cue.file_path) == os.path.abspath(path):
+        is_selected = cue is not None and cue.file_path and os.path.abspath(cue.file_path) == abs_path
+        known_dur = getattr(self, "_known_durations", {}).get(path, 0.0)
+        eff_dur = max(self._active_test_duration if is_selected else 0.0, known_dur)
+        is_silent_video = (
+            cue is not None
+            and is_selected
+            and cue.media_type == MediaType.VIDEO
+            and "no audio" in msg.lower()
+            and eff_dur > 0
+        )
+        if is_silent_video:
+            self._ensure_silent_tracks().add(abs_path)
+            self._waveform.set_peaks(np.array([]))
+            self._waveform.set_silent_track(True)
+            self._waveform_panel.set_envelope_mode("opacity")
+            self._sync_timeline_for_cue(cue)
+            logger.info("Video without audio track detected (%s): using linear silent timeline", path)
+            return
+        logger.warning("Waveform error for %s: %s", path, msg)
+        if is_selected:
+            self._waveform.set_silent_track(False)
             self._waveform.set_peaks(np.array([]))

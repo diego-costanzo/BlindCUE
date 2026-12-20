@@ -74,9 +74,12 @@ class _CueTableMixin:
         self._img_previz_timer.stop()
         self._active_test_duration = 0.0
         self._active_section_idx = -1
+        self._waveform.set_silent_track(False)
         self._waveform.set_peaks(np.array([]))
         self._waveform.set_media_context(None)
         self._waveform.set_in_out_seconds(0.0, None, 0.0)
+        self._waveform_panel.set_in_out_display(0.0, None, 0.0)
+        self._inspector.set_media_duration(0.0)
         self._waveform.set_sections([], -1)
         self._waveform_panel.section_bar.set_sections([], 0.0, -1)
         self._waveform_panel.sync_controls_for_cue(media_type=None)

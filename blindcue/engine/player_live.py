@@ -70,7 +70,9 @@ class LivePlayer(QObject):
         self._file_path: str = ""
         self._is_looping: bool = False
         self._loop_count: int = 0
+        self._loop_fade_sec: float = 0.0
         self._current_loop_iteration: int = 0
+        self._last_loop_pos_ms: int = 0
 
         # Lazy standby deck for pre-cued anti-stutter jumps (allocated only when needed)
         self._audio_device: QAudioDevice | None = None
@@ -223,6 +225,7 @@ class LivePlayer(QObject):
         is_video: bool = False,
         apply_fade_in: bool = True,
         apply_fade_out_at_end: bool = True,
+        loop_fade: float | None = None,
     ) -> None:
         """Configure cue automation curve, fades, and contiguous virtual sections."""
         self._base_volume = max(0.0, min(1.0, float(base_volume)))
@@ -236,6 +239,8 @@ class LivePlayer(QObject):
         self._is_video_cue = is_video
         self._apply_fade_in = apply_fade_in
         self._apply_fade_out_at_end = apply_fade_out_at_end
+        if loop_fade is not None:
+            self._loop_fade_sec = max(0.0, min(10.0, float(loop_fade)))
         self._last_emitted_opacity = None
 
         start_s = self._start_ms / 1000.0
@@ -263,6 +268,7 @@ class LivePlayer(QObject):
         volume_points: Sequence[Sequence[float]] | None = None,
         opacity_points: Sequence[Sequence[float]] | None = None,
         sections: Sequence[CueSection] | None = None,
+        loop_fade: float | None = None,
     ) -> None:
         """Update envelope points or section loops on the fly without interrupting playback."""
         if base_volume is not None:
@@ -279,6 +285,8 @@ class LivePlayer(QObject):
             self._volume_points = [list(p) for p in volume_points]
         if opacity_points is not None:
             self._opacity_points = [list(p) for p in opacity_points]
+        if loop_fade is not None:
+            self._loop_fade_sec = max(0.0, min(10.0, float(loop_fade)))
         if sections is not None:
             self._sections_cfg = [CueSection(**s.to_dict()) for s in sections]
             self._refresh_live_sections()
@@ -406,11 +414,21 @@ class LivePlayer(QObject):
         self._apply_envelope_at(target_ms / 1000.0)
         self._pre_cue_next_target()
 
-    def _compute_audio_gain(self, pos_sec: float) -> float:
+    def _loop_fade_terms(self) -> tuple[bool, bool, float, float]:
         looping_inf = self._is_looping and self._loop_count <= 0
         has_inf_section = any(s.loops == 0 and not s.skip for s in self._sections_cfg)
-        allow_fo = self._apply_fade_out_at_end and (not looping_inf) and (not has_inf_section)
         allow_fi = self._apply_fade_in and (self._current_loop_iteration == 0)
+        if self._is_looping and self._loop_fade_sec > 0.0 and not self._sequencer.active:
+            is_last_iter = self._loop_count > 0 and self._current_loop_iteration >= self._loop_count - 1
+            allow_fo = self._apply_fade_out_at_end and (not has_inf_section) and is_last_iter
+            lfi = self._loop_fade_sec if self._current_loop_iteration > 0 else 0.0
+            lfo = self._loop_fade_sec if (not is_last_iter and not has_inf_section) else 0.0
+            return allow_fi, allow_fo, lfi, lfo
+        allow_fo = self._apply_fade_out_at_end and (not looping_inf) and (not has_inf_section)
+        return allow_fi, allow_fo, 0.0, 0.0
+
+    def _compute_audio_gain(self, pos_sec: float) -> float:
+        allow_fi, allow_fo, loop_fi, loop_fo = self._loop_fade_terms()
         level = evaluate_cue_level(
             pos_sec,
             start_sec=self._start_ms / 1000.0 if not self._sequencer.active else self._sequencer.cue_in,
@@ -422,6 +440,8 @@ class LivePlayer(QObject):
             points=self._volume_points,
             base_level=self._base_volume,
             apply_fade_out_at_end=allow_fo,
+            loop_fade_in=loop_fi,
+            loop_fade_out=loop_fo,
         )
         return max(0.0, min(1.0, level * self._level_trim))
 
@@ -433,10 +453,7 @@ class LivePlayer(QObject):
         audio.setVolume(vol)
 
         if self._is_video_cue and self._opacity_cb is not None:
-            looping_inf = self._is_looping and self._loop_count <= 0
-            has_inf_section = any(s.loops == 0 and not s.skip for s in self._sections_cfg)
-            allow_fo = self._apply_fade_out_at_end and (not looping_inf) and (not has_inf_section)
-            allow_fi = self._apply_fade_in and (self._current_loop_iteration == 0)
+            allow_fi, allow_fo, loop_fi, loop_fo = self._loop_fade_terms()
             op = evaluate_cue_level(
                 pos_sec,
                 start_sec=self._start_ms / 1000.0 if not self._sequencer.active else self._sequencer.cue_in,
@@ -448,6 +465,8 @@ class LivePlayer(QObject):
                 points=self._opacity_points,
                 base_level=self._base_opacity,
                 apply_fade_out_at_end=allow_fo,
+                loop_fade_in=loop_fi,
+                loop_fade_out=loop_fo,
             )
             if self._last_emitted_opacity is None or abs(op - self._last_emitted_opacity) >= 0.004:
                 self._last_emitted_opacity = op
@@ -487,11 +506,11 @@ class LivePlayer(QObject):
 
         if self._end_ms is not None and pos_ms >= self._end_ms - 18:
             if self._is_looping:
-                if self._loop_count > 0:
-                    self._current_loop_iteration += 1
-                    if self._current_loop_iteration >= self._loop_count:
-                        self._handle_cue_finished()
-                        return
+                self._current_loop_iteration += 1
+                if self._loop_count > 0 and self._current_loop_iteration >= self._loop_count:
+                    self._handle_cue_finished()
+                    return
+                self._last_loop_pos_ms = self._start_ms
                 self._execute_jump_ms(self._start_ms)
             else:
                 self._handle_cue_finished()
@@ -524,6 +543,10 @@ class LivePlayer(QObject):
             return
         if pos_ms != self._play_started_pos_ms:
             self._media_progressed = True
+        if self._is_looping and not self._sequencer.active and self._end_ms is None:
+            if self._last_loop_pos_ms > 250 and pos_ms < self._last_loop_pos_ms - 250:
+                self._current_loop_iteration += 1
+            self._last_loop_pos_ms = pos_ms
         pos_sec = pos_ms / 1000.0
         self.signals.position_changed.emit(pos_sec)
         self._check_boundaries(pos_ms)
@@ -641,6 +664,7 @@ class LivePlayer(QObject):
             self._end_ms = int(end * 1000) if (end is not None and end > 0) else None
             self._duration_sec = 0.0
             self._current_loop_iteration = 0
+            self._last_loop_pos_ms = 0
             self._last_emitted_opacity = None
 
             self._player.stop()
@@ -908,12 +932,15 @@ class LivePlayer(QObject):
         except Exception as exc:
             logger.error("[LIVE] set_volume() failed: %s", exc)
 
-    def set_loop(self, loop: bool, loop_count: int = 0) -> None:
+    def set_loop(self, loop: bool, loop_count: int = 0, loop_fade: float | None = None) -> None:
         """Enable or disable seamless looping. When sections exist, section sequencer governs."""
         try:
             self._is_looping = loop
             self._loop_count = loop_count
+            if loop_fade is not None:
+                self._loop_fade_sec = max(0.0, min(10.0, float(loop_fade)))
             self._current_loop_iteration = 0
+            self._last_loop_pos_ms = 0
             if self._sequencer.active:
                 self._player.setLoops(QMediaPlayer.Loops.Once)
                 return
@@ -927,6 +954,7 @@ class LivePlayer(QObject):
             # explicit OUT point; full-file loops are handled natively by Qt.
             if self._is_video_cue and loop and self._end_ms is not None:
                 self._pre_cue_next_target()
+            self._ensure_driver_timer()
         except Exception as exc:
             logger.error("[LIVE] set_loop() failed: %s", exc)
 

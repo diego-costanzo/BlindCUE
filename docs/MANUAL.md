@@ -334,12 +334,14 @@ Quattro schede, che cambiano in base al tipo di cue:
 - **Maschera poligonale** (solo immagini): disegni i vertici, BlindCue ritaglia la proiezione. Nell'editor: clic sinistro aggiunge un vertice, trascina un nodo per spostarlo, **clic destro** lo elimina; **rotellina** (o `Ctrl++` / `Ctrl+-`) per lo zoom fino a 8×, **tasto centrale** per spostarti, `Ctrl+0` per tornare al 100%. Zoom e spostamento cambiano solo la vista: la selezione non viene mai persa. Lo slider **Sfumatura** ammorbidisce il bordo (0 = taglio netto) e la resa è identica in Pre-Viz e in proiezione.
 - **Aspect ratio** forzato.
 - **Superficie** di destinazione (vedi §11).
-- **Loop** e numero di ripetizioni.
 
 #### 🎵 Audio
 
-- **Volume** della cue.
-- **IN / OUT** del media.
+- **Volume** della cue (valido sia per cue Audio sia per la traccia audio dei Video).
+- **IN / OUT** del media, sempre vincolati alla durata reale del file (`0.0` = `Fine File` per `OUT`). Trascinando o modificando sia `IN` sia `OUT`, l'anteprima Pre-Viz mostra subito il fotogramma esatto del taglio (senza oscurarsi per i fade).
+- **Loop (Audio & Video)**: ripetizione infinita o N volte, valida sia per tracce **Audio** sia per **Video**, con **Fade anello** opzionale (`0.0–10.0 s`, `0 s = Off`): una dissolvenza morbida a S-curve in uscita a fine giro e in entrata al giro successivo per chiudere l'anello senza scatti.
+- **Timeline - Tagli e Automazioni** (in basso a sinistra): mostra la forma d'onda audio — oppure una **linea piatta virtuale** per i **video senza audio** — con badge `IN`, `OUT` e `Dur` sempre visibili, envelope di Volume/Opacità, fade e sezioni A/B/C.
+- **Anteprima Pre-Viz intelligente**: cliccando una cue video che parte sul nero (es. fade-in già impresso nel file), l'anteprima cerca in background il primo fotogramma visibile e lo mostra solo come riferimento visivo con il badge `ANTEPRIMA · +Xs (IN nero)`, senza modificare `IN`, riproduzione o Live Mirror. Per file mancanti o illeggibili compare un avviso esplicito; `GROUP` e `ACTION` fermano la riproduzione di prova e ripuliscono l'anteprima.
 - Fade e analisi del volume (loudness).
 - Normalizzazione, ottimizzazione dinamica, ripristino dell'originale.
 

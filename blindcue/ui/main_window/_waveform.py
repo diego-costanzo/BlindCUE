@@ -35,7 +35,7 @@ class _WaveformMixin:
             )
             return
         if prev_dur <= 0 and dur > 0 and cue is not None:
-            self._inspector.spin_out.set_media_duration(dur)
+            self._inspector.set_media_duration(dur)
             self._sync_timeline_for_cue(cue)
         self._waveform.set_playhead_seconds(sec, dur)
         self._waveform_panel.set_playhead_display(
@@ -47,9 +47,9 @@ class _WaveformMixin:
         )
 
     def update_waveform_duration(self, duration_sec: float) -> None:
-        """Store the real media duration and refresh waveform + OUT spinbox limits."""
+        """Store the real media duration and refresh waveform + IN/OUT spinbox limits."""
         self._active_test_duration = max(0.001, duration_sec)
-        self._inspector.spin_out.set_media_duration(self._active_test_duration)
+        self._inspector.set_media_duration(self._active_test_duration)
         cue = self._selected_cue()
         if cue:
             self._sync_timeline_for_cue(cue)
@@ -80,17 +80,29 @@ class _WaveformMixin:
         if cue is None:
             return
         is_image = (cue.media_type == MediaType.IMAGE)
+        is_silent_video = (
+            cue.media_type == MediaType.VIDEO
+            and bool(cue.file_path)
+            and os.path.abspath(cue.file_path) in getattr(self, "_silent_tracks", set())
+        )
         dur = (cue.hold_time if cue.hold_time > 0 else cue.image_timeline_sec) if is_image else self._active_test_duration
         if is_image:
             self._active_test_duration = dur
+        if dur > 0:
+            self._inspector.set_media_duration(dur)
 
-        mode = "opacity" if is_image else self._waveform._envelope_mode
+        self._waveform.set_silent_track(is_silent_video)
+        if is_silent_video:
+            self._waveform_panel.set_envelope_mode("opacity")
+        mode = "opacity" if (is_image or is_silent_video) else self._waveform._envelope_mode
         show_fo = (not is_image) or (cue.hold_time > 0)
         self._waveform.set_media_context(cue.media_type, mode, show_fade_out=show_fo)
         if is_image:
             self._waveform.set_in_out_seconds(0.0, None, dur)
+            self._waveform_panel.set_in_out_display(0.0, None, dur)
         else:
             self._waveform.set_in_out_seconds(cue.in_point, cue.out_point, dur)
+            self._waveform_panel.set_in_out_display(cue.in_point, cue.out_point, dur)
 
         self._waveform.set_fades(cue.fade_in, cue.fade_out, cue.fade_curve)
         self._waveform.set_envelopes(
@@ -172,5 +184,5 @@ class _WaveformMixin:
             )
         elif cue.media_type == MediaType.AUDIO:
             self.show_preview_audio()
-        elif cue.media_type == MediaType.ACTION:
+        elif cue.media_type in (MediaType.ACTION, MediaType.GROUP):
             self.clear_preview()  # nothing to show: not the previous cue's picture

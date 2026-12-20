@@ -9,6 +9,7 @@ from PySide6.QtGui import QBrush, QColor, QFont, QImage, QMouseEvent, QPainter, 
 from PySide6.QtMultimedia import QVideoFrame, QVideoSink
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
+from engine.video_preview_frame import is_image_mostly_black
 from models.cue import MediaType
 from ui.layout_math import (
     compute_media_frame_geometry,
@@ -32,6 +33,7 @@ class StudioPreviewMonitor(QWidget):
     crop_changed = Signal(float, float, float, float)  # crop_l, crop_r, crop_t, crop_b
     video_resolution_detected = Signal(int, int)  # natural width, height
     video_frame_changed = Signal(QImage)  # emits freshly decoded Pre-Viz video frame
+    black_initial_frame_detected = Signal(QImage)  # read-only hook for preview thumbnail fallback
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """Create the pre-viz monitor with crop and position handles."""
@@ -49,6 +51,9 @@ class StudioPreviewMonitor(QWidget):
         self._image_qimage: QImage | None = None
         self._video_frame_image: QImage | None = None
         self._active_media_type: MediaType | None = None
+        self._media_missing: bool = False
+        self._awaiting_initial_frame: bool = False
+        self._fallback_frame_offset: float | None = None
 
         self._scale: float = 1.0
         self._position_x: float = 0.0
@@ -86,15 +91,49 @@ class StudioPreviewMonitor(QWidget):
     @Slot(QVideoFrame)
     def _on_video_frame_changed(self, frame: QVideoFrame) -> None:
         """Receive hardware frame from QtMultimedia and update canvas smoothly."""
+        if self._active_media_type not in (None, MediaType.VIDEO):
+            return
         if frame.isValid():
             img = frame.toImage()
             self._video_frame_image = img
+            self._media_missing = False
+            self._fallback_frame_offset = None
             res = (img.width(), img.height())
             if res[0] > 0 and res[1] > 0 and res != self._last_video_res:
                 self._last_video_res = res
                 self.video_resolution_detected.emit(res[0], res[1])
             self.video_frame_changed.emit(img)
+            if self._awaiting_initial_frame:
+                self._awaiting_initial_frame = False
+                if self._active_media_type == MediaType.VIDEO and is_image_mostly_black(img):
+                    self.black_initial_frame_detected.emit(img)
             self.update()
+
+    def clear_awaiting_initial_frame(self) -> None:
+        """Cancel automatic black-frame preview fallback (used on Play/scrub/cut-seek)."""
+        self._awaiting_initial_frame = False
+        if self._fallback_frame_offset is not None:
+            self._fallback_frame_offset = None
+            self.update()
+
+    def show_preview_fallback_frame(self, img: QImage, offset_sec: float) -> None:
+        """Display a non-black preview thumbnail without touching playback or Live Mirror."""
+        if self._active_media_type != MediaType.VIDEO or img.isNull():
+            return
+        self._video_frame_image = img
+        self._media_missing = False
+        self._fallback_frame_offset = max(0.0, float(offset_sec))
+        self.update()
+
+    def set_media_missing(self, missing: bool) -> None:
+        """Mark the active preview media as missing or unreadable."""
+        self._media_missing = bool(missing)
+        if self._media_missing:
+            self._awaiting_initial_frame = False
+            self._fallback_frame_offset = None
+            self._rendered_media_rect = None
+            self._full_media_rect = None
+        self.update()
 
     def current_video_frame(self) -> QImage | None:
         """Return the last decoded video frame (``None`` before playback)."""
@@ -103,6 +142,7 @@ class StudioPreviewMonitor(QWidget):
     def clear_video_frame(self) -> None:
         """Forget the stored frame (called when a cue is unloaded)."""
         self._video_frame_image = None
+        self._fallback_frame_offset = None
 
     def get_video_sink(self) -> QVideoSink:
         """Sink where QMediaPlayer pushes decoded frames for this monitor."""
@@ -152,12 +192,20 @@ class StudioPreviewMonitor(QWidget):
 
     def show_video(self, scale: float = 1.0, crop: dict | None = None,
                    pos_x: float = 0.0, pos_y: float = 0.0, opacity: float = 1.0,
-                   aspect_ratio: str | None = None, rotation: float = 0.0) -> None:
+                   aspect_ratio: str | None = None, rotation: float = 0.0,
+                   missing: bool = False) -> None:
         """Switch the monitor to video mode and apply the cue geometry."""
         self._active_media_type = MediaType.VIDEO
         self._last_video_res = (0, 0)
         self._mask_polygon = []  # masks are an image-only transform
         self._mask_feather = 0.0
+        self._media_missing = bool(missing)
+        self._fallback_frame_offset = None
+        self._awaiting_initial_frame = not self._media_missing
+        if self._media_missing:
+            self._video_frame_image = None
+            self._rendered_media_rect = None
+            self._full_media_rect = None
         self.update_video_layout(
             scale=scale, crop=crop, pos_x=pos_x, pos_y=pos_y,
             opacity=opacity, aspect_ratio=aspect_ratio, rotation=rotation,
@@ -190,6 +238,9 @@ class StudioPreviewMonitor(QWidget):
                    mask_feather: float = 0.0) -> None:
         """Switch the monitor to image mode and load *file_path*."""
         self._active_media_type = MediaType.IMAGE
+        self._awaiting_initial_frame = False
+        self._fallback_frame_offset = None
+        self._video_frame_image = None
         self._scale = scale
         self._crop = crop or {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
         self._position_x = pos_x
@@ -205,16 +256,29 @@ class StudioPreviewMonitor(QWidget):
         else:
             self._image_pixmap = None
             self._image_qimage = None
+        self._media_missing = self._image_qimage is None
+        if self._media_missing:
+            self._rendered_media_rect = None
+            self._full_media_rect = None
         self.update()
 
     def show_audio(self) -> None:
         """Switch the monitor to audio mode (waveform-only placeholder)."""
         self._active_media_type = MediaType.AUDIO
+        self._media_missing = False
+        self._awaiting_initial_frame = False
+        self._fallback_frame_offset = None
+        self._video_frame_image = None
+        self._rendered_media_rect = None
+        self._full_media_rect = None
         self.update()
 
     def clear_media(self) -> None:
         """Reset the monitor to an empty state (no image, frame or audio)."""
         self._active_media_type = None
+        self._media_missing = False
+        self._awaiting_initial_frame = False
+        self._fallback_frame_offset = None
         self._image_pixmap = None
         self._image_qimage = None
         self._video_frame_image = None
@@ -514,12 +578,47 @@ class StudioPreviewMonitor(QWidget):
                 for pt in handle_points:
                     painter.drawRect(QRectF(pt.x() - half, pt.y() - half, hs, hs))
 
+                if (
+                    self._active_media_type == MediaType.VIDEO
+                    and self._fallback_frame_offset is not None
+                ):
+                    badge_txt = f"ANTEPRIMA · +{self._fallback_frame_offset:.1f}s (IN nero)"
+                    badge_font = QFont("sans-serif", 8, QFont.Weight.DemiBold)
+                    painter.setFont(badge_font)
+                    fm = painter.fontMetrics()
+                    bw = fm.horizontalAdvance(badge_txt) + 14
+                    bh = 20
+                    bx = canvas.x() + 8
+                    by = canvas.y() + canvas.height() - bh - 8
+                    badge_rect = QRectF(bx, by, bw, bh)
+                    painter.setPen(QPen(QColor(0, 229, 255, 140), 1.0))
+                    painter.setBrush(QBrush(QColor(12, 18, 24, 215)))
+                    painter.drawRoundedRect(badge_rect, 4, 4)
+                    painter.setPen(QColor("#80e5ff"))
+                    painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge_txt)
+
+            elif self._active_media_type == MediaType.IMAGE:
+                self._rendered_media_rect = None
+                self._full_media_rect = None
+                painter.setPen(QColor("#ffab91"))
+                painter.setFont(QFont("sans-serif", 10, QFont.Weight.Normal))
+                painter.drawText(
+                    canvas,
+                    Qt.AlignmentFlag.AlignCenter,
+                    "⚠ IMMAGINE NON TROVATA O NON LEGGIBILE",
+                )
+
             elif self._active_media_type == MediaType.VIDEO:
                 self._rendered_media_rect = None
                 self._full_media_rect = None
-                painter.setPen(QColor("#80cbc4"))
+                if self._media_missing:
+                    painter.setPen(QColor("#ffab91"))
+                    msg = "⚠ VIDEO NON TROVATO O NON LEGGIBILE"
+                else:
+                    painter.setPen(QColor("#80cbc4"))
+                    msg = "🎬 VIDEO CARICATO IN PRE-VIZ — PREMI PLAY"
                 painter.setFont(QFont("sans-serif", 10, QFont.Weight.Normal))
-                painter.drawText(canvas, Qt.AlignmentFlag.AlignCenter, "🎬 VIDEO CARICATO IN PRE-VIZ — PREMI PLAY")
+                painter.drawText(canvas, Qt.AlignmentFlag.AlignCenter, msg)
 
         elif self._active_media_type == MediaType.AUDIO:
             self._rendered_media_rect = None

@@ -49,7 +49,9 @@ class TestPlayer(QObject):
         self._duration_sec: float = 0.0
         self._is_looping: bool = False
         self._loop_count: int = 0
+        self._loop_fade_sec: float = 0.0
         self._current_loop_iteration: int = 0
+        self._last_loop_pos_ms: int = 0
 
         # Preview envelope & section state (mirrors live automation accurately)
         self._base_volume: float = 1.0
@@ -155,6 +157,8 @@ class TestPlayer(QObject):
         opacity_points: Sequence[Sequence[float]] = (),
         sections: Sequence[CueSection] = (),
         is_video: bool = False,
+        apply_envelope: bool = True,
+        loop_fade: float | None = None,
     ) -> None:
         """Configure preview fades, envelope points and virtual sections."""
         self._base_volume = max(0.0, min(1.0, float(base_volume)))
@@ -166,11 +170,16 @@ class TestPlayer(QObject):
         self._opacity_points = [list(p) for p in opacity_points]
         self._sections_cfg = [CueSection(**s.to_dict()) for s in sections]
         self._is_video_cue = is_video
+        if loop_fade is not None:
+            self._loop_fade_sec = max(0.0, min(10.0, float(loop_fade)))
         self._last_emitted_opacity = None
         self._sequencer.configure(self._sections_cfg, self._start_ms / 1000.0, self._effective_end_sec())
         self._boundary_armed = True
         self._finished = False
-        self._apply_envelope_at(self._player.position() / 1000.0)
+        if apply_envelope:
+            self._apply_envelope_at(self._player.position() / 1000.0)
+        else:
+            self._show_base_opacity_for_cut()
         self._ensure_driver_timer()
 
     def hot_update_automation(
@@ -184,6 +193,8 @@ class TestPlayer(QObject):
         volume_points: Sequence[Sequence[float]] | None = None,
         opacity_points: Sequence[Sequence[float]] | None = None,
         sections: Sequence[CueSection] | None = None,
+        apply_envelope: bool = True,
+        loop_fade: float | None = None,
     ) -> None:
         """Update preview envelope/sections on the fly without stopping playback."""
         if base_volume is not None:
@@ -200,10 +211,15 @@ class TestPlayer(QObject):
             self._volume_points = [list(p) for p in volume_points]
         if opacity_points is not None:
             self._opacity_points = [list(p) for p in opacity_points]
+        if loop_fade is not None:
+            self._loop_fade_sec = max(0.0, min(10.0, float(loop_fade)))
         if sections is not None:
             self._sections_cfg = [CueSection(**s.to_dict()) for s in sections]
             self._refresh_sections()
-        self._apply_envelope_at(self._player.position() / 1000.0)
+        if apply_envelope:
+            self._apply_envelope_at(self._player.position() / 1000.0)
+        else:
+            self._show_base_opacity_for_cut()
         self._ensure_driver_timer()
 
     def _refresh_sections(self) -> None:
@@ -254,6 +270,7 @@ class TestPlayer(QObject):
             self._sequencer.active
             or self._fade_in_sec > 0
             or self._fade_out_sec > 0
+            or (self._is_looping and self._loop_fade_sec > 0)
             or self._volume_points
             or (self._is_video_cue and self._opacity_points)
             or self._end_ms is not None
@@ -266,11 +283,21 @@ class TestPlayer(QObject):
         elif not self.is_playing() or not self._needs_driver():
             self._driver_timer.stop()
 
-    def _apply_envelope_at(self, pos_sec: float) -> None:
+    def _loop_fade_terms(self) -> tuple[bool, bool, float, float]:
         looping_inf = self._is_looping and self._loop_count <= 0
         has_inf_sec = any(s.loops == 0 and not s.skip for s in self._sections_cfg)
-        allow_fo = (not looping_inf) and (not has_inf_sec)
         allow_fi = (self._current_loop_iteration == 0)
+        if self._is_looping and self._loop_fade_sec > 0.0 and not self._sequencer.active:
+            is_last_iter = self._loop_count > 0 and self._current_loop_iteration >= self._loop_count - 1
+            allow_fo = (not has_inf_sec) and is_last_iter
+            lfi = self._loop_fade_sec if self._current_loop_iteration > 0 else 0.0
+            lfo = self._loop_fade_sec if (not is_last_iter and not has_inf_sec) else 0.0
+            return allow_fi, allow_fo, lfi, lfo
+        allow_fo = (not looping_inf) and (not has_inf_sec)
+        return allow_fi, allow_fo, 0.0, 0.0
+
+    def _apply_envelope_at(self, pos_sec: float) -> None:
+        allow_fi, allow_fo, loop_fi, loop_fo = self._loop_fade_terms()
 
         if self._is_muted:
             self._audio.setMuted(True)
@@ -287,6 +314,8 @@ class TestPlayer(QObject):
                 points=self._volume_points,
                 base_level=self._base_volume,
                 apply_fade_out_at_end=allow_fo,
+                loop_fade_in=loop_fi,
+                loop_fade_out=loop_fo,
             )
             self._audio.setMuted(False)
             self._audio.setVolume(self._preview_volume * gain)
@@ -304,6 +333,8 @@ class TestPlayer(QObject):
                 points=self._opacity_points,
                 base_level=self._base_opacity,
                 apply_fade_out_at_end=allow_fo,
+                loop_fade_in=loop_fi,
+                loop_fade_out=loop_fo,
             )
             if self._last_emitted_opacity is None or abs(op - self._last_emitted_opacity) >= 0.004:
                 self._last_emitted_opacity = op
@@ -337,11 +368,11 @@ class TestPlayer(QObject):
 
         if self._end_ms is not None and pos_ms >= self._end_ms - 18:
             if self._is_looping:
-                if self._loop_count > 0:
-                    self._current_loop_iteration += 1
-                    if self._current_loop_iteration >= self._loop_count:
-                        self._handle_eof()
-                        return
+                self._current_loop_iteration += 1
+                if self._loop_count > 0 and self._current_loop_iteration >= self._loop_count:
+                    self._handle_eof()
+                    return
+                self._last_loop_pos_ms = self._start_ms
                 self._player.setPosition(self._start_ms)
                 self._boundary_armed = False
             else:
@@ -377,6 +408,10 @@ class TestPlayer(QObject):
     def _on_position_changed(self, pos_ms: int) -> None:
         if self._player.playbackState() == QMediaPlayer.PlaybackState.StoppedState:
             return
+        if self._is_looping and not self._sequencer.active and self._end_ms is None:
+            if self._last_loop_pos_ms > 250 and pos_ms < self._last_loop_pos_ms - 250:
+                self._current_loop_iteration += 1
+            self._last_loop_pos_ms = pos_ms
         pos_sec = pos_ms / 1000.0
         self.signals.position_changed.emit(pos_sec)
         self._check_boundaries(pos_ms)
@@ -434,6 +469,7 @@ class TestPlayer(QObject):
             self._end_ms = int(end * 1000) if (end is not None and end > 0) else None
             self._duration_sec = 0.0
             self._current_loop_iteration = 0
+            self._last_loop_pos_ms = 0
             self._last_emitted_opacity = None
             self._boundary_armed = True
             self._finished = False
@@ -446,9 +482,12 @@ class TestPlayer(QObject):
             self._sequencer.configure([], 0.0, 0.0)
 
             url = QUrl.fromLocalFile(file_path)
+            same_source = self._player.source() == url
             self._player.setSource(url)
             if self._start_ms > 0:
                 self._player.setPosition(self._start_ms)
+            elif same_source and pause and self._player.position() > 0:
+                self._player.setPosition(0)
 
             if pause:
                 self._player.pause()
@@ -520,11 +559,21 @@ class TestPlayer(QObject):
         except Exception as exc:
             logger.error("[TEST] stop() failed: %s", exc, exc_info=True)
 
-    def seek(self, position: float) -> None:
+    def _show_base_opacity_for_cut(self) -> None:
+        """Keep the preview frame visible (ignoring fade-in/fade-out at exact cut edges)."""
+        if self._is_video_cue and self._opacity_cb is not None and not self.is_idle():
+            op = max(0.0, min(1.0, float(self._base_opacity)))
+            if self._last_emitted_opacity is None or abs(op - self._last_emitted_opacity) >= 0.004:
+                self._last_emitted_opacity = op
+                self._opacity_cb(op)
+
+    def seek(self, position: float, *, apply_envelope: bool = True) -> None:
         """Move the preview to *position* seconds, re-applying the envelope.
 
         Scrubbing into a skipped section snaps forward to the next playable one,
         exactly like the live engine, so the preview never contradicts the show.
+        When *apply_envelope* is ``False`` (used while placing IN/OUT cuts), the
+        cut frame stays visible at base opacity instead of fading to black.
         """
         self._enforce_mute()
         try:
@@ -544,17 +593,23 @@ class TestPlayer(QObject):
             ):
                 self._player.pause()
             self._player.setPosition(pos_ms)
-            self._apply_envelope_at(pos_ms / 1000.0)
+            if apply_envelope:
+                self._apply_envelope_at(pos_ms / 1000.0)
+            else:
+                self._show_base_opacity_for_cut()
         except Exception as exc:
             logger.error("[TEST] seek() failed: %s", exc, exc_info=True)
 
-    def set_loop(self, loop: bool, loop_count: int = 0) -> None:
+    def set_loop(self, loop: bool, loop_count: int = 0, loop_fade: float | None = None) -> None:
         """Enable/disable preview looping (0 iterations means infinite)."""
         self._enforce_mute()
         try:
             self._is_looping = loop
             self._loop_count = loop_count
+            if loop_fade is not None:
+                self._loop_fade_sec = max(0.0, min(10.0, float(loop_fade)))
             self._current_loop_iteration = 0
+            self._last_loop_pos_ms = 0
             if self._sequencer.active:
                 self._player.setLoops(QMediaPlayer.Loops.Once)
                 return
@@ -564,6 +619,7 @@ class TestPlayer(QObject):
                 self._player.setLoops(QMediaPlayer.Loops.Infinite)
             else:
                 self._player.setLoops(loop_count)
+            self._ensure_driver_timer()
         except Exception as exc:
             logger.error("[TEST] set_loop() failed: %s", exc)
 
@@ -598,12 +654,18 @@ class TestPlayer(QObject):
         self._boundary_armed = True
         self._finished = False
         if seek_to_start:
+            if (
+                self._player.playbackState() == QMediaPlayer.PlaybackState.StoppedState
+                and self._player.source().isValid()
+            ):
+                self._player.pause()
             target = (
                 int(round(self._sequencer.active_start_sec() * 1000))
                 if self._sequencer.active
                 else self._start_ms
             )
             self._player.setPosition(target)
+            self._show_base_opacity_for_cut()
 
     def shutdown(self) -> None:
         """Stop the rehearsal timers and the underlying player (idempotent)."""

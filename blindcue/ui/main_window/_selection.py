@@ -68,10 +68,12 @@ class _SelectionMixin:
                 if cue.media_type == MediaType.IMAGE:
                     dur_img = cue.hold_time if cue.hold_time > 0 else cue.image_timeline_sec
                     self._active_test_duration = dur_img
+                    self._inspector.set_media_duration(dur_img)
                     self._sync_timeline_for_cue(cue)
                     self.set_waveform_playhead_seconds(0.0, dur_img, "PRE-VIZ")
                 else:
                     self._active_test_duration = 0.0
+                    self._inspector.set_media_duration(0.0)
                     self.set_waveform_playhead_seconds(None, 0.0)
                 if cue.media_type == MediaType.VIDEO:
                     self._preview_monitor.clear_video_frame()

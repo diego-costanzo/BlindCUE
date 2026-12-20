@@ -90,7 +90,9 @@ if sys.platform.startswith("linux") and not os.environ.get("QT_QPA_PLATFORM"):
 # GIL and Wayland-EGL deadlocks.
 os.environ.setdefault("QSG_RENDER_LOOP", "basic")
 
-from PySide6.QtCore import QStandardPaths, QTimer
+from collections import OrderedDict
+
+from PySide6.QtCore import QObject, QStandardPaths, Qt, QThreadPool, QTimer, Slot
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -110,6 +112,7 @@ from engine.player_test import TestPlayer
 from engine.show_engine import ShowEngine
 from engine.show_scheduler import ScheduledWindow, ShowScheduler
 from engine.sleep_inhibitor import SleepInhibitor
+from engine.video_preview_frame import PreviewFrameProbe
 from models.cue import (
     ACTION_CHECKLIST,
     ACTION_FADE,
@@ -492,7 +495,13 @@ def main() -> int:
     video_budget_timer.timeout.connect(_refresh_video_budget_hint)
     video_budget_timer.start()
 
-    def _apply_cue_automation(player, cue: Cue, *, hot: bool = False) -> None:
+    def _apply_cue_automation(
+        player,
+        cue: Cue,
+        *,
+        hot: bool = False,
+        apply_envelope: bool = True,
+    ) -> None:
         effective_vol = cue.volume
         is_jam = getattr(main_win, "_jam_mode_active", False)
         if (getattr(cue, "normalize_audio", False) or is_jam) and getattr(cue, "auto_gain_db", 0.0) != 0.0:
@@ -508,7 +517,10 @@ def main() -> int:
             volume_points=cue.volume_points,
             opacity_points=cue.opacity_points,
             sections=cue.sections,
+            loop_fade=getattr(cue, "loop_fade", 0.0),
         )
+        if isinstance(player, TestPlayer):
+            kwargs["apply_envelope"] = apply_envelope
         if hot:
             player.hot_update_automation(**kwargs)
         else:
@@ -792,7 +804,7 @@ def main() -> int:
                     lp.set_scale(cue.scale)
                     lp.set_crop(cue.crop)
                     _apply_cue_automation(lp, cue, hot=False)
-                    lp.set_loop(cue.loop, cue.loop_count)
+                    lp.set_loop(cue.loop, cue.loop_count, loop_fade=getattr(cue, "loop_fade", 0.0))
                     lp.play()
                     logger.info("[MAIN] Video cue fired to live L%d: %s", layer, cue)
 
@@ -806,7 +818,7 @@ def main() -> int:
                         end=cue.out_point,
                     )
                     _apply_cue_automation(lp, cue, hot=False)
-                    lp.set_loop(cue.loop, cue.loop_count)
+                    lp.set_loop(cue.loop, cue.loop_count, loop_fade=getattr(cue, "loop_fade", 0.0))
                     lp.play()
                     logger.info("[MAIN] Audio cue fired to live L%d: %s", layer, cue)
 
@@ -1196,7 +1208,8 @@ def main() -> int:
     def _on_live_automation_updated(cue: Cue) -> None:
         """Hot-refresh fades, envelope keyframes, and sections on active Live/Test players."""
         if test_player is not None and main_win._selected_cue() is cue and cue.media_type in (MediaType.VIDEO, MediaType.AUDIO):
-            _apply_cue_automation(test_player, cue, hot=True)
+            keep_preview_visible = test_player.is_playing() or preview_manual_position
+            _apply_cue_automation(test_player, cue, hot=True, apply_envelope=keep_preview_visible)
         for l_idx, active_c in list(active_live_cues.items()):
             if active_c.cue_id == cue.cue_id:
                 if cue.media_type in (MediaType.VIDEO, MediaType.AUDIO) and l_idx in live_players:
@@ -1492,8 +1505,10 @@ def main() -> int:
                     _cue_window(cue).set_layer_opacity(cue.layer, cue.opacity)
 
         def _on_preview_seek(sec: float) -> None:
-            nonlocal preview_manual_position
+            nonlocal preview_manual_position, preview_probe_gen
             preview_manual_position = True
+            preview_probe_gen += 1
+            main_win._preview_monitor.clear_awaiting_initial_frame()
             test_player.seek(sec)
             main_win.set_preview_time(sec, test_duration)
             if test_duration > 0:
@@ -1506,26 +1521,116 @@ def main() -> int:
         def _on_test_error(msg: str) -> None:
             logger.warning("[MAIN] Pre-Viz error notice: %s", msg)
             main_win._status_label.setText(f"Avviso Pre-Viz: {msg}")
+            sel = main_win._selected_cue()
+            if (
+                sel is not None
+                and sel.media_type == MediaType.VIDEO
+                and main_win._preview_monitor.current_video_frame() is None
+            ):
+                main_win._preview_monitor.set_media_missing(True)
 
         test_player.signals.error_occurred.connect(_on_test_error)
 
+        preview_probe_gen = 0
+        visible_frame_cache: OrderedDict[tuple[str, float, float], tuple[object, float] | None] = OrderedDict()
+        active_preview_probes: dict[int, object] = {}
+
+        def _cache_key_for_video(file_path: str, start_sec: float) -> tuple[str, float, float]:
+            abs_p = os.path.abspath(file_path)
+            try:
+                mtime = os.path.getmtime(abs_p)
+            except OSError:
+                mtime = 0.0
+            return (abs_p, mtime, round(max(0.0, float(start_sec)), 2))
+
+        class _PreviewProbeReceiver(QObject):
+            @Slot(int, str, float, object, float)
+            def on_ready(self, gen: int, abs_path: str, start_sec: float, img, offset_sec: float) -> None:
+                active_preview_probes.pop(gen, None)
+                key = _cache_key_for_video(abs_path, start_sec)
+                visible_frame_cache[key] = (img, offset_sec) if img is not None else None
+                visible_frame_cache.move_to_end(key)
+                while len(visible_frame_cache) > 32:
+                    visible_frame_cache.popitem(last=False)
+
+                if gen != preview_probe_gen or img is None:
+                    return
+                if test_player.is_playing() or preview_manual_position:
+                    return
+                sel = main_win._selected_cue()
+                if (
+                    sel is None
+                    or sel.media_type != MediaType.VIDEO
+                    or os.path.abspath(sel.file_path) != abs_path
+                    or round(max(0.0, float(sel.in_point)), 2) != round(max(0.0, float(start_sec)), 2)
+                ):
+                    return
+                main_win._preview_monitor.show_preview_fallback_frame(img, offset_sec)
+
+        preview_probe_receiver = _PreviewProbeReceiver(main_win)
+
+        def _on_black_initial_frame(_img) -> None:
+            if test_player.is_playing() or preview_manual_position:
+                return
+            sel = main_win._selected_cue()
+            if sel is None or sel.media_type != MediaType.VIDEO or not sel.file_path or not os.path.isfile(sel.file_path):
+                return
+            abs_p = os.path.abspath(sel.file_path)
+            start_sec = max(0.0, float(sel.in_point))
+            key = _cache_key_for_video(abs_p, start_sec)
+            if key in visible_frame_cache:
+                visible_frame_cache.move_to_end(key)
+                cached = visible_frame_cache[key]
+                if cached is not None:
+                    cached_img, cached_offset = cached
+                    main_win._preview_monitor.show_preview_fallback_frame(cached_img, cached_offset)
+                return
+            gen = preview_probe_gen
+            probe = PreviewFrameProbe(gen, abs_p, start_sec)
+            active_preview_probes[gen] = probe.signals
+            probe.signals.ready.connect(
+                preview_probe_receiver.on_ready,
+                Qt.ConnectionType.QueuedConnection,
+            )
+            QThreadPool.globalInstance().start(probe)
+
+        main_win._preview_monitor.black_initial_frame_detected.connect(_on_black_initial_frame)
+
         def _on_preview_in_out(start: float, end, seek_to_start: bool = True) -> None:
-            """Update IN/OUT bounds on TestPlayer; seek only when IN itself changed."""
+            """Update IN/OUT bounds on TestPlayer; seek to IN when requested."""
+            nonlocal preview_manual_position, preview_probe_gen
             if test_player is not None:
+                if seek_to_start:
+                    preview_manual_position = True
+                    preview_probe_gen += 1
+                    main_win._preview_monitor.clear_awaiting_initial_frame()
                 test_player.set_in_out(start, end, seek_to_start=seek_to_start)
                 if seek_to_start:
                     main_win.set_preview_time(start, test_duration)
                     if test_duration > 0:
                         main_win.set_waveform_playhead_seconds(start, test_duration, "PRE-VIZ")
 
+        def _on_preview_cut_seek(sec: float) -> None:
+            """Show the exact video frame while dragging IN or OUT (ignoring fade-to-black)."""
+            nonlocal preview_manual_position, preview_probe_gen
+            preview_manual_position = True
+            preview_probe_gen += 1
+            main_win._preview_monitor.clear_awaiting_initial_frame()
+            test_player.seek(sec, apply_envelope=False)
+            main_win.set_preview_time(sec, test_duration)
+            if test_duration > 0:
+                main_win.set_waveform_playhead_seconds(sec, test_duration, "PRE-VIZ")
+
         main_win.preview_in_out_changed.connect(_on_preview_in_out)
         main_win.preview_seek_requested.connect(_on_preview_seek)
+        main_win.preview_cut_seek_requested.connect(_on_preview_cut_seek)
 
         def _on_cue_preview_requested(cue) -> None:
-            nonlocal test_duration, preview_manual_position
+            nonlocal test_duration, preview_manual_position, preview_probe_gen
             try:
                 test_duration = 0.0
                 preview_manual_position = False
+                preview_probe_gen += 1
                 main_win.set_preview_time(0.0, 0.0)
                 main_win.set_preview_audio_playing(False)
                 if cue.media_type in (MediaType.VIDEO, MediaType.AUDIO):
@@ -1541,23 +1646,36 @@ def main() -> int:
                         test_duration = known_dur
                         main_win.update_waveform_duration(known_dur)
                 if cue.media_type == MediaType.VIDEO:
-                    # Load video paused at in_point so first frame appears in preview
-                    main_win.show_preview_video(
-                        scale=cue.scale, crop=cue.crop,
-                        pos_x=cue.position_x, pos_y=cue.position_y,
-                        opacity=cue.opacity, aspect_ratio=cue.aspect_ratio,
-                        rotation=cue.rotation,
-                    )
-                    test_player.load(cue.file_path, start=cue.in_point, end=cue.out_point, pause=True)
-                    _apply_cue_automation(test_player, cue, hot=False)
-                    test_player.set_aspect_ratio(cue.aspect_ratio)
-                    test_player.set_scale(cue.scale)
-                    test_player.set_crop(cue.crop)
+                    # Load video paused at in_point so first frame appears in preview.
+                    # Keep base opacity (ignore fade-in/fade-out envelope) until Play/scrub.
+                    if not cue.file_path or not os.path.isfile(cue.file_path):
+                        test_player.stop()
+                        main_win.show_preview_video(
+                            scale=cue.scale, crop=cue.crop,
+                            pos_x=cue.position_x, pos_y=cue.position_y,
+                            opacity=cue.opacity, aspect_ratio=cue.aspect_ratio,
+                            rotation=cue.rotation, missing=True,
+                        )
+                    else:
+                        main_win.show_preview_video(
+                            scale=cue.scale, crop=cue.crop,
+                            pos_x=cue.position_x, pos_y=cue.position_y,
+                            opacity=cue.opacity, aspect_ratio=cue.aspect_ratio,
+                            rotation=cue.rotation,
+                        )
+                        test_player.load(cue.file_path, start=cue.in_point, end=cue.out_point, pause=True)
+                        _apply_cue_automation(test_player, cue, hot=False, apply_envelope=False)
+                        test_player.set_aspect_ratio(cue.aspect_ratio)
+                        test_player.set_scale(cue.scale)
+                        test_player.set_crop(cue.crop)
                 elif cue.media_type == MediaType.AUDIO:
                     # Load audio paused at in_point to extract duration immediately
                     main_win.show_preview_audio()
-                    test_player.load(cue.file_path, start=cue.in_point, end=cue.out_point, pause=True)
-                    _apply_cue_automation(test_player, cue, hot=False)
+                    if not cue.file_path or not os.path.isfile(cue.file_path):
+                        test_player.stop()
+                    else:
+                        test_player.load(cue.file_path, start=cue.in_point, end=cue.out_point, pause=True)
+                        _apply_cue_automation(test_player, cue, hot=False)
                 elif cue.media_type == MediaType.IMAGE:
                     test_player.stop()
                     main_win.show_preview_image(
@@ -1569,13 +1687,16 @@ def main() -> int:
                     )
                     dur_img = cue.hold_time if cue.hold_time > 0 else cue.image_timeline_sec
                     main_win.set_preview_time(0.0, dur_img)
+                else:
+                    test_player.stop()
+                    main_win.clear_preview()
             except Exception as exc:
                 logger.error("[MAIN] Cue preview request failed: %s", exc)
 
         main_win.cue_preview_requested.connect(_on_cue_preview_requested)
 
         def _test_play_selected(mw: MainWindow, tp: TestPlayer) -> None:
-            nonlocal preview_manual_position
+            nonlocal preview_manual_position, preview_probe_gen
             cue = mw._selected_cue()
             if cue is None or not cue.media_type.has_file:
                 return  # groups and action cues have nothing to rehearse here
@@ -1585,6 +1706,8 @@ def main() -> int:
                 return
             try:
                 preview_manual_position = True
+                preview_probe_gen += 1
+                mw._preview_monitor.clear_awaiting_initial_frame()
                 if cue.media_type == MediaType.VIDEO:
                     mw.show_preview_video(
                         scale=cue.scale, crop=cue.crop,
@@ -1599,7 +1722,7 @@ def main() -> int:
                 # If paused, apply latest automation & loop and resume directly from current playhead!
                 if tp.is_paused() and not tp.is_idle():
                     _apply_cue_automation(tp, cue, hot=True)
-                    tp.set_loop(cue.loop, cue.loop_count)
+                    tp.set_loop(cue.loop, cue.loop_count, loop_fade=getattr(cue, "loop_fade", 0.0))
                     tp.play()
                     return
                 tp.load(cue.file_path, start=cue.in_point, end=cue.out_point)
@@ -1607,7 +1730,7 @@ def main() -> int:
                 tp.set_aspect_ratio(cue.aspect_ratio)
                 tp.set_scale(cue.scale)
                 tp.set_crop(cue.crop)
-                tp.set_loop(cue.loop, cue.loop_count)
+                tp.set_loop(cue.loop, cue.loop_count, loop_fade=getattr(cue, "loop_fade", 0.0))
                 tp.play()
                 logger.info("[MAIN] Preview playing: %s", cue.file_path)
             except Exception as exc:

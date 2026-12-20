@@ -73,6 +73,7 @@ class MainWindow(
     preview_mute_toggled = Signal(bool)                  # emits is_muted (True or False)
     preview_in_out_changed = Signal(float, object, bool) # emits in_sec, out_sec, seek_to_start
     preview_seek_requested = Signal(float)               # emits scrubbed playhead position in seconds
+    preview_cut_seek_requested = Signal(float)           # emits IN/OUT position to show exact cut frame
     live_volume_changed = Signal(int)                    # emits volume 0-100
     live_automation_updated = Signal(object)             # emits edited Cue to refresh active players
     section_jump_requested = Signal(object, int, bool)   # emits (Cue, section_idx, is_live_jump)

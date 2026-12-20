@@ -57,7 +57,7 @@ gruppo <code>GRP</code>, azione <code>ACT</code>; le didascalie hanno l'icona �
 <li><b>Il grande pulsante verde GO</b> – lancia la cue successiva (come <kbd>Spazio</kbd>).</li>
 <li><b>Ispettore cue (colonna destra)</b> – tutte le impostazioni della cue selezionata, nelle schede
 <b>Cue · Tempi</b>, <b>Video · Foto</b>, <b>Audio</b>.</li>
-<li><b>Forma d'Onda e Automazioni (in basso a sinistra)</b> – l'onda sonora con i punti IN/OUT,
+<li><b>Timeline - Tagli e Automazioni (in basso a sinistra)</b> – onda sonora (o linea piatta per i video senza audio) con punti IN/OUT e durata sempre visibili,
 la curva del volume e le sezioni.</li>
 <li><b>Live Output Status (in basso al centro)</b> – cosa sta andando sui layer 1–3, con i pulsanti
 <b>Fade Out</b> e <b>Master Blackout</b>.</li>
@@ -244,21 +244,30 @@ si vedono subito sul proiettore. Usalo per sistemare l'immagine in prova;
 <b>durante lo spettacolo tienilo spento</b>.</li>
 </ul>
 <h3>Curve nel tempo (automazione)</h3>
-<p>Nel pannello <b>Forma d'Onda</b> scegli <b>Volume</b> oppure <b>Opacità</b> e fai clic sulla linea
+<p>Nel pannello <b>Timeline - Tagli e Automazioni</b> scegli <b>Volume</b> oppure <b>Opacità</b> e fai clic sulla linea
 per aggiungere punti – per esempio abbassa la musica durante un dialogo e rialzala dopo.
-<b>Reset Punti</b> cancella la curva.</p>
+<b>Reset Punti</b> cancella la curva. Anche i <b>video senza audio</b> mostrano una linea piatta virtuale
+che mantiene attivi tagli IN/OUT, fade, opacità, zoom e sezioni.</p>
 
 <!-- ================================================================== -->
-<h2><a name="audio"></a>6. Audio: volume, tagli, loop, livellamento</h2>
+<h2><a name="audio"></a>6. Audio e Video: volume, tagli, loop, livellamento</h2>
 <p><img src="img/it/06_list_audio.png" width="760" height="404"></p>
 <ul>
 <li><b>Volume</b> – cursore 0–100% (scheda <b>Audio</b>).</li>
-<li><b>Taglio IN / OUT</b> – da dove a dove suonare il brano.
-Il modo più comodo: nel pannello Forma d'Onda fai clic su un punto dell'onda, poi
+<li><b>Taglio IN / OUT</b> – da dove a dove suonare il brano o il video. I limiti di IN e OUT rispettano
+sempre la <b>durata reale</b> del file (<code>0 s = Fine File</code> per OUT) e i valori <b>IN / OUT / Dur</b>
+restano sempre visibili nella barra della <b>Timeline - Tagli e Automazioni</b>. Trascinando le testine
+o modificando i valori, l'anteprima mostra subito il fotogramma esatto del taglio senza oscurarsi per i fade.
+Il modo più comodo: fai clic su un punto della Timeline, poi
 <b>IN Testina</b> (<kbd>I</kbd>) oppure <b>OUT Testina</b> (<kbd>O</kbd>).
-<b>Reset IN/OUT</b> ripristina il file intero. I video si tagliano allo stesso modo.</li>
-<li><b>Ripeti cue in loop</b> – spunta e scegli il numero di ripetizioni oppure "infinito"
-(per esempio la musica di sottofondo durante l'intervallo).</li>
+<b>Reset IN/OUT</b> ripristina il file intero.</li>
+<li><b>Anteprima intelligente al click</b> – se un video inizia sul nero (es. fade-in già nel file),
+l'anteprima mostra in sola lettura il primo fotogramma visibile con un piccolo badge
+<i>ANTEPRIMA · +Xs (IN nero)</i>, senza cambiare il punto IN né il proiettore.</li>
+<li><b>Ripeti in loop (Audio &amp; Video)</b> – spunta e scegli il numero di ripetizioni oppure "infinito"
+(musica di sottofondo, sfondi video, texture animate). Con <b>Fade anello</b> (<code>0.0–10.0 s</code>,
+<code>0 s = Off</code>) aggiungi una dissolvenza morbida automatica in uscita a fine giro e in entrata
+al giro successivo (volume audio e opacità video) per chiudere l'anello senza stacchi o scatti.</li>
 <li><b>Dividi</b> – divide il file in sezioni A, B, C… (per esempio strofa / ritornello). Ogni sezione
 può ripetersi; <b>Esci Loop</b> passa alla successiva.</li>
 <li><b>Livellamento (EBU R128)</b>: <b>Analizza</b> misura il volume percepito del brano e

@@ -49,13 +49,16 @@ class _InspectorMixin:
 
         anchor_row, anchor = self._anchor_row_and_cue()
         if anchor is not None:
-            if field_key in ("in_point", "out_point", "volume", "opacity", "fade_in", "fade_out", "hold_time"):
+            if field_key in ("in_point", "out_point", "volume", "opacity", "fade_in", "fade_out", "hold_time", "loop"):
                 self._sync_timeline_for_cue(anchor)
                 self.live_automation_updated.emit(anchor)
             if field_key in ("in_point", "out_point"):
-                self.preview_in_out_changed.emit(
-                    anchor.in_point, anchor.out_point, field_key == "in_point"
-                )
+                self.preview_in_out_changed.emit(anchor.in_point, anchor.out_point, False)
+                if field_key == "in_point":
+                    if anchor.media_type in (MediaType.VIDEO, MediaType.AUDIO):
+                        self.preview_cut_seek_requested.emit(float(anchor.in_point))
+                else:
+                    self._emit_out_cut_preview(anchor)
             if field_key == "volume":
                 self.live_volume_changed.emit(self._inspector.slider_volume.value())
             if anchor.media_type in (MediaType.VIDEO, MediaType.IMAGE):
@@ -97,6 +100,8 @@ class _InspectorMixin:
             self.preview_in_out_changed.emit(
                 cue.in_point, cue.out_point, cue.in_point != prev_in
             )
+            if cue.out_point != prev_out and cue.in_point == prev_in:
+                self._emit_out_cut_preview(cue)
 
     @Slot(float, float)
     def _on_preview_position_changed(self, pos_x: float, pos_y: float) -> None:
@@ -150,6 +155,15 @@ class _InspectorMixin:
         if self._live_mirror_active:
             self._mirror_active_cue_to_live()
 
+    def _emit_out_cut_preview(self, cue: Cue) -> None:
+        """Ask the preview player to show the exact OUT frame (or end of file)."""
+        if cue.media_type not in (MediaType.VIDEO, MediaType.AUDIO):
+            return
+        if cue.out_point is not None and cue.out_point > 0:
+            self.preview_cut_seek_requested.emit(float(cue.out_point))
+        elif self._active_test_duration > 0:
+            self.preview_cut_seek_requested.emit(float(self._active_test_duration))
+
     def _commit_waveform_in(
         self, new_in: float, *, clear_conflicting_out: bool = False, seek_preview: bool = True
     ) -> None:
@@ -157,35 +171,54 @@ class _InspectorMixin:
         if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
             return
         rounded_in = round(max(0.0, new_in), 2)
+        dur = self._active_test_duration
+        if dur > 0:
+            max_in = max(0.0, round(dur - 0.05, 2)) if dur > 0.05 else round(dur, 2)
+            rounded_in = min(max_in, rounded_in)
         for cue in sel_cues:
             cue.in_point = rounded_in
             if cue.out_point is not None and cue.out_point <= rounded_in + 0.04:
-                cue.out_point = None if clear_conflicting_out else round(rounded_in + 0.05, 2)
+                bumped = round(rounded_in + 0.05, 2)
+                if clear_conflicting_out or (dur > 0 and bumped >= dur):
+                    cue.out_point = None
+                else:
+                    cue.out_point = bumped
         anchor = self._selected_cue()
         if anchor:
             self._inspector.set_in_silent(anchor.in_point)
             self._inspector.set_out_silent(anchor.out_point or 0.0)
             self._update_waveform_markers(anchor)
-            self.preview_in_out_changed.emit(anchor.in_point, anchor.out_point, seek_preview)
+            self.preview_in_out_changed.emit(anchor.in_point, anchor.out_point, False)
+            if seek_preview and anchor.media_type in (MediaType.VIDEO, MediaType.AUDIO):
+                self.preview_cut_seek_requested.emit(float(anchor.in_point))
         self._schedule_undo_point()
         self._mark_modified(True)
 
-    def _commit_waveform_out(self, new_out: float | None) -> float | None:
+    def _commit_waveform_out(self, new_out: float | None, *, seek_preview: bool = True) -> float | None:
         sel_cues = self._selected_cues()
         if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
             return None
+        dur = self._active_test_duration
         for cue in sel_cues:
             if new_out is None or new_out <= 0.0:
                 cue.out_point = None
-            elif new_out <= cue.in_point + 0.04:
-                cue.out_point = round(cue.in_point + 0.05, 2)
             else:
-                cue.out_point = round(new_out, 2)
+                clamped_out = min(round(dur, 2), round(new_out, 2)) if dur > 0 else round(new_out, 2)
+                if clamped_out <= cue.in_point + 0.04:
+                    bumped = round(cue.in_point + 0.05, 2)
+                    if dur > 0 and bumped >= dur:
+                        cue.out_point = None
+                    else:
+                        cue.out_point = bumped
+                else:
+                    cue.out_point = clamped_out
         anchor = self._selected_cue()
         if anchor:
             self._inspector.set_out_silent(anchor.out_point or 0.0)
             self._update_waveform_markers(anchor)
             self.preview_in_out_changed.emit(anchor.in_point, anchor.out_point, False)
+            if seek_preview:
+                self._emit_out_cut_preview(anchor)
         self._schedule_undo_point()
         self._mark_modified(True)
         return anchor.out_point if anchor else None
@@ -255,16 +288,16 @@ class _InspectorMixin:
         if cue is None or cue.media_type not in (MediaType.VIDEO, MediaType.AUDIO) or dur <= 0 or playhead_sec is None:
             return
         if playhead_sec >= dur - 0.05:
-            applied = self._commit_waveform_out(None)
+            applied = self._commit_waveform_out(None, seek_preview=False)
             self._status_label.setText("Punto OUT impostato sulla fine del file (Fine)")
         elif playhead_sec <= cue.in_point + 0.04:
             target_out = round(min(dur, cue.in_point + 0.05), 2)
-            applied = self._commit_waveform_out(target_out)
+            applied = self._commit_waveform_out(target_out, seek_preview=False)
             self._status_label.setText(
                 f"Testina prima di IN: OUT impostato al minimo ({applied:.2f}s)" if applied else "OUT aggiornato"
             )
         else:
-            applied = self._commit_waveform_out(round(playhead_sec, 2))
+            applied = self._commit_waveform_out(round(playhead_sec, 2), seek_preview=False)
             self._status_label.setText(
                 f"Punto OUT spostato sulla testina: {applied:.2f}s" if applied else "OUT aggiornato"
             )

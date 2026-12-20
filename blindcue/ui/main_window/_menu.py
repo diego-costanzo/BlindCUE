@@ -451,6 +451,7 @@ class _MenuMixin:
         self._chk_loop = insp.chk_loop
         self._combo_loop_mode = insp.combo_loop_mode
         self._spin_loop_count = insp.spin_loop_count
+        self._spin_loop_fade = insp.spin_loop_fade
         self._combo_aspect = insp.combo_aspect
         self._spin_in = insp.spin_in
         self._spin_out = insp.spin_out

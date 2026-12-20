@@ -220,7 +220,10 @@ sostituire.
 - Modalità di avanzamento: **manuale**, **auto-follow**, **simultanea**.
 - Gruppi con cinque modalità: **simultaneo**, **sequenziale**, **passo-passo**, **random**, **loop**.
 - **Studio Timeline** multi-traccia per comporre visivamente le scene su 3 layer.
+- **Timeline - Tagli e Automazioni** per singola cue con indicatori `IN` / `OUT` / `Dur` sempre visibili, traccia lineare virtuale anche per i **video senza audio**, limiti `IN`/`OUT` vincolati alla durata reale del media e anteprima istantanea del fotogramma esatto mentre trascini o modifichi sia `IN` sia `OUT`.
+- **Anteprima Pre-Viz affidabile**: se un video inizia sul nero (es. fade-in già nel file), mostra in sola lettura e in background il primo fotogramma utile con badge `ANTEPRIMA · +Xs (IN nero)`, senza modificare il punto `IN` né il Live Mirror; segnala in modo esplicito file mancanti o illeggibili.
 - **Sezioni virtuali** (A/B/C…) con loop N volte o vamp infinito, salto e skip.
+- **Loop Audio & Video** con **Fade anello** opzionale (`0.0–10.0 s`, S-curve automatica in uscita/entrata ad ogni giro per chiudere l'anello senza scatti).
 - **Envelope** di volume e opacità a keyframe, con curve di fade logaritmiche, S-curve o lineari.
 
 ### Audio
