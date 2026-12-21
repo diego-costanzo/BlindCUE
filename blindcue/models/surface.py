@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from models.cue import _safe_float, _safe_int
+
 
 class SurfaceMode(str, Enum):
     """Mapping projection geometry mode."""
@@ -188,19 +190,24 @@ class SurfaceDefinition:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SurfaceDefinition:
         """Deserialize surface definition from dictionary."""
+        default_corners = [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+        ]
         raw_corners = data.get("corners")
-        if not raw_corners or len(raw_corners) != 4:
-            raw_corners = [
-                [0.0, 0.0],
-                [1.0, 0.0],
-                [1.0, 1.0],
-                [0.0, 1.0],
-            ]
+        if not isinstance(raw_corners, (list, tuple)) or len(raw_corners) != 4:
+            parsed_corners = [list(pt) for pt in default_corners]
         else:
-            raw_corners = [
-                [float(pt[0]), float(pt[1])]
-                for pt in raw_corners
-            ]
+            parsed_corners = []
+            for idx, pt in enumerate(raw_corners):
+                if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                    cx = _safe_float(pt[0], default_corners[idx][0], min_val=0.0, max_val=1.0)
+                    cy = _safe_float(pt[1], default_corners[idx][1], min_val=0.0, max_val=1.0)
+                    parsed_corners.append([cx, cy])
+                else:
+                    parsed_corners.append(list(default_corners[idx]))
 
         mode = data.get("mode", SurfaceMode.RECTANGLE.value)
         if mode not in (SurfaceMode.RECTANGLE.value, SurfaceMode.QUAD.value):
@@ -210,21 +217,21 @@ class SurfaceDefinition:
             surface_id=str(data.get("surface_id", DEFAULT_SURFACE_ID)),
             name=str(data.get("name", DEFAULT_SURFACE_NAME)),
             mode=mode,
-            x=max(0.0, min(1.0, float(data.get("x", 0.0)))),
-            y=max(0.0, min(1.0, float(data.get("y", 0.0)))),
-            w=max(0.01, min(1.0, float(data.get("w", 1.0)))),
-            h=max(0.01, min(1.0, float(data.get("h", 1.0)))),
-            corners=raw_corners,
+            x=_safe_float(data.get("x", 0.0), 0.0, min_val=0.0, max_val=1.0),
+            y=_safe_float(data.get("y", 0.0), 0.0, min_val=0.0, max_val=1.0),
+            w=_safe_float(data.get("w", 1.0), 1.0, min_val=0.01, max_val=1.0),
+            h=_safe_float(data.get("h", 1.0), 1.0, min_val=0.01, max_val=1.0),
+            corners=parsed_corners,
             color=str(data.get("color", "#00f0ff")),
-            blend_left=max(0.0, min(0.5, float(data.get("blend_left", 0.0)))),
-            blend_right=max(0.0, min(0.5, float(data.get("blend_right", 0.0)))),
+            blend_left=_safe_float(data.get("blend_left", 0.0), 0.0, min_val=0.0, max_val=0.5),
+            blend_right=_safe_float(data.get("blend_right", 0.0), 0.0, min_val=0.0, max_val=0.5),
             mask_type=str(data.get("mask_type", MaskType.NONE.value)),
             mask_invert=bool(data.get("mask_invert", False)),
-            mask_feather=int(data.get("mask_feather", 0)),
-            hole_x=max(0.0, min(1.0, float(data.get("hole_x", 0.25)))),
-            hole_y=max(0.0, min(1.0, float(data.get("hole_y", 0.25)))),
-            hole_w=max(0.01, min(1.0, float(data.get("hole_w", 0.50)))),
-            hole_h=max(0.01, min(1.0, float(data.get("hole_h", 0.50)))),
+            mask_feather=_safe_int(data.get("mask_feather", 0), 0, min_val=0, max_val=50),
+            hole_x=_safe_float(data.get("hole_x", 0.25), 0.25, min_val=0.0, max_val=1.0),
+            hole_y=_safe_float(data.get("hole_y", 0.25), 0.25, min_val=0.0, max_val=1.0),
+            hole_w=_safe_float(data.get("hole_w", 0.50), 0.50, min_val=0.01, max_val=1.0),
+            hole_h=_safe_float(data.get("hole_h", 0.50), 0.50, min_val=0.01, max_val=1.0),
             mask_image_path=data.get("mask_image_path"),
             mask_show_guide=bool(data.get("mask_show_guide", False)),
         )

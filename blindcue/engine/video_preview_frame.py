@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import shutil
 import subprocess
+import threading
 import time
 from typing import BinaryIO
 
@@ -251,6 +252,7 @@ def _run_single_frame_ffmpeg(
     at_sec: float,
     *,
     input_seek: bool,
+    timeout_sec: float = 2.0,
 ) -> QImage | None:
     safe_sec = max(0.0, float(at_sec))
     seek_args = ["-ss", f"{safe_sec:.3f}"]
@@ -299,6 +301,19 @@ def _run_single_frame_ffmpeg(
             "pipe:1",
         ]
     proc: subprocess.Popen[bytes] | None = None
+    timed_out = False
+
+    def _on_timeout() -> None:
+        nonlocal timed_out
+        timed_out = True
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+    timer = threading.Timer(max(0.05, float(timeout_sec)), _on_timeout)
+    timer.daemon = True
     try:
         proc = subprocess.Popen(
             cmd,
@@ -306,10 +321,11 @@ def _run_single_frame_ffmpeg(
             stderr=subprocess.DEVNULL,
             **child_process_kwargs(),
         )
+        timer.start()
         if proc.stdout is None:
             return None
         frame = _read_next_ppm(proc.stdout)
-        if frame is None:
+        if timed_out or frame is None:
             return None
         w, h, data = frame
         return _rgb24_to_qimage(w, h, data)
@@ -317,6 +333,7 @@ def _run_single_frame_ffmpeg(
         logger.debug("[PREVIEW_PROBE] extract_frame_at failed for %s @ %.2fs (input_seek=%s)", file_path, safe_sec, input_seek, exc_info=True)
         return None
     finally:
+        timer.cancel()
         if proc is not None:
             _reap_process(proc)
 
@@ -337,20 +354,38 @@ def extract_frame_at(
     the exact requested frame. Remembers files where fast input seek fails so
     subsequent IN/OUT drags skip the wasted first pass.
     """
-    _ = timeout_sec
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         return None
+    safe_timeout = max(0.05, float(timeout_sec))
+    deadline = time.monotonic() + safe_timeout
     abs_path = file_path
     if at_sec > 0.0 and abs_path not in _NO_FAST_SEEK_PATHS:
-        img = _run_single_frame_ffmpeg(ffmpeg, file_path, at_sec, input_seek=True)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            return None
+        img = _run_single_frame_ffmpeg(
+            ffmpeg, file_path, at_sec, input_seek=True, timeout_sec=remaining
+        )
         if img is not None:
             return img
+        if time.monotonic() >= deadline:
+            return None
         if len(_NO_FAST_SEEK_PATHS) < 64:
             _NO_FAST_SEEK_PATHS.add(abs_path)
     if at_sec > 0.0:
-        return _run_single_frame_ffmpeg(ffmpeg, file_path, at_sec, input_seek=False)
-    return _run_single_frame_ffmpeg(ffmpeg, file_path, 0.0, input_seek=True)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            return None
+        return _run_single_frame_ffmpeg(
+            ffmpeg, file_path, at_sec, input_seek=False, timeout_sec=remaining
+        )
+    remaining = deadline - time.monotonic()
+    if remaining <= 0.0:
+        return None
+    return _run_single_frame_ffmpeg(
+        ffmpeg, file_path, 0.0, input_seek=True, timeout_sec=remaining
+    )
 
 
 class ExactFrameProbe(QRunnable):

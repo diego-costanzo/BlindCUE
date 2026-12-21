@@ -51,19 +51,23 @@ class _WaveformWorkerMixin:
         try:
             analyzer = WaveformAnalyzer(cue.file_path, max(3200, self._waveform.width() * 6))
             self._active_analyzers.add(analyzer)
-            analyzer.signals.duration_ready.connect(
-                lambda path, dur: self._on_analyzer_duration(path, dur)
-            )
-            analyzer.signals.finished.connect(
-                lambda path, peaks, a=analyzer: self._on_analyzer_ready(a, path, peaks)
-            )
-            analyzer.signals.error.connect(
-                lambda path, msg, a=analyzer: self._on_analyzer_failed(a, path, msg)
-            )
+            analyzer.signals.duration_ready.connect(self._on_analyzer_duration)
+            analyzer.signals.finished.connect(self._on_analyzer_finished)
+            analyzer.signals.error.connect(self._on_analyzer_error)
             self._thread_pool.start(analyzer)
         except Exception as exc:
             logger.error("Waveform request failed: %s", exc)
 
+    def _discard_analyzer_for_path(self, path: str) -> None:
+        abs_path = os.path.abspath(path)
+        stale = [
+            a for a in self._active_analyzers
+            if os.path.abspath(a.file_path) == abs_path
+        ]
+        for a in stale:
+            self._active_analyzers.discard(a)
+
+    @Slot(str, float)
     def _on_analyzer_duration(self, path: str, dur_sec: float) -> None:
         """Apply the ffprobe duration when Qt never reports it for this cue."""
         cue = self._selected_cue()
@@ -75,8 +79,19 @@ class _WaveformWorkerMixin:
         if self._active_test_duration <= 0:
             self.update_waveform_duration(dur_sec)
 
+    @Slot(str, object)
+    def _on_analyzer_finished(self, path: str, peaks: object) -> None:
+        self._discard_analyzer_for_path(path)
+        self._on_analyzer_ready(None, path, peaks)
+
+    @Slot(str, str)
+    def _on_analyzer_error(self, path: str, msg: str) -> None:
+        self._discard_analyzer_for_path(path)
+        self._on_analyzer_failed(None, path, msg)
+
     def _on_analyzer_ready(self, analyzer, path: str, peaks: object) -> None:
-        self._active_analyzers.discard(analyzer)
+        if analyzer is not None:
+            self._active_analyzers.discard(analyzer)
         if isinstance(peaks, np.ndarray):
             self._ensure_silent_tracks().discard(os.path.abspath(path))
             self._cache_waveform(path, peaks)
@@ -92,7 +107,8 @@ class _WaveformWorkerMixin:
             self._waveform_cache.pop(next(iter(self._waveform_cache)))
 
     def _on_analyzer_failed(self, analyzer, path: str, msg: str) -> None:
-        self._active_analyzers.discard(analyzer)
+        if analyzer is not None:
+            self._active_analyzers.discard(analyzer)
         abs_path = os.path.abspath(path)
         cue = self._selected_cue()
         is_selected = cue is not None and cue.file_path and os.path.abspath(cue.file_path) == abs_path

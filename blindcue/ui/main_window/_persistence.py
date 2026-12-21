@@ -111,6 +111,7 @@ class _PersistenceMixin:
             for item in recovery.get("cues", []):
                 try:
                     cue = Cue.from_dict(item)
+                    self._ensure_text_cues_rendered([cue])
                     if not cue.media_type.has_file:
                         cue.status = CueStatus.LOADED
                     else:
@@ -305,10 +306,23 @@ class _PersistenceMixin:
             return
         self._open_project_file(file_path)
 
+    def _ensure_text_cues_rendered(self, cues: list[Cue]) -> None:
+        """Re-render cached PNGs for text cues whose image file is missing (GUI thread)."""
+        for cue in cues:
+            if cue.text_spec and not os.path.isfile(cue.file_path):
+                try:
+                    from engine.text_render import render_text_png
+                    cue.file_path = render_text_png(cue.text_spec)
+                    if os.path.isfile(cue.file_path):
+                        cue.status = CueStatus.LOADED
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Could not re-render text cue %s: %s", cue.cue_id, exc)
+
     def _open_project_file(self, file_path: str) -> None:
         """Load *file_path* into the window, restoring every project setting."""
         try:
             cues, current_idx, settings = self._project_manager.load_project(file_path)
+            self._ensure_text_cues_rendered(cues)
             if any(c.status == CueStatus.LIVE for c in self._cues) or bool(self._live_phase_tags):
                 self._on_panic()
             self._cues = cues
@@ -500,6 +514,11 @@ class _PersistenceMixin:
         app = QApplication.instance()
         if app is not None:
             app.removeEventFilter(self)
+            for sig in (app.focusWindowChanged, app.applicationStateChanged):
+                try:
+                    sig.disconnect(self._schedule_focus_check)
+                except (RuntimeError, TypeError):
+                    pass
         # Stop the periodic autosave, flush any debounced GO autosave, and wait
         # for any in-flight background write to finish, so a late worker cannot
         # overwrite the clean-exit marker and trigger a spurious crash-recovery

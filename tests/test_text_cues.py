@@ -75,6 +75,8 @@ def test_text_spec_is_saved_and_a_missing_image_is_recreated(tmp_path):
     data["file_path"] = str(tmp_path / "caption_missing.png")
     back = Cue.from_dict(data)
     assert back.text_spec == spec
+    from ui.main_window._persistence import _PersistenceMixin
+    _PersistenceMixin._ensure_text_cues_rendered(None, [back])  # type: ignore[arg-type]
     assert Path(back.file_path).is_file()
 
 
@@ -104,6 +106,8 @@ def test_default_font_is_cross_platform_and_legacy_json_font_is_preserved(tmp_pa
     }
     back = Cue.from_dict(legacy_data)
     assert back.text_spec["font"] == "Segoe UI"
+    from ui.main_window._persistence import _PersistenceMixin
+    _PersistenceMixin._ensure_text_cues_rendered(None, [back])  # type: ignore[arg-type]
     assert Path(back.file_path).is_file()
 
 

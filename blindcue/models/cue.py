@@ -339,7 +339,7 @@ def _safe_int(
         return default
     try:
         num = int(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     if min_val is not None:
         num = max(min_val, num)
@@ -751,7 +751,12 @@ class Cue:
                 else FollowMode.MANUAL.value
             ),
             color=_sanitize_hex_color(data.get("color", "")),
-            parent_id=data.get("parent_id"),
+            parent_id=(
+                _safe_int(data.get("parent_id"), -1)
+                if data.get("parent_id") is not None
+                and _safe_int(data.get("parent_id"), -1) >= 0
+                else None
+            ),
             group_mode=(
                 data.get("group_mode", GroupMode.STEP.value)
                 if data.get("group_mode", GroupMode.STEP.value) in _VALID_GROUP_MODES
@@ -780,7 +785,7 @@ class Cue:
             surface_id=str(data.get("surface_id", "default") or "default"),
             output_target=normalize_output_target(data.get("output_target", "A")),
             text_spec=dict(data.get("text_spec") or {}),
-            crossfade=max(0.0, float(data.get("crossfade", 0.0) or 0.0)),
+            crossfade=_safe_float(data.get("crossfade", 0.0), 0.0, min_val=0.0),
             action_spec=(
                 dict(data["action_spec"]) if isinstance(data.get("action_spec"), dict) else {}
             ),
@@ -791,14 +796,6 @@ class Cue:
             cls._id_counter = itertools.count(cue.cue_id + 1)
         if project_root is not None and cue.media_type.has_file:
             cue.resolve_media_path(project_root)
-        if cue.text_spec and not Path(cue.file_path).is_file():
-            # Text cues are re-creatable from their settings (e.g. a show
-            # opened on another computer without the cached caption image).
-            try:
-                from engine.text_render import render_text_png
-                cue.file_path = render_text_png(cue.text_spec)
-            except Exception as exc:  # pragma: no cover - needs Qt GUI
-                logger.warning("Could not re-render text cue %s: %s", cue.cue_id, exc)
         return cue
 
     # ── Helpers ───────────────────────────────────────────────────────

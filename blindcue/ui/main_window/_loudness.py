@@ -44,6 +44,10 @@ class _LoudnessMixin:
     def _ensure_loudness_state(self) -> None:
         if not hasattr(self, "_active_loudness_jobs"):
             self._active_loudness_jobs: dict[int, Any] = {}
+        if not hasattr(self, "_active_scan_job_ids"):
+            self._active_scan_job_ids: dict[str, int] = {}
+        if not hasattr(self, "_active_dynamics_job_ids"):
+            self._active_dynamics_job_ids: dict[str, int] = {}
         if not hasattr(self, "_pending_loudness_scans"):
             self._pending_loudness_scans: dict[str, list[int]] = {}
         if not hasattr(self, "_pending_dynamics_job"):
@@ -60,14 +64,19 @@ class _LoudnessMixin:
             return
         self._ensure_loudness_state()
         fpath = cue.file_path
+        already_running = fpath in self._pending_loudness_scans
         waiting = self._pending_loudness_scans.setdefault(fpath, [])
         if cue.cue_id not in waiting:
             waiting.append(cue.cue_id)
         if self._selected_cue() is cue:
             self._inspector.set_loudness_busy(True, mode="scan")
+        if already_running:
+            return
 
         scanner = LoudnessScanner(fpath, target_lufs=-16.0)
-        self._active_loudness_jobs[id(scanner)] = scanner
+        job_id = id(scanner)
+        self._active_loudness_jobs[job_id] = scanner
+        self._active_scan_job_ids[fpath] = job_id
         scanner.signals.finished.connect(
             self._on_loudness_scan_finished, Qt.ConnectionType.QueuedConnection
         )
@@ -79,6 +88,9 @@ class _LoudnessMixin:
     @Slot(str, float, float, float)
     def _on_loudness_scan_finished(self, fpath: str, lufs: float, peak: float, gain_db: float) -> None:
         self._ensure_loudness_state()
+        job_id = self._active_scan_job_ids.pop(fpath, None)
+        if job_id is not None:
+            self._active_loudness_jobs.pop(job_id, None)
         cue_ids = self._pending_loudness_scans.pop(fpath, [])
         if self._pending_dynamics_job is None:
             self._inspector.set_loudness_busy(False)
@@ -104,6 +116,9 @@ class _LoudnessMixin:
     @Slot(str, str)
     def _on_loudness_scan_error(self, fpath: str, err: str) -> None:
         self._ensure_loudness_state()
+        job_id = self._active_scan_job_ids.pop(fpath, None)
+        if job_id is not None:
+            self._active_loudness_jobs.pop(job_id, None)
         cue_ids = self._pending_loudness_scans.pop(fpath, [])
         self._inspector.set_loudness_busy(False)
         sel = self._selected_cue()
@@ -151,7 +166,9 @@ class _LoudnessMixin:
         )
 
         optimizer = DynamicsOptimizer(src_path, target_lufs=-16.0)
-        self._active_loudness_jobs[id(optimizer)] = optimizer
+        job_id = id(optimizer)
+        self._active_loudness_jobs[job_id] = optimizer
+        self._active_dynamics_job_ids[src_path] = job_id
         optimizer.signals.finished.connect(
             self._on_dynamics_opt_finished, Qt.ConnectionType.QueuedConnection
         )
@@ -177,6 +194,9 @@ class _LoudnessMixin:
     @Slot(str, str)
     def _on_dynamics_opt_finished(self, orig_path: str, opt_path: str) -> None:
         self._ensure_loudness_state()
+        job_id = self._active_dynamics_job_ids.pop(orig_path, None)
+        if job_id is not None:
+            self._active_loudness_jobs.pop(job_id, None)
         job = self._pending_dynamics_job
         if job is None or job[0] != self._dynamics_gen or job[2] != orig_path:
             # Cancelled or superseded by a newer request: discard safely.
@@ -213,6 +233,9 @@ class _LoudnessMixin:
     @Slot(str, str)
     def _on_dynamics_opt_error(self, orig_path: str, err: str) -> None:
         self._ensure_loudness_state()
+        job_id = self._active_dynamics_job_ids.pop(orig_path, None)
+        if job_id is not None:
+            self._active_loudness_jobs.pop(job_id, None)
         job = self._pending_dynamics_job
         if job is None or job[0] != self._dynamics_gen or job[2] != orig_path:
             return
