@@ -185,6 +185,8 @@ class LayerStateBridge(QObject):
     xfadeRotOriginYChanged = Signal()
     xfadeRotationDegChanged = Signal()
     xfadeHomographyMatrixChanged = Signal()
+    xfadeMaskEnabledChanged = Signal()
+    xfadeMaskUrlChanged = Signal()
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -237,6 +239,8 @@ class LayerStateBridge(QObject):
         self._xfade_rot_origin_y: float = 360.0
         self._xfade_rotation_deg: float = 0.0
         self._xfade_homography_matrix: QMatrix4x4 = QMatrix4x4()
+        self._xfade_mask_enabled: bool = False
+        self._xfade_mask_url: str = ""
 
     # ── Container (slice & master dimming) ────────────────────────────
 
@@ -739,6 +743,31 @@ class LayerStateBridge(QObject):
         notify=xfadeHomographyMatrixChanged,
     )
 
+    def _get_xfade_mask_enabled(self) -> bool:
+        return self._xfade_mask_enabled
+
+    def set_xfade_mask_enabled(self, enabled: bool) -> None:
+        flag = bool(enabled)
+        if flag != self._xfade_mask_enabled:
+            self._xfade_mask_enabled = flag
+            self.xfadeMaskEnabledChanged.emit()
+
+    xfadeMaskEnabled = Property(
+        bool,
+        _get_xfade_mask_enabled,
+        notify=xfadeMaskEnabledChanged,
+    )
+
+    def _get_xfade_mask_url(self) -> str:
+        return self._xfade_mask_url
+
+    def set_xfade_mask_url(self, url: str) -> None:
+        if url != self._xfade_mask_url:
+            self._xfade_mask_url = url
+            self.xfadeMaskUrlChanged.emit()
+
+    xfadeMaskUrl = Property(str, _get_xfade_mask_url, notify=xfadeMaskUrlChanged)
+
     def freeze_xfade_from_current(
         self,
         *,
@@ -746,8 +775,10 @@ class LayerStateBridge(QObject):
         image_url: str,
         content_opacity: float,
         homography: QMatrix4x4 | None = None,
+        mask_enabled: bool | None = None,
+        mask_url: str | None = None,
     ) -> None:
-        """Snapshot current layer geometry/rotation/transform onto the crossfade ghost."""
+        """Snapshot current layer geometry/rotation/transform/mask onto the crossfade ghost."""
         self.set_xfade_slice_x(self._slice_x)
         self.set_xfade_slice_y(self._slice_y)
         self.set_xfade_slice_w(self._slice_w)
@@ -763,6 +794,13 @@ class LayerStateBridge(QObject):
         self.set_xfade_homography_matrix(
             homography if homography is not None else self._homography_matrix
         )
+        eff_mask_enabled = self._mask_enabled if mask_enabled is None else bool(mask_enabled)
+        eff_mask_url = self._mask_url if mask_url is None else str(mask_url)
+        if not eff_mask_enabled or not eff_mask_url:
+            eff_mask_enabled = False
+            eff_mask_url = ""
+        self.set_xfade_mask_url(eff_mask_url)
+        self.set_xfade_mask_enabled(eff_mask_enabled)
         self.set_xfade_is_video(is_video)
         self.set_xfade_image_url(image_url)
         self.set_xfade_content_opacity(content_opacity)

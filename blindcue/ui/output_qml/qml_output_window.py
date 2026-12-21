@@ -1295,10 +1295,19 @@ class QmlOutputWindow(QQuickView):
         else:
             return
 
+        xfade_mask_enabled = False
+        xfade_mask_url = ""
+        if lbridge.maskEnabled and self._provider.has_image(f"mask_L{target}"):
+            cur_mask = self._provider.get_image(f"mask_L{target}")
+            xfade_mask_url = self._provider.set_image(f"xfade_mask_L{target}", cur_mask)
+            xfade_mask_enabled = bool(xfade_mask_url)
+
         lbridge.freeze_xfade_from_current(
             is_video=is_video,
             image_url=xfade_url,
             content_opacity=content_op,
+            mask_enabled=xfade_mask_enabled,
+            mask_url=xfade_mask_url,
         )
 
         start_t = time.monotonic()
@@ -1324,8 +1333,11 @@ class QmlOutputWindow(QQuickView):
         lbridge.set_xfade_opacity(0.0)
         lbridge.set_xfade_image_url("")
         lbridge.set_xfade_is_video(False)
+        lbridge.set_xfade_mask_enabled(False)
+        lbridge.set_xfade_mask_url("")
         self._xfade_video_sinks[target].setVideoFrame(QVideoFrame())
         self._provider.clear_slot(f"xfade_L{target}")
+        self._provider.clear_slot(f"xfade_mask_L{target}")
 
     def clear_layer(self, layer: int) -> None:
         """Remove any visual content (crossfade, image, or video) from *layer*."""

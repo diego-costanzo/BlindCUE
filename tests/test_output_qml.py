@@ -638,6 +638,64 @@ def test_qml_begin_crossfade_all_four_transitions_and_resource_release(qapp, tmp
         QTest.qWait(120)
         assert lb.xfadeVisible is False
         assert win._xfade_video_sinks[1].videoFrame().isValid() is False
+
+        # 5) Surface mask / edge-blend frozen onto XfadeGhost independently of incoming cue
+        masked_surf = SurfaceDefinition(
+            surface_id="s_ellipse_blend",
+            name="Ellipse + Blend",
+            mask_type=MaskType.ELLIPSE.value,
+            mask_feather=8,
+            blend_left=0.15,
+            blend_right=0.15,
+        )
+        win.set_surfaces([masked_surf])
+        win.show_image(layer=1, file_path=img_a, surface_id="s_ellipse_blend")
+        assert lb.maskEnabled is True
+        assert win._provider.has_image("mask_L1") is True
+
+        ghost_mask_item = root.findChild(QObject, "xfadeMaskL1")
+        ghost_content_item = root.findChild(QObject, "xfadeContentL1")
+        assert ghost_mask_item is not None
+        assert ghost_content_item is not None
+
+        win._bridge.set_is_hardware_rhi(True)
+        win.begin_crossfade(1, duration_sec=0.08)
+        assert lb.xfadeVisible is True
+        assert lb.xfadeMaskEnabled is True
+        assert lb.xfadeMaskUrl.startswith("image://blindcue/xfade_mask_L1?rev=")
+        assert win._provider.has_image("xfade_mask_L1") is True
+        assert ghost_mask_item.property("source").toString() == lb.xfadeMaskUrl
+        assert float(ghost_mask_item.property("width")) == pytest.approx(lb.xfadeSliceW, abs=1e-3)
+        assert float(ghost_mask_item.property("height")) == pytest.approx(lb.xfadeSliceH, abs=1e-3)
+        frozen_mask_img = win._provider.get_image("xfade_mask_L1")
+        assert frozen_mask_img.pixelColor(0, 0).alpha() < 20
+        assert frozen_mask_img.pixelColor(frozen_mask_img.width() // 2, frozen_mask_img.height() // 2).alpha() > 220
+
+        from PySide6.QtQml import QQmlProperty
+
+        assert bool(QQmlProperty.read(ghost_content_item, "layer.enabled")) is True
+        assert bool(QQmlProperty.read(ghost_mask_item, "layer.enabled")) is True
+        effect_comp = QQmlProperty.read(ghost_content_item, "layer.effect")
+        assert effect_comp is not None
+
+        # Incoming cue switches Layer 1 to unmasked DEFAULT_SURFACE_ID while ghost dissolves:
+        # ghost keeps its frozen ellipse/blend mask until crossfade finishes
+        win.show_image(layer=1, file_path=img_b, surface_id=DEFAULT_SURFACE_ID)
+        assert lb.maskEnabled is False
+        assert win._provider.has_image("mask_L1") is False
+        assert lb.xfadeVisible is True
+        assert lb.xfadeMaskEnabled is True
+        assert win._provider.has_image("xfade_mask_L1") is True
+        assert ghost_mask_item.property("source").toString() == lb.xfadeMaskUrl
+
+        QTest.qWait(140)
+        assert lb.xfadeVisible is False
+        assert lb.xfadeMaskEnabled is False
+        assert lb.xfadeMaskUrl == ""
+        assert win._provider.has_image("xfade_mask_L1") is False
+        assert ghost_mask_item.property("source").toString() == ""
+        assert bool(QQmlProperty.read(ghost_content_item, "layer.enabled")) is False
+        assert bool(QQmlProperty.read(ghost_mask_item, "layer.enabled")) is False
     finally:
         win.force_close()
         win.deleteLater()

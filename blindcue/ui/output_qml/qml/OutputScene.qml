@@ -1,5 +1,6 @@
 import QtQuick
 import QtMultimedia
+import QtQuick.Effects
 import BlindCue 1.0
 
 Rectangle {
@@ -26,45 +27,69 @@ Rectangle {
             matrix: ghostRoot.layerBridge.xfadeHomographyMatrix
         }
 
-        VideoOutput {
-            id: ghostVideo
-            objectName: "xfadeVideoL" + ghostRoot.layerIndex
-            x: ghostRoot.layerBridge.xfadeMediaX
-            y: ghostRoot.layerBridge.xfadeMediaY
-            width: ghostRoot.layerBridge.xfadeMediaW
-            height: ghostRoot.layerBridge.xfadeMediaH
-            visible: ghostRoot.layerBridge.xfadeVisible && ghostRoot.layerBridge.xfadeIsVideo
-            opacity: ghostRoot.layerBridge.xfadeContentOpacity
-            fillMode: ghostRoot.layerBridge.xfadeVideoStretch
-                ? VideoOutput.Stretch
-                : VideoOutput.PreserveAspectFit
-            transform: Rotation {
-                origin.x: ghostRoot.layerBridge.xfadeRotOriginX
-                origin.y: ghostRoot.layerBridge.xfadeRotOriginY
-                angle: ghostRoot.layerBridge.xfadeRotationDeg
-            }
-        }
-
         Image {
-            id: ghostImage
-            objectName: "xfadeImageL" + ghostRoot.layerIndex
-            x: ghostRoot.layerBridge.xfadeMediaX
-            y: ghostRoot.layerBridge.xfadeMediaY
-            width: ghostRoot.layerBridge.xfadeMediaW
-            height: ghostRoot.layerBridge.xfadeMediaH
-            visible: ghostRoot.layerBridge.xfadeVisible
-                && !ghostRoot.layerBridge.xfadeIsVideo
-                && source !== ""
-            opacity: ghostRoot.layerBridge.xfadeContentOpacity
-            source: ghostRoot.layerBridge.xfadeImageUrl
-            fillMode: Image.Stretch
+            id: ghostMaskImg
+            objectName: "xfadeMaskL" + ghostRoot.layerIndex
+            width: ghostRoot.width
+            height: ghostRoot.height
+            source: ghostRoot.layerBridge.xfadeMaskUrl
+            visible: false
             cache: false
             asynchronous: false
             smooth: true
-            transform: Rotation {
-                origin.x: ghostRoot.layerBridge.xfadeRotOriginX
-                origin.y: ghostRoot.layerBridge.xfadeRotOriginY
-                angle: ghostRoot.layerBridge.xfadeRotationDeg
+            layer.enabled: ghostRoot.layerBridge.xfadeMaskEnabled && sceneBridge.isHardwareRhi
+        }
+
+        Item {
+            id: ghostContent
+            objectName: "xfadeContentL" + ghostRoot.layerIndex
+            anchors.fill: parent
+            layer.enabled: ghostRoot.layerBridge.xfadeMaskEnabled && sceneBridge.isHardwareRhi
+            layer.effect: MultiEffect {
+                maskEnabled: true
+                maskSource: ghostMaskImg
+            }
+
+            VideoOutput {
+                id: ghostVideo
+                objectName: "xfadeVideoL" + ghostRoot.layerIndex
+                x: ghostRoot.layerBridge.xfadeMediaX
+                y: ghostRoot.layerBridge.xfadeMediaY
+                width: ghostRoot.layerBridge.xfadeMediaW
+                height: ghostRoot.layerBridge.xfadeMediaH
+                visible: ghostRoot.layerBridge.xfadeVisible && ghostRoot.layerBridge.xfadeIsVideo
+                opacity: ghostRoot.layerBridge.xfadeContentOpacity
+                fillMode: ghostRoot.layerBridge.xfadeVideoStretch
+                    ? VideoOutput.Stretch
+                    : VideoOutput.PreserveAspectFit
+                transform: Rotation {
+                    origin.x: ghostRoot.layerBridge.xfadeRotOriginX
+                    origin.y: ghostRoot.layerBridge.xfadeRotOriginY
+                    angle: ghostRoot.layerBridge.xfadeRotationDeg
+                }
+            }
+
+            Image {
+                id: ghostImage
+                objectName: "xfadeImageL" + ghostRoot.layerIndex
+                x: ghostRoot.layerBridge.xfadeMediaX
+                y: ghostRoot.layerBridge.xfadeMediaY
+                width: ghostRoot.layerBridge.xfadeMediaW
+                height: ghostRoot.layerBridge.xfadeMediaH
+                visible: ghostRoot.layerBridge.xfadeVisible
+                    && !ghostRoot.layerBridge.xfadeIsVideo
+                    && source !== ""
+                opacity: ghostRoot.layerBridge.xfadeContentOpacity
+                source: ghostRoot.layerBridge.xfadeImageUrl
+                fillMode: Image.Stretch
+                cache: false
+                asynchronous: false
+                smooth: true
+                transform: Rotation {
+                    origin.x: ghostRoot.layerBridge.xfadeRotOriginX
+                    origin.y: ghostRoot.layerBridge.xfadeRotOriginY
+                    angle: ghostRoot.layerBridge.xfadeRotationDeg
+                }
             }
         }
     }
