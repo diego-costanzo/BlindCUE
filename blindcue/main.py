@@ -794,12 +794,26 @@ def main() -> int:
         """True when the end of *cue* starts the next one without a GO.
 
         SEQUENCE ("Cascata") and LOOP ("Loop Scena") containers advance their
-        children on their own: the operator picked the mode, so the single
-        child does not need to be marked AUTO-GO as well.
+        children on their own; on the last child of a SEQUENCE group (or a
+        released LOOP group), the scene ends unless the child or parent group
+        explicitly carries AUTO_FOLLOW.
         """
-        return cue.follow_mode == FollowMode.AUTO_FOLLOW.value or ShowEngine.group_mode_of(
-            main_win._cues, cue
-        ) in (GroupMode.SEQUENCE.value, GroupMode.LOOP.value)
+        if cue.follow_mode == FollowMode.AUTO_FOLLOW.value:
+            return True
+        parent = ShowEngine.group_parent(main_win._cues, cue)
+        if parent is None:
+            return False
+        mode = getattr(parent, "group_mode", "")
+        released = getattr(main_win, "_released_groups", set())
+        if mode == GroupMode.LOOP.value and parent.cue_id in released:
+            kids = ShowEngine.children_of(main_win._cues, parent.cue_id)
+            return bool(kids and kids[-1].cue_id != cue.cue_id)
+        if mode == GroupMode.SEQUENCE.value:
+            kids = ShowEngine.children_of(main_win._cues, parent.cue_id)
+            if kids and kids[-1].cue_id == cue.cue_id:
+                return parent.follow_mode == FollowMode.AUTO_FOLLOW.value
+            return bool(kids)
+        return mode == GroupMode.LOOP.value
 
     def _enter_post_delay_or_finalize(cue: Cue, layer: int, expected_gen: int) -> None:
         if layer_fire_gen.get(layer) != expected_gen:

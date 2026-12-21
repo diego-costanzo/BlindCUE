@@ -190,6 +190,28 @@ def test_sequence_group_cascades_to_next_child():
     assert ShowEngine.auto_follow_target(cues, kids[2]) == -1
 
 
+def test_sequence_group_last_child_stops_before_outside_cue_unless_auto_follow():
+    group = _cue(10, "SEQ", media_type=MediaType.GROUP,
+                 group_mode=GroupMode.SEQUENCE, follow=FollowMode.MANUAL)
+    k1 = _cue(11, "k1", parent_id=10, follow=FollowMode.MANUAL)
+    k2 = _cue(12, "k2", parent_id=10, follow=FollowMode.MANUAL)
+    outside = _cue(20, "after", follow=FollowMode.MANUAL)
+    cues = [group, k1, k2, outside]
+
+    # Intermediate child cascades inside the group, last MANUAL child stops (-1)
+    assert ShowEngine.auto_follow_target(cues, k1) == 2
+    assert ShowEngine.auto_follow_target(cues, k2) == -1
+
+    # Explicit AUTO_FOLLOW on the last child exits into the next cue after the group
+    k2_auto = _cue(12, "k2", parent_id=10, follow=FollowMode.AUTO_FOLLOW)
+    assert ShowEngine.auto_follow_target([group, k1, k2_auto, outside], k2_auto) == 3
+
+    # Explicit AUTO_FOLLOW on the parent SEQUENCE group also exits into the next cue
+    group_auto = _cue(10, "SEQ", media_type=MediaType.GROUP,
+                      group_mode=GroupMode.SEQUENCE, follow=FollowMode.AUTO_FOLLOW)
+    assert ShowEngine.auto_follow_target([group_auto, k1, k2, outside], k2) == 3
+
+
 def test_loop_group_wraps_back_to_first_child():
     group = _cue(10, "LOOP", media_type=MediaType.GROUP,
                  group_mode=GroupMode.LOOP)

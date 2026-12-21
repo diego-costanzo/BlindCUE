@@ -429,7 +429,10 @@ class LivePlayer(QObject):
 
         # Direct seek fallback (seamless fallback if user clicked arbitrary section fast)
         active_p.setPosition(target_ms)
+        if active_p.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
+            active_p.play()
         self._apply_envelope_at(target_ms / 1000.0)
+        self._ensure_driver_timer()
         self._pre_cue_next_target()
 
     def _loop_fade_terms(self) -> tuple[bool, bool, float, float]:
@@ -736,6 +739,10 @@ class LivePlayer(QObject):
                     if next_idx is not None:
                         self.signals.section_changed.emit(next_idx)
                     self._execute_jump_ms(int(round(target_sec * 1000)))
+                    active_p, _ = self._deck_pair()
+                    if active_p.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
+                        active_p.play()
+                    self._ensure_driver_timer()
             elif not self._is_looping:
                 self._handle_cue_finished()
 
@@ -1087,21 +1094,45 @@ class LivePlayer(QObject):
                 self._loop_fade_sec = max(0.0, min(10.0, float(loop_fade)))
             self._current_loop_iteration = 0
             self._last_loop_pos_ms = 0
+            active_p, _ = self._deck_pair()
             if self._sequencer.active:
-                self._player.setLoops(QMediaPlayer.Loops.Once)
+                self._cancel_loop_crossfade()
+                active_p.setLoops(QMediaPlayer.Loops.Once)
+                if self._standby_player is not None and self._standby_player is not active_p:
+                    self._standby_player.setLoops(QMediaPlayer.Loops.Once)
+                if self._player is not active_p:
+                    self._player.setLoops(QMediaPlayer.Loops.Once)
                 return
             if not loop:
-                self._cancel_loop_crossfade()
-                self._player.setLoops(QMediaPlayer.Loops.Once)
+                if self._loop_xfade_active:
+                    self._finish_loop_crossfade()
+                else:
+                    self._cancel_loop_crossfade()
+                active_p, _ = self._deck_pair()
+                active_p.setLoops(QMediaPlayer.Loops.Once)
+                if self._standby_player is not None and self._standby_player is not active_p:
+                    self._standby_player.setLoops(QMediaPlayer.Loops.Once)
+                if self._player is not active_p:
+                    self._player.setLoops(QMediaPlayer.Loops.Once)
             elif self._loop_fade_sec > 0.0:
                 # Dual-deck crossfade manages loop seams explicitly before EOF.
                 self._player.setLoops(QMediaPlayer.Loops.Once)
                 if self._standby_player is not None:
                     self._standby_player.setLoops(QMediaPlayer.Loops.Once)
             elif loop_count <= 0:
-                self._player.setLoops(QMediaPlayer.Loops.Infinite)
+                self._cancel_loop_crossfade()
+                active_p.setLoops(QMediaPlayer.Loops.Infinite)
+                if self._standby_player is not None and self._standby_player is not active_p:
+                    self._standby_player.setLoops(QMediaPlayer.Loops.Once)
+                if self._player is not active_p:
+                    self._player.setLoops(QMediaPlayer.Loops.Once)
             else:
-                self._player.setLoops(loop_count)
+                self._cancel_loop_crossfade()
+                active_p.setLoops(loop_count)
+                if self._standby_player is not None and self._standby_player is not active_p:
+                    self._standby_player.setLoops(QMediaPlayer.Loops.Once)
+                if self._player is not active_p:
+                    self._player.setLoops(QMediaPlayer.Loops.Once)
             # Pre-cue the standby deck for video loops and for audio loop crossfades.
             if loop and (self._is_video_cue and self._end_ms is not None or self._loop_fade_sec > 0.0):
                 self._pre_cue_next_target()
@@ -1293,7 +1324,16 @@ class LivePlayer(QObject):
                 return False  # length still unknown: cannot tell where this pass ends
             end_ms = max(self._start_ms + 1, dur_ms - _RELEASE_MARGIN_MS)
         self._is_looping = False
+        if self._loop_xfade_active:
+            # Complete the crossfade handoff onto the incoming pass cleanly
+            # rather than cutting the incoming deck mid-overlap, then let
+            # this newly active pass play to its OUT point once and finish.
+            self._finish_loop_crossfade()
+            player, _ = self._deck_pair()
         self._player.setLoops(QMediaPlayer.Loops.Once)
+        if self._standby_player is not None:
+            self._standby_player.setLoops(QMediaPlayer.Loops.Once)
+        self._standby_target_ms = None
         self._end_ms = end_ms
         # The cue's Fade Out now applies at the end of this pass: never let it
         # start in the past (the level would jump down at once).

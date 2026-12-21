@@ -479,15 +479,25 @@ class _RemoteMixin:
         """The end of *cue* starts the next one without a GO (as main.py decides).
 
         Auto-GO, or a child of a "Cascata" / "Loop Scena" group; the last
-        child of a released Loop Scena does not (the scene ends there).
+        child of a released Loop Scena does not (the scene ends there), and
+        the last child of a "Cascata" group only hands over when the child
+        or parent group explicitly has Auto-GO.
         """
         if cue.follow_mode == FollowMode.AUTO_FOLLOW.value:
             return True
-        mode = ShowEngine.group_mode_of(self._cues, cue)
-        if mode == GroupMode.LOOP.value and cue.parent_id in self._released_groups:
-            kids = ShowEngine.children_of(self._cues, cue.parent_id)
-            return not (kids and kids[-1] is cue)
-        return mode in (GroupMode.SEQUENCE.value, GroupMode.LOOP.value)
+        parent = ShowEngine.group_parent(self._cues, cue)
+        if parent is None:
+            return False
+        mode = getattr(parent, "group_mode", "")
+        if mode == GroupMode.LOOP.value and parent.cue_id in self._released_groups:
+            kids = ShowEngine.children_of(self._cues, parent.cue_id)
+            return not (kids and kids[-1].cue_id == cue.cue_id)
+        if mode == GroupMode.SEQUENCE.value:
+            kids = ShowEngine.children_of(self._cues, parent.cue_id)
+            if kids and kids[-1].cue_id == cue.cue_id:
+                return parent.follow_mode == FollowMode.AUTO_FOLLOW.value
+            return bool(kids)
+        return mode == GroupMode.LOOP.value
 
     def _set_live_fractions(self, fractions: dict[int, tuple[float, bool]]) -> None:
         """Played bar in the name cell of the design list (see _populate_cue_row)."""

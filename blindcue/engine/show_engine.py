@@ -262,9 +262,15 @@ class ShowEngine:
                 if pos < 0 or pos >= len(kids) - 1:
                     return -1
                 mode = GroupMode.SEQUENCE.value
-            if pos >= 0 and mode == GroupMode.SEQUENCE.value and pos < len(kids) - 1:
-                target = kids[pos + 1]
-                return next((i for i, c in enumerate(cues) if c is target), -1)
+            if pos >= 0 and mode == GroupMode.SEQUENCE.value:
+                if pos < len(kids) - 1:
+                    target = kids[pos + 1]
+                    return next((i for i, c in enumerate(cues) if c is target), -1)
+                if (
+                    finished_cue.follow_mode != FollowMode.AUTO_FOLLOW.value
+                    and parent.follow_mode != FollowMode.AUTO_FOLLOW.value
+                ):
+                    return -1
             if pos >= 0 and mode == GroupMode.LOOP.value and kids:
                 target = kids[(pos + 1) % len(kids)]
                 return next((i for i, c in enumerate(cues) if c is target), -1)
