@@ -122,7 +122,7 @@ def _osc_int(address: str, value: int) -> bytes:
 
 
 def test_osc_datagram_reaches_remote_manager_signals(qt_app):
-    """Un datagramma OSC reale deve propagarsi fino ai segnali di alto livello."""
+    """Un datagramma OSC reale deve rispettare il PIN e propagarsi fino ai segnali di alto livello."""
     # Auto-validazione del formato: gli argomenti devono essere vuoti.
     assert parse_osc_message(_osc_noargs("/go")) == ("/go", [])
     assert parse_osc_message(_osc_int("/cue/go", 4)) == ("/cue/go", [4])
@@ -141,6 +141,24 @@ def test_osc_datagram_reaches_remote_manager_signals(qt_app):
         port = rm.osc_server._socket.localPort()
         tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
+            # a) Con PIN attivo di default, i datagrammi senza PIN vengono scartati.
+            assert rm.is_pin_enabled()
+            assert rm.is_osc_pin_required()
+            tx.sendto(_osc_noargs("/go"), ("127.0.0.1", port))
+            tx.sendto(_osc_noargs("/panic"), ("127.0.0.1", port))
+            tx.sendto(_osc_int("/cue/go", 4), ("127.0.0.1", port))
+
+            assert not _pump_until(
+                lambda: bool(go_calls) or bool(panic_calls) or bool(cue_calls),
+                timeout=0.4,
+            )
+            assert not go_calls, "con PIN attivo /go senza PIN non deve arrivare alla GUI"
+            assert not panic_calls, "con PIN attivo /panic senza PIN non deve arrivare alla GUI"
+            assert not cue_calls, "con PIN attivo /cue/go senza PIN non deve arrivare alla GUI"
+
+            # b) Disattivando esplicitamente il PIN, gli stessi datagrammi raggiungono i segnali.
+            rm.set_pin_security(False, rm.get_pin())
+            assert not rm.is_osc_pin_required()
             tx.sendto(_osc_noargs("/go"), ("127.0.0.1", port))
             tx.sendto(_osc_noargs("/panic"), ("127.0.0.1", port))
             tx.sendto(_osc_int("/cue/go", 4), ("127.0.0.1", port))

@@ -2496,11 +2496,44 @@ class WebRemoteBridge(QObject):
 
 class _ThreadingHttpServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
+    MAX_CONCURRENT_REQUESTS = 40
 
     def __init__(self, server_address, RequestHandlerClass, controller: WebRemoteServer):
         """Threaded HTTP server keeping a reference to the remote controller."""
         super().__init__(server_address, RequestHandlerClass)
         self.controller = controller
+        self._request_sem = threading.BoundedSemaphore(self.MAX_CONCURRENT_REQUESTS)
+
+    def process_request(self, request, client_address) -> None:
+        """Cap concurrent worker threads to prevent LAN floods from exhausting threads/GIL."""
+        if not self._request_sem.acquire(blocking=False):
+            logger.warning("[WEB] Max concurrent requests (%d) reached; rejecting %s with 503",
+                           self.MAX_CONCURRENT_REQUESTS, client_address[0])
+            try:
+                request.settimeout(2.0)
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\n"
+                    b"Content-Type: text/plain; charset=utf-8\r\n"
+                    b"Content-Length: 19\r\n"
+                    b"Connection: close\r\n\r\n"
+                    b"Service Unavailable"
+                )
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._request_sem.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        """Handle a single request on a worker thread and always release the concurrency slot."""
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._request_sem.release()
 
 
 class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
@@ -2550,9 +2583,8 @@ class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
         return False, "PIN di regia richiesto"
 
     def do_OPTIONS(self) -> None:  # noqa: N802
-        """Respond cleanly to CORS preflight requests from mobile/tablet browsers."""
+        """Respond cleanly to preflight requests."""
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, X-BlindCue-PIN")
         self.send_header("Content-Length", "0")
@@ -2618,7 +2650,6 @@ class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         self._write_body(data)
@@ -2639,7 +2670,6 @@ class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "keep-alive")
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
 
         # Send initial full state immediately
@@ -2684,7 +2714,6 @@ class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
             self.send_response(401)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(resp_err)))
-            self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             self._write_body(resp_err)
             return
@@ -2739,7 +2768,6 @@ class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(resp)))
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self._write_body(resp)
 

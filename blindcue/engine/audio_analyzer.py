@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import os
 import re
 import selectors
@@ -362,6 +363,9 @@ def scan_file_loudness(
     """
     if not os.path.isfile(file_path):
         return None
+    if not (math.isfinite(target_lufs) and math.isfinite(peak_ceiling_db)):
+        logger.warning("[LOUDNESS] Non-finite loudness parameters for %s", file_path)
+        return None
     ffmpeg = _resolve_binary("ffmpeg")
     if ffmpeg is None:
         logger.debug("[LOUDNESS] ffmpeg not available in PATH")
@@ -381,17 +385,29 @@ def scan_file_loudness(
         )
         stderr = proc.stderr
 
-        m_i = re.search(r"Integrated loudness:\s+I:\s+([-\d.]+)\s+LUFS", stderr)
-        m_p = re.search(r"True peak:\s+Peak:\s+([-\d.]+)\s+dBFS", stderr)
+        m_i = re.search(
+            r"Integrated loudness:\s+I:\s+([-+]?(?:\d+(?:\.\d+)?|inf|nan))\s+LUFS",
+            stderr,
+            re.IGNORECASE,
+        )
+        m_p = re.search(
+            r"True peak:\s+Peak:\s+([-+]?(?:\d+(?:\.\d+)?|inf|nan))\s+dBFS",
+            stderr,
+            re.IGNORECASE,
+        )
         if not m_i or not m_p:
             return None
 
         lufs = float(m_i.group(1))
         peak = float(m_p.group(1))
 
-        # If silence / near-silence, do not boost noise floor
-        if lufs <= -70.0:
-            return (lufs, peak, 0.0)
+        # Handle silent / non-finite LUFS or true peak values safely without boosting noise floor
+        if not math.isfinite(lufs) or lufs <= -70.0:
+            safe_lufs = -70.0 if not math.isfinite(lufs) else round(lufs, 1)
+            safe_peak = -100.0 if not math.isfinite(peak) else round(peak, 1)
+            return (safe_lufs, safe_peak, 0.0)
+        if not math.isfinite(peak):
+            return (round(lufs, 1), -100.0, 0.0)
 
         raw_gain = target_lufs - lufs
         # Ceiling limiter protection against clipping
@@ -452,6 +468,9 @@ def render_normalized_media(
     """
     if not os.path.isfile(file_path):
         return None
+    if not (math.isfinite(target_lufs) and math.isfinite(peak_ceiling_db) and math.isfinite(lra_target)):
+        logger.warning("[LOUDNORM] Non-finite loudness parameters for %s", file_path)
+        return None
     ffmpeg = _resolve_binary("ffmpeg")
     if ffmpeg is None:
         logger.warning("[LOUDNORM] ffmpeg not available in PATH")
@@ -494,12 +513,17 @@ def render_normalized_media(
     filter_str = f"loudnorm=I={target_lufs}:TP={peak_ceiling_db}:LRA={lra_target}"
 
     if is_video:
+        audio_codec_args = (
+            ["-c:a", "libopus", "-b:a", "192k"]
+            if ext == ".webm"
+            else ["-c:a", "aac", "-b:a", "256k"]
+        )
         cmd = [
             *_ffmpeg_cmd(ffmpeg),
             "-y", "-nostats", "-nostdin", "-i", file_path,
             "-c:v", "copy",
             "-af", filter_str,
-            "-c:a", "aac", "-b:a", "256k",
+            *audio_codec_args,
             tmp_path,
         ]
     else:

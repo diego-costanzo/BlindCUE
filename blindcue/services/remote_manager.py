@@ -113,7 +113,7 @@ class RemoteManager(QObject):
         self._pin_enabled: bool = True
         self._pin: str = f"{secrets.SystemRandom().randint(100000, 999999)}"
         self._qr_includes_pin: bool = True
-        self._osc_pin_required: bool = False
+        self._osc_pin_required: bool = self._pin_enabled
         self._osc_allowed_ips: list[str] = []
 
         # GUI-thread snapshot cache: HTTP worker threads must never touch Qt widgets
@@ -234,6 +234,7 @@ class RemoteManager(QObject):
         self._pin_enabled = bool(enabled)
         self._pin = str(pin).strip()
         self._qr_includes_pin = bool(qr_includes_pin)
+        self._osc_pin_required = self._pin_enabled
         self.web_server.set_pin_protection(self._pin_enabled, self._pin)
         self.osc_server.set_security(self._osc_pin_required, self._pin, self._osc_allowed_ips)
         self.activity_updated.emit()
@@ -296,6 +297,7 @@ class RemoteManager(QObject):
         self._osc_enabled = True
 
         web_ok = self.web_server.start(self._web_port)
+        self.osc_server.set_security(self._osc_pin_required, self._pin, self._osc_allowed_ips)
         osc_ok = self.osc_server.start(self._osc_port)
         if web_ok and not self._broadcast_timer.isActive():
             self._broadcast_timer.start()
@@ -329,6 +331,7 @@ class RemoteManager(QObject):
         """Start or stop the OSC listener according to the user preference."""
         self._osc_enabled = bool(enabled)
         if self._osc_enabled:
+            self.osc_server.set_security(self._osc_pin_required, self._pin, self._osc_allowed_ips)
             if not self.osc_server.is_running():
                 self.osc_server.start(self._osc_port)
         else:

@@ -909,6 +909,7 @@ class RemoteControlDialog(QDialog):
         pin = self.txt_pin.text().strip() or "123456"
         qr_pin = self.chk_qr_pin.isChecked()
         self._remote_mgr.set_pin_security(p_en, pin, qr_pin)
+        self._remote_mgr.set_osc_security(p_en, self._remote_mgr.get_osc_allowed_ips())
         self._update_display()
 
     def _generate_new_pin(self) -> None:
