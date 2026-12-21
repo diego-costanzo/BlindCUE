@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from ui.main_window._common import *  # noqa: F403,F401,F405
+from models.output_config import OutputConfig
+
+from ui.main_window._common import *
 from ui.main_window._common import (  # noqa: F401
-    _AutosaveWorker,
     _DEFAULT_TOP_RATIOS,
     _MEDIA_ICONS,
+    _AutosaveWorker,
     _demote_live_on_layer,
 )
-from models.output_config import OutputConfig
 
 
 class _PersistenceMixin:
@@ -38,6 +39,9 @@ class _PersistenceMixin:
             )
 
     def _auto_save(self) -> None:
+        go_timer = getattr(self, "_go_autosave_timer", None)
+        if go_timer is not None and go_timer.isActive():
+            go_timer.stop()
         if not (self._cues or self._layer0_image):
             return
         if self._autosave_in_progress:
@@ -46,7 +50,8 @@ class _PersistenceMixin:
             self._autosave_retry_pending = True
             return
         try:
-            self._apply_inspector_to_cue()
+            if not self._live_mode:
+                self._apply_inspector_to_cue()
             settings: dict[str, Any] = {"layer0_image": self._layer0_image} if self._layer0_image else {}
             settings["surfaces"] = [s.to_dict() for s in self._surfaces]
             output = self._output_settings()
@@ -111,7 +116,7 @@ class _PersistenceMixin:
                     else:
                         cue.status = CueStatus.LOADED if os.path.isfile(cue.file_path) else CueStatus.OFFLINE
                     self._cues.append(cue)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.warning("[RECOVERY] Error recovering cue: %s", exc)
             self._current_index = recovery.get("current_cue_index", -1)
             self._live_resume_id = None
@@ -132,7 +137,7 @@ class _PersistenceMixin:
             if surfaces_raw:
                 try:
                     self._surfaces = [SurfaceDefinition.from_dict(d) for d in surfaces_raw]
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.warning("[RECOVERY] Error restoring surfaces: %s", exc)
                     self._surfaces = [create_default_surface()]
             else:
@@ -237,7 +242,7 @@ class _PersistenceMixin:
             raw = self._settings().value(
                 self._RECENT_PROJECTS_KEY, [], type=list
             )
-        except Exception as exc:  # a broken settings backend must not block the UI
+        except Exception as exc:  # noqa: BLE001  # a broken settings backend must not block the UI
             logger.warning("[PROJECT] Cannot read recent projects: %s", exc)
             return []
         paths = [str(p) for p in (raw or []) if isinstance(p, str) and p.strip()]
@@ -252,7 +257,7 @@ class _PersistenceMixin:
         """Move *file_path* to the top of the recent list and persist it."""
         try:
             path = self._recent_key(file_path)
-        except Exception:
+        except Exception:  # noqa: BLE001
             return
         if not path:
             return
@@ -261,26 +266,26 @@ class _PersistenceMixin:
         recent = recent[: self._RECENT_PROJECTS_LIMIT]
         try:
             self._settings().setValue(self._RECENT_PROJECTS_KEY, recent)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning("[PROJECT] Cannot store recent projects: %s", exc)
 
     def _forget_recent_project(self, file_path: str) -> None:
         """Drop one entry (used when the file disappeared from disk)."""
         try:
             gone = {str(file_path), self._recent_key(file_path)}
-        except Exception:
+        except Exception:  # noqa: BLE001
             gone = {str(file_path)}
         recent = [p for p in self._recent_projects() if p not in gone]
         try:
             self._settings().setValue(self._RECENT_PROJECTS_KEY, recent)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning("[PROJECT] Cannot update recent projects: %s", exc)
 
     def _clear_recent_projects(self) -> None:
         """Empty the recent list."""
         try:
             self._settings().remove(self._RECENT_PROJECTS_KEY)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning("[PROJECT] Cannot clear recent projects: %s", exc)
 
     def _open_recent_project(self, file_path: str) -> None:
@@ -361,7 +366,7 @@ class _PersistenceMixin:
                 )
             self._auto_save()
         except Exception as exc:
-            logger.error("[PROJECT] Error loading %s: %s", file_path, exc, exc_info=True)
+            logger.exception("[PROJECT] Error loading %s", file_path)
             QMessageBox.critical(self, "Errore di Caricamento", f"Impossibile aprire il file:\n{exc}")
 
     @Slot()
@@ -454,7 +459,7 @@ class _PersistenceMixin:
     def _on_quit(self) -> None:
         self.close()
 
-    def closeEvent(self, event) -> None:  # noqa: N802
+    def closeEvent(self, event) -> None:
         """Ask to save unsaved changes before the main window closes.
 
         During a show (LIVE, or something plays or waits) Alt+F4 or a stray
@@ -495,10 +500,13 @@ class _PersistenceMixin:
         app = QApplication.instance()
         if app is not None:
             app.removeEventFilter(self)
-        # Stop the periodic autosave and wait for any in-flight background write
-        # to finish, so a late worker cannot overwrite the clean-exit marker and
-        # trigger a spurious crash-recovery prompt on the next launch.
+        # Stop the periodic autosave, flush any debounced GO autosave, and wait
+        # for any in-flight background write to finish, so a late worker cannot
+        # overwrite the clean-exit marker and trigger a spurious crash-recovery
+        # prompt on the next launch.
         self._autosave_timer.stop()
+        if hasattr(self, "_flush_pending_go_autosave"):
+            self._flush_pending_go_autosave()
         if self._autosave_pool is not None:
             self._autosave_pool.waitForDone(5000)
         self._project_manager.mark_clean_exit()

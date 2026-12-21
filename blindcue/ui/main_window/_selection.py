@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from ui.main_window._common import *  # noqa: F403,F401,F405
+from ui.main_window._common import *
 from ui.main_window._common import (  # noqa: F401
-    _AutosaveWorker,
     _DEFAULT_TOP_RATIOS,
     _MEDIA_ICONS,
+    _AutosaveWorker,
     _demote_live_on_layer,
 )
 
@@ -38,6 +38,24 @@ class _SelectionMixin:
 
         sel_rows = self._selected_rows()
         anchor_row, cue = self._anchor_row_and_cue()
+        if self._live_mode:
+            prev_standby = getattr(self, "_live_fast_standby_row", None)
+            if prev_standby is None:
+                prev_standby = (
+                    self._last_selection_sig[1]
+                    if self._last_selection_sig is not None
+                    else self._current_index
+                )
+            if cue is not None and 0 <= anchor_row < len(self._cues):
+                self._current_index = anchor_row
+                self._undo.update_current_index(anchor_row)
+            self._live_design_dirty = True
+            standby_row = anchor_row if (anchor_row >= 0 or not self._cues) else 0
+            dirty = {r for r in (prev_standby, standby_row) if 0 <= r < len(self._cues)}
+            if not self._sync_live_rows_fast(dirty, standby_row):
+                self._sync_live_view()
+            return
+
         sig = (tuple(sel_rows), anchor_row, cue.cue_id if cue else None)
         if sig == self._last_selection_sig:
             return
@@ -241,7 +259,7 @@ class _SelectionMixin:
 
             self._last_mirrored_layer = (out, cue.layer, target)
             self._push_cue_to_output(cue)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error("[LIVE MIRROR] Error mirroring cue: %s", exc)
 
     def _restore_live_output(self) -> None:
@@ -274,7 +292,7 @@ class _SelectionMixin:
                     self._output_b.clear_all_layers()
                 for c in live_cues:
                     self._push_cue_to_output(c)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error("[LIVE MIRROR] Error restoring live output: %s", exc)
 
     @Slot(int)
@@ -323,7 +341,7 @@ class _SelectionMixin:
         for cue in sel_cues:
             cue.output_target = resolved
         self._refresh_rows_in_place(list(range(len(self._cues))))
-        anchor_row, anchor = self._anchor_row_and_cue()
+        _anchor_row, anchor = self._anchor_row_and_cue()
         if anchor:
             self._inspector.set_layer_conflict(self._layer_conflicts.get(anchor.cue_id))
         self._commit_undo_point()
@@ -346,7 +364,7 @@ class _SelectionMixin:
             for cue in sel_cues:
                 cue.follow_mode = mode
             self._refresh_rows_in_place(list(range(len(self._cues))))
-            anchor_row, anchor = self._anchor_row_and_cue()
+            _anchor_row, anchor = self._anchor_row_and_cue()
             if anchor:
                 self._inspector.set_layer_conflict(self._layer_conflicts.get(anchor.cue_id))
             self._sync_live_view()
@@ -370,7 +388,7 @@ class _SelectionMixin:
             for cue in sel_cues:
                 cue.color = clean
             self._refresh_rows_in_place(list(range(len(self._cues))))
-            anchor_row, anchor = self._anchor_row_and_cue()
+            _anchor_row, anchor = self._anchor_row_and_cue()
             if anchor:
                 self._inspector.set_layer_conflict(self._layer_conflicts.get(anchor.cue_id))
             self._sync_live_view()

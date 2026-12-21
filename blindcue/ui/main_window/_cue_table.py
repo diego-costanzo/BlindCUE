@@ -226,6 +226,13 @@ class _CueTableMixin:
             self._status_label.setText("MODALITÀ LIVE ATTIVA — Interfaccia semplificata per la regia [ESC ×2 = PANIC]")
         else:
             ShowRuntimeGuard.on_live_mode_exit()
+            self._flush_pending_go_autosave()
+            if getattr(self, "_live_design_dirty", False) or self._cues:
+                self._live_design_dirty = False
+                target_row = self._go_target_index() if self._cues else None
+                self._refresh_cue_list(keep_selection=True, select_row=target_row)
+                self._last_selection_sig = None
+                self._sync_selection_state()
             QTimer.singleShot(0, self._apply_top_splitter_ratios)
             self._status_label.setText("MODALITÀ PROGETTO — Modifica cue e anteprima riabilitate")
         if hasattr(self, "_update_focus_warning"):

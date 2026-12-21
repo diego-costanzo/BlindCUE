@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from ui.main_window._common import *  # noqa: F403,F401,F405
+from ui.main_window._common import *
 from ui.main_window._common import (  # noqa: F401
-    _AutosaveWorker,
     _DEFAULT_TOP_RATIOS,
     _MEDIA_ICONS,
     MediaType,
     ShowEngine,
+    _AutosaveWorker,
 )
 
 
@@ -409,6 +409,7 @@ class _RemoteMixin:
             layer_conflicts=self._layer_conflicts,
             played=self._played_ids,
         )
+        self._live_fast_standby_row = standby_row
 
     def _update_live_layer_label(self, cue: Cue, preserve_timing: bool = False) -> None:
         dur = 0.0

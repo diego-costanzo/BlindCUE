@@ -4,15 +4,22 @@ from __future__ import annotations
 
 import time
 
-from ui.main_window._common import *  # noqa: F403,F401,F405
+from i18n import tr
+
+from ui.cue_table import (
+    ROLE_IS_LIVE,
+    ROLE_IS_STANDBY,
+    ROLE_PHASE_TXT,
+    ROLE_PLAYED,
+)
+from ui.main_window._common import *
 from ui.main_window._common import (  # noqa: F401
-    _AutosaveWorker,
     _DEFAULT_TOP_RATIOS,
     _MEDIA_ICONS,
     ShowEngine,
+    _AutosaveWorker,
     chain_indices,
 )
-
 
 GO_GUARD_SETTINGS_KEY = "live/go_guard_ms"
 GO_GUARD_DEFAULT_MS = 400
@@ -29,6 +36,8 @@ def read_go_guard_ms() -> int:
 
 FADE_ALL_SETTINGS_KEY = "live/fade_all_sec"
 FADE_ALL_DEFAULT_SEC = 1.0
+
+GO_AUTOSAVE_DEBOUNCE_MS = 2500
 
 
 def read_fade_all_sec() -> float:
@@ -114,11 +123,44 @@ class _TransportMixin:
         if hasattr(self, "_earcon_mgr"):
             self._earcon_mgr.play_go()
 
-        self._apply_inspector_to_cue()
+        if not self._live_mode:
+            self._apply_inspector_to_cue()
 
         target_idx = self._go_target_index()
         self._remember_manual_go(target_idx)
         self._fire_cue_chain(target_idx)
+
+    def _set_standby_row_for_go(self, row: int) -> None:
+        """Advance standby selection without triggering redundant selection signals in LIVE mode."""
+        if not (0 <= row < len(self._cues)):
+            return
+        if self._live_mode:
+            self._updating_cue_list = True
+            try:
+                self._cue_list.setCurrentRow(row)
+            finally:
+                self._updating_cue_list = False
+            self._current_index = row
+            self._undo.update_current_index(row)
+        else:
+            self._cue_list.setCurrentRow(row)
+
+    def _schedule_go_autosave(self) -> None:
+        """Debounce autosave by 2.5 s after a GO to avoid GUI JSON serialization stalls."""
+        timer = getattr(self, "_go_autosave_timer", None)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(self._auto_save)
+            self._go_autosave_timer = timer
+        timer.start(GO_AUTOSAVE_DEBOUNCE_MS)
+
+    def _flush_pending_go_autosave(self) -> None:
+        """Flush a pending debounced GO autosave immediately (e.g. on LIVE exit or close)."""
+        timer = getattr(self, "_go_autosave_timer", None)
+        if timer is not None and timer.isActive():
+            timer.stop()
+            self._auto_save()
 
     def _note_fired(self, cue: Cue) -> None:
         """A cue was started (GO, Auto-GO, chain, group): ✓ in the list, and in which order."""
@@ -178,6 +220,11 @@ class _TransportMixin:
 
         chain = chain_indices(self._cues, start_idx)
         last_fired_idx = chain[-1]
+        prev_live_rows = (
+            [i for i, c in enumerate(self._cues) if c.status == CueStatus.LIVE]
+            if self._live_mode else []
+        )
+        prev_standby_row = self._go_target_index() if self._live_mode else -1
         self._live_show_panel.notify_first_go()
         for c_idx in chain:
             cue = self._cues[c_idx]
@@ -195,7 +242,8 @@ class _TransportMixin:
             self.cue_fired.emit(cue)
             logger.info("[GO] Fired cue #%d: %s", cue.cue_id, cue)
 
-        self._refresh_cue_list(keep_selection=False)
+        if not self._live_mode:
+            self._refresh_cue_list(keep_selection=False)
 
         first_cue = self._cues[start_idx]
         ref = format_cue_ref(start_idx, first_cue)
@@ -216,29 +264,42 @@ class _TransportMixin:
             next_idx = held_row  # an Auto-GO never pulls the GO pointer back
         # An action cue has already written what it did on the status line.
         is_action = first_cue.media_type == MediaType.ACTION
+        target_standby_idx = next_idx if next_idx < len(self._cues) else last_fired_idx
         if next_idx < len(self._cues):
-            self._cue_list.setCurrentRow(next_idx)
+            self._set_standby_row_for_go(next_idx)
             next_ref = format_cue_ref(next_idx, self._cues[next_idx])
             if not is_action:
                 self._status_label.setText(
                     f"LIVE → {ref} '{first_cue.name}' (Layer {first_cue.layer}) | Standby: {next_ref} '{self._cues[next_idx].name}'"
                 )
         else:
-            self._cue_list.setCurrentRow(last_fired_idx)
+            self._set_standby_row_for_go(last_fired_idx)
             if not is_action:
                 self._status_label.setText(
                     f"LIVE → {ref} '{first_cue.name}' (Layer {first_cue.layer}) — Fine scaletta (premi GO per rilanciare)"
                 )
         if not self._live_mode and self._live_resume_id is not None:
             # The show moved on while the editor is open: LIVE resumes from here.
-            row = next_idx if next_idx < len(self._cues) else last_fired_idx
-            self._live_resume_id = self._cues[row].cue_id
+            self._live_resume_id = self._cues[target_standby_idx].cue_id
 
-        self._sync_live_view()
-        self._auto_save()
+        if self._live_mode:
+            self._live_design_dirty = True
+            dirty_rows = set(prev_live_rows) | set(chain) | {target_standby_idx}
+            if 0 <= prev_standby_row < len(self._cues):
+                dirty_rows.add(prev_standby_row)
+            if not self._sync_live_rows_fast(dirty_rows, target_standby_idx):
+                self._sync_live_view()
+        else:
+            self._sync_live_view()
+        self._schedule_go_autosave()
 
     def _fire_group_cue(self, group_idx: int, group_cue: Cue, depth: int = 0) -> None:
         """Execute a MediaType.GROUP container cue according to its group_mode."""
+        prev_live_rows = (
+            [i for i, c in enumerate(self._cues) if c.status == CueStatus.LIVE]
+            if (self._live_mode and depth == 0) else []
+        )
+        prev_standby_row = self._go_target_index() if (self._live_mode and depth == 0) else -1
         children = ShowEngine.children_of(self._cues, group_cue.cue_id)
         # The container is "executed" even when empty: keeping it LOADED made
         # the operator think the GO was swallowed.
@@ -246,12 +307,22 @@ class _TransportMixin:
         self._note_fired(group_cue)
         self._released_groups.discard(group_cue.cue_id)  # a new run loops again
         if not children:
-            self._refresh_cue_list(keep_selection=False)
+            if not self._live_mode:
+                self._refresh_cue_list(keep_selection=False)
             next_idx = group_idx + 1
             if next_idx < len(self._cues):
-                self._cue_list.setCurrentRow(next_idx)
-            self._sync_live_view()
-            self._auto_save()
+                self._set_standby_row_for_go(next_idx)
+            target_standby_idx = next_idx if next_idx < len(self._cues) else group_idx
+            if self._live_mode and depth == 0:
+                self._live_design_dirty = True
+                dirty_rows = set(prev_live_rows) | {group_idx, target_standby_idx}
+                if 0 <= prev_standby_row < len(self._cues):
+                    dirty_rows.add(prev_standby_row)
+                if not self._sync_live_rows_fast(dirty_rows, target_standby_idx):
+                    self._sync_live_view()
+            else:
+                self._sync_live_view()
+            self._schedule_go_autosave()
             return
 
         self._live_show_panel.notify_first_go()
@@ -260,15 +331,18 @@ class _TransportMixin:
         if group_cue.collapsed:
             self._toggle_group_collapsed(group_idx)
 
+        fired_child_rows: set[int] = set()
+
         if mode == GroupMode.SIMULTANEOUS.value:
             for child in children:
                 self._fire_group_child(child, depth)
+                fired_child_rows.add(self._cues.index(child))
 
-            self._refresh_cue_list(keep_selection=False)
+            if not self._live_mode:
+                self._refresh_cue_list(keep_selection=False)
             last_child_idx = self._cues.index(children[-1])
-            self._cue_list.setCurrentRow(
-                ShowEngine.next_standby_index(self._cues, last_child_idx)
-            )
+            target_standby_idx = ShowEngine.next_standby_index(self._cues, last_child_idx)
+            self._set_standby_row_for_go(target_standby_idx)
 
         elif mode == GroupMode.RANDOM.value:
             import random
@@ -280,44 +354,71 @@ class _TransportMixin:
                 fresh = [c for c in children if c.cue_id != last_id]
                 if fresh:
                     pool = fresh
-            chosen = random.choice(pool)  # noqa: S311  # Non-cryptographic cue shuffle
+            chosen = random.choice(pool)  # nosec B311  # Non-cryptographic cue shuffle
             group_cue._last_random_child_id = chosen.cue_id
             self._fire_group_child(chosen, depth)
+            fired_child_rows.add(self._cues.index(chosen))
             logger.info("[GO-GROUP-RANDOM] Fired random child #%d '%s'", chosen.cue_id, chosen.name)
-            self._refresh_cue_list(keep_selection=False)
+            if not self._live_mode:
+                self._refresh_cue_list(keep_selection=False)
             last_child_idx = self._cues.index(children[-1])
             next_idx = last_child_idx + 1
             if next_idx < len(self._cues):
-                self._cue_list.setCurrentRow(next_idx)
+                self._set_standby_row_for_go(next_idx)
+                target_standby_idx = next_idx
+            else:
+                target_standby_idx = self._go_target_index()
 
         elif mode == GroupMode.SEQUENCE.value:
             first_child = children[0]
             self._fire_group_child(first_child, depth)
+            fired_child_rows.add(self._cues.index(first_child))
             logger.info("[GO-GROUP-SEQ] Fired child 0 #%d '%s'", first_child.cue_id, first_child.name)
-            self._refresh_cue_list(keep_selection=False)
+            if not self._live_mode:
+                self._refresh_cue_list(keep_selection=False)
             if len(children) > 1:
-                self._cue_list.setCurrentRow(self._cues.index(children[1]))
+                target_standby_idx = self._cues.index(children[1])
+                self._set_standby_row_for_go(target_standby_idx)
             else:
                 next_idx = self._cues.index(first_child) + 1
                 if next_idx < len(self._cues):
-                    self._cue_list.setCurrentRow(next_idx)
+                    self._set_standby_row_for_go(next_idx)
+                    target_standby_idx = next_idx
+                else:
+                    target_standby_idx = self._go_target_index()
 
         else:  # STEP or LOOP
             first_child = children[0]
             self._fire_group_child(first_child, depth)
+            fired_child_rows.add(self._cues.index(first_child))
             logger.info("[GO-GROUP-STEP] Fired child 0 #%d '%s'", first_child.cue_id, first_child.name)
-            self._refresh_cue_list(keep_selection=False)
+            if not self._live_mode:
+                self._refresh_cue_list(keep_selection=False)
             if len(children) > 1:
-                self._cue_list.setCurrentRow(self._cues.index(children[1]))
+                target_standby_idx = self._cues.index(children[1])
+                self._set_standby_row_for_go(target_standby_idx)
             elif mode == GroupMode.LOOP.value:
-                self._cue_list.setCurrentRow(self._cues.index(first_child))
+                target_standby_idx = self._cues.index(first_child)
+                self._set_standby_row_for_go(target_standby_idx)
             else:
                 next_idx = self._cues.index(first_child) + 1
                 if next_idx < len(self._cues):
-                    self._cue_list.setCurrentRow(next_idx)
+                    self._set_standby_row_for_go(next_idx)
+                    target_standby_idx = next_idx
+                else:
+                    target_standby_idx = self._go_target_index()
 
-        self._sync_live_view()
-        self._auto_save()
+        if self._live_mode and depth == 0:
+            self._live_design_dirty = True
+            dirty_rows = set(prev_live_rows) | {group_idx, target_standby_idx} | fired_child_rows
+            if 0 <= prev_standby_row < len(self._cues):
+                dirty_rows.add(prev_standby_row)
+            if not self._sync_live_rows_fast(dirty_rows, target_standby_idx):
+                self._sync_live_view()
+        elif not self._live_mode:
+            self._sync_live_view()
+        if depth == 0:
+            self._schedule_go_autosave()
 
     def _fire_group_child(self, child: Cue, depth: int) -> None:
         """Launch one group child; a nested container expands recursively.
@@ -337,6 +438,132 @@ class _TransportMixin:
             self._update_live_layer_label(child)
         self._note_fired(child)
         self.cue_fired.emit(child)
+
+    def _sync_live_rows_fast(self, rows: set[int], standby_row: int) -> bool:
+        """O(1) per-row update of *rows* in ``live_table`` during LIVE Show Mode.
+
+        Avoids iterating or rebuilding all ``N`` rows of ``live_table`` when
+        only the fired cue(s), demoted live cue(s) and next standby row changed.
+        Returns False if ``live_table`` is not yet populated for all cues so
+        the caller can fall back to a full ``_sync_live_view()``.
+        """
+        self._update_go_button_text()
+        if not hasattr(self, "_live_show_panel"):
+            self._live_fast_standby_row = standby_row
+            return True
+        panel = self._live_show_panel
+        table = panel.live_table
+        total = len(self._cues)
+        if table.rowCount() != total:
+            return False
+
+        phases = self._live_phase_tags or {}
+        played_ids = self._played_ids
+        panel._updating_table = True
+        try:
+            for r in rows:
+                if not (0 <= r < total):
+                    continue
+                cue = self._cues[r]
+                is_live = cue.status == CueStatus.LIVE
+                is_standby = (r == standby_row and not is_live)
+                phase_txt = phases.get(cue.cue_id, "")
+                is_waiting = bool(phase_txt)
+                status_txt = (
+                    "LIVE"
+                    if is_live
+                    else ("STANDBY" if is_standby else ("ATTESA" if is_waiting else "PRONTO"))
+                )
+                status_clr = (
+                    "#4ade80"
+                    if is_live
+                    else ("#fcd34d" if is_standby else ("#7dd3fc" if is_waiting else "#94a3b8"))
+                )
+                is_played = cue.cue_id in played_ids
+                for c_idx in range(6):
+                    it = table.item(r, c_idx)
+                    if it is None:
+                        return False
+                    it.setData(ROLE_IS_LIVE, is_live)
+                    it.setData(ROLE_IS_STANDBY, is_standby)
+                    it.setData(ROLE_PHASE_TXT, phase_txt)
+                    it.setData(ROLE_STATUS_TXT, status_txt)
+                    it.setData(ROLE_STATUS_CLR, status_clr)
+                    it.setData(ROLE_PLAYED, is_played)
+                    if c_idx == 4:
+                        panel._apply_live_time(it, panel._live_times.get(cue.cue_id))
+                    elif c_idx == 5 and it.text() != status_txt:
+                        it.setText(status_txt)
+
+            if 0 <= standby_row < total:
+                table.selectRow(standby_row)
+                sb_cue = self._cues[standby_row]
+                ref = format_cue_ref(standby_row, sb_cue)
+                q_badge = (
+                    f"[{sb_cue.q_label.strip()}] "
+                    if (sb_cue.q_label and sb_cue.q_label.strip())
+                    else ""
+                )
+                if sb_cue.media_type == MediaType.GROUP:
+                    layer_badge = "[SCENA]"
+                elif sb_cue.media_type == MediaType.ACTION:
+                    layer_badge = ""
+                else:
+                    sb_prefix = (
+                        "B·"
+                        if normalize_output_target(getattr(sb_cue, "output_target", "A")) == "B"
+                        else ""
+                    )
+                    layer_badge = f"[{sb_prefix}L{sb_cue.layer}]"
+                type_map = {
+                    MediaType.VIDEO: "VID",
+                    MediaType.AUDIO: "AUD",
+                    MediaType.IMAGE: "IMG",
+                    MediaType.GROUP: "GRP",
+                    MediaType.ACTION: "ACT",
+                }
+                type_tag = (
+                    "TXT"
+                    if sb_cue.text_spec
+                    else type_map.get(sb_cue.media_type, sb_cue.media_type.value[:3])
+                )
+                extra_tags: list[str] = []
+                if sb_cue.pre_delay > 0:
+                    extra_tags.append(f"⏳ Pre +{sb_cue.pre_delay:.1f}s")
+                if sb_cue.follow_mode == FollowMode.AUTO_FOLLOW.value:
+                    extra_tags.append(tr("⤵ Auto-GO al termine"))
+                elif sb_cue.follow_mode == FollowMode.SIMULTANEOUS.value:
+                    extra_tags.append(tr("⇉ + Cue successiva simultanea"))
+                if sb_cue.loop:
+                    extra_tags.append(tr("🔁 Loop"))
+                extras_str = ("   │   " + " · ".join(extra_tags)) if extra_tags else ""
+                notes_str = f"   │   {tr('📝 Note:')} {sb_cue.notes}" if sb_cue.notes else ""
+                panel.lbl_standby_banner.setText(
+                    f"PROSSIMA IN STANDBY:  #{standby_row + 1} {q_badge}'{sb_cue.name}'  "
+                    f"{layer_badge} [{type_tag}]{extras_str}{notes_str}"
+                )
+                panel.btn_go.setToolTip(
+                    f"Esegui cue in Standby: {ref} '{sb_cue.name}'\n"
+                    "Scorciatoia principale da tastiera: [ BARRA SPAZIATRICE ]"
+                )
+            else:
+                table.clearSelection()
+                panel.lbl_standby_banner.setText("Nessuna cue pronta in scaletta")
+                panel.btn_go.setToolTip(
+                    "Esegui prossima cue\n"
+                    "Scorciatoia principale da tastiera: [ BARRA SPAZIATRICE ]"
+                )
+
+            has_live_inf_sec = any(
+                c.status == CueStatus.LIVE
+                and any(s.loops == 0 and not s.skip for s in c.sections)
+                for c in self._cues
+            )
+            panel.btn_break_loop.setVisible(has_live_inf_sec)
+        finally:
+            panel._updating_table = False
+        self._live_fast_standby_row = standby_row
+        return True
 
     @Slot()
     def _on_blackout(self) -> None:
