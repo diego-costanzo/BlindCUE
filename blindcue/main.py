@@ -225,6 +225,52 @@ def _parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def resolve_standby_warm_target(
+    cues: list[Cue],
+    standby_idx: int,
+    active_cues: dict[int, Cue],
+    *,
+    effective_layer_fn,
+    waiting_layers: set[int] | None = None,
+    fading_layers_set: set[int] | None = None,
+) -> tuple[int, Cue] | None:
+    """Return ``(runtime_layer, cue)`` when *standby_idx* is safe to warm-load on its layer's idle deck.
+
+    Applies conservative safety rules:
+    - Only real AUDIO or VIDEO media cues (no text_spec, no IMAGE, GROUP, ACTION/WAIT, missing file).
+    - Skips if the target layer is currently fading out or awaiting a Pre-Delay start.
+    - Skips if the currently active cue on that layer uses loop, loop_fade, or virtual sections,
+      or if the standby cue is the exact same cue instance already LIVE on that layer.
+    """
+    if not cues or not (0 <= standby_idx < len(cues)):
+        return None
+    cand = cues[standby_idx]
+    if cand.media_type not in (MediaType.AUDIO, MediaType.VIDEO):
+        return None
+    if getattr(cand, "text_spec", None):
+        return None
+    if not cand.file_path or not os.path.isfile(cand.file_path):
+        return None
+
+    target_layer = int(effective_layer_fn(cand))
+    if waiting_layers and target_layer in waiting_layers:
+        return None
+    if fading_layers_set and target_layer in fading_layers_set:
+        return None
+
+    active = active_cues.get(target_layer)
+    if active is not None:
+        if active.cue_id == cand.cue_id and cand.status == CueStatus.LIVE:
+            return None
+        if active.loop or float(getattr(active, "loop_fade", 0.0)) > 0.0 or bool(active.sections):
+            return None
+        if active.media_type == MediaType.VIDEO and cand.media_type == MediaType.VIDEO:
+            # Conservative video rule: never spin up a second video decoder on the same layer
+            # while a video cue is actively playing on air.
+            return None
+    return target_layer, cand
+
+
 def _dispatch_countdown_zero(main_win: MainWindow, action: str, cue_id) -> None:
     """Execute the configured zero-second action for CountdownController."""
     if action == "fire_cue" and cue_id is not None:
@@ -836,6 +882,43 @@ def main() -> int:
             return bool(kids)
         return mode == GroupMode.LOOP.value
 
+    def _sync_standby_warm_deck() -> None:
+        """Warm-load the current standby cue on its layer's idle deck, invalidating all other layers."""
+        try:
+            idx = main_win._go_target_index() if main_win._cues else -1
+            waiting_set = {
+                l_idx for l_idx in _ALL_RUNTIME_LAYERS
+                if scheduler.pending_for_layer(l_idx, "PRE") is not None
+            }
+            resolved = resolve_standby_warm_target(
+                main_win._cues,
+                idx,
+                active_live_cues,
+                effective_layer_fn=_effective_layer,
+                waiting_layers=waiting_set,
+                fading_layers_set=fading_layers,
+            )
+            target_layer = resolved[0] if resolved is not None else None
+            for l_idx, lp_inst in live_players.items():
+                if l_idx != target_layer:
+                    lp_inst.invalidate_warm_cue()
+            if resolved is not None:
+                t_layer, sb_cue = resolved
+                lp_target = live_players.get(t_layer)
+                if lp_target is not None:
+                    lp_target.warm_cue(
+                        sb_cue.file_path,
+                        sb_cue.in_point,
+                        is_video=(sb_cue.media_type == MediaType.VIDEO),
+                    )
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            logger.debug("[MAIN] Standby warm-deck sync skipped: %s", exc, exc_info=True)
+
+    warm_sync_timer = QTimer(main_win)
+    warm_sync_timer.setInterval(250)
+    warm_sync_timer.timeout.connect(_sync_standby_warm_deck)
+    warm_sync_timer.start()
+
     def _enter_post_delay_or_finalize(cue: Cue, layer: int, expected_gen: int) -> None:
         if layer_fire_gen.get(layer) != expected_gen:
             return
@@ -1186,12 +1269,15 @@ def main() -> int:
 
         pre_d = max(0.0, float(getattr(cue, "pre_delay", 0.0)))
         if pre_d > 0.02:
+            if layer in live_players:
+                live_players[layer].invalidate_warm_cue()
             main_win.set_cue_phase_badge(cue.cue_id, f"PRE -{pre_d:.1f}s")
             main_win.update_live_layer_phase(layer, cue, "PRE", 0.0, pre_d)
             scheduler.schedule("PRE", cue, layer, pre_d, generation=cur_gen)
             logger.info("[MAIN] Cue '%s' scheduled with Pre-Delay %.2fs on Layer %d", cue.name, pre_d, layer)
         else:
             _launch_cue_now(cue, layer, cur_gen)
+        QTimer.singleShot(0, _sync_standby_warm_deck)
 
     main_win.cue_fired.connect(_on_cue_fired)
 
@@ -1342,6 +1428,7 @@ def main() -> int:
                     _apply_cue_automation(live_players[l_idx], cue, hot=True)
                 elif cue.media_type == MediaType.IMAGE and l_idx not in live_image_envelopes:
                     _set_layer_opacity(l_idx, cue.opacity)
+        _sync_standby_warm_deck()
 
     def _on_section_jump_requested(cue: Cue, idx: int, is_live_jump: bool) -> None:
         nonlocal preview_manual_position
@@ -1418,6 +1505,8 @@ def main() -> int:
             else:
                 fade_time = max(0.2, cue.fade_out) if cue and cue.fade_out > 0 else 0.2
             lp = live_players.get(layer)
+            if lp is not None:
+                lp.invalidate_warm_cue()
 
             def _clear_active_if_same(l_idx=layer, expected_gen=clear_gen) -> None:
                 if layer_fire_gen.get(l_idx) == expected_gen:
@@ -1827,6 +1916,7 @@ def main() -> int:
                 cut_seek_throttle_timer.start(45)
 
         main_win.preview_in_out_changed.connect(_on_preview_in_out)
+        main_win.preview_in_out_changed.connect(lambda *_a: _sync_standby_warm_deck())
         main_win.preview_seek_requested.connect(_on_preview_seek)
         main_win.preview_cut_seek_requested.connect(_on_preview_cut_seek)
 
@@ -1902,6 +1992,7 @@ def main() -> int:
                 logger.error("[MAIN] Cue preview request failed: %s", exc)
 
         main_win.cue_preview_requested.connect(_on_cue_preview_requested)
+        main_win.cue_preview_requested.connect(lambda *_a: _sync_standby_warm_deck())
 
         def _test_play_selected(mw: MainWindow, tp: TestPlayer) -> None:
             nonlocal preview_manual_position, preview_probe_gen
@@ -2013,6 +2104,7 @@ def main() -> int:
         except Exception:
             pass
         live_img_timer.stop()
+        warm_sync_timer.stop()
         video_budget_timer.stop()
         timer.stop()
         main_win._force_closing = True

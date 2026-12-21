@@ -96,6 +96,10 @@ class LivePlayer(QObject):
         self._standby_target_ms: int | None = None
         self._standby_ready: bool = False
         self._standby_seek_pending: bool = False
+        self._warm_file_path: str | None = None
+        self._warm_in_ms: int | None = None
+        self._warm_is_video: bool = False
+        self._warm_duration_sec: float = 0.0
         self._active_deck: int = 0  # 0 = primary, 1 = standby deck
 
         # Automation & sections state
@@ -271,6 +275,8 @@ class LivePlayer(QObject):
         self._sequencer.configure(self._sections_cfg, start_s, eff_end)
         self._boundary_armed = True
         self._finished = False
+        if self._sections_cfg or self._sequencer.active:
+            self.invalidate_warm_cue()
         if self._sequencer.active:
             first_start = self._sequencer.active_start_sec()
             # Never overwrite ``_start_ms``: it is the cue IN point and the
@@ -375,6 +381,119 @@ class LivePlayer(QObject):
         elif not self._needs_precision_driver():
             self._driver_timer.stop()
 
+    def _can_use_warm_deck(self) -> bool:
+        """True only when the idle deck is strictly unused by loops, crossfades or sections."""
+        if self._is_looping or self._loop_xfade_active or self._sequencer.active or bool(self._sections_cfg):
+            return False
+        return not (self._standby_target_ms is not None and self._warm_file_path is None)
+
+    def invalidate_warm_cue(self) -> None:
+        """Safely clear any warm-loaded standby next-cue state on the idle deck."""
+        had_warm = self._warm_file_path is not None
+        self._warm_file_path = None
+        self._warm_in_ms = None
+        self._warm_is_video = False
+        self._warm_duration_sec = 0.0
+        if not had_warm:
+            return
+        if self._loop_xfade_active:
+            return
+        idle_idx = self._idle_deck_idx()
+        if idle_idx == 1 and self._standby_player is None:
+            self._standby_target_ms = None
+            self._standby_ready = False
+            self._standby_seek_pending = False
+            return
+        idle_p, idle_a = self._deck_pair(idle_idx)
+        idle_a.setVolume(0.0)
+        idle_p.stop()
+        self._standby_target_ms = None
+        self._standby_ready = False
+        self._standby_seek_pending = False
+
+    def warm_cue(self, file_path: str, in_point: float = 0.0, *, is_video: bool = False) -> bool:
+        """Conservatively pre-load *file_path* paused at *in_point* (vol 0.0) on the idle deck."""
+        try:
+            if not self._can_use_warm_deck():
+                self.invalidate_warm_cue()
+                return False
+            if not file_path or not os.path.isfile(file_path):
+                self.invalidate_warm_cue()
+                return False
+
+            norm_path = os.path.abspath(file_path)
+            target_ms = max(0, int(float(in_point) * 1000))
+
+            active_p, _ = self._deck_pair(self._active_deck)
+            active_playing_or_paused = active_p.playbackState() in (
+                QMediaPlayer.PlaybackState.PlayingState,
+                QMediaPlayer.PlaybackState.PausedState,
+            )
+            if is_video and active_playing_or_paused and self._is_video_cue:
+                # Conservative rule: never run a second video decoder alongside a live video
+                # on the same layer (preserves single-decoder GPU/CPU budget and QML layout).
+                self.invalidate_warm_cue()
+                return False
+
+            self._ensure_standby_deck()
+            idle_idx = self._idle_deck_idx()
+            idle_p, idle_a = self._deck_pair(idle_idx)
+            idle_a.setVolume(0.0)
+
+            want_url = QUrl.fromLocalFile(norm_path)
+            same_warm = (
+                self._warm_file_path == norm_path
+                and self._warm_in_ms == target_ms
+                and self._warm_is_video == bool(is_video)
+                and idle_p.source() == want_url
+                and idle_p.mediaStatus() not in (
+                    QMediaPlayer.MediaStatus.InvalidMedia,
+                    QMediaPlayer.MediaStatus.NoMedia,
+                    QMediaPlayer.MediaStatus.EndOfMedia,
+                )
+            )
+            if same_warm:
+                return True
+
+            self._warm_file_path = norm_path
+            self._warm_in_ms = target_ms
+            self._warm_is_video = bool(is_video)
+            self._standby_target_ms = target_ms
+
+            cur_status = idle_p.mediaStatus()
+            if idle_p.source() != want_url or cur_status in (
+                QMediaPlayer.MediaStatus.EndOfMedia,
+                QMediaPlayer.MediaStatus.InvalidMedia,
+                QMediaPlayer.MediaStatus.NoMedia,
+            ):
+                self._warm_duration_sec = 0.0
+                self._standby_ready = False
+                self._standby_seek_pending = True
+                if idle_p.source() == want_url:
+                    idle_p.setSource(QUrl())
+                idle_p.setSource(want_url)
+                idle_p.pause()
+            else:
+                dur_ms = idle_p.duration()
+                if dur_ms > 0:
+                    self._warm_duration_sec = dur_ms / 1000.0
+                idle_p.pause()
+                if cur_status in (
+                    QMediaPlayer.MediaStatus.LoadedMedia,
+                    QMediaPlayer.MediaStatus.BufferedMedia,
+                ):
+                    self._standby_ready = True
+                    self._standby_seek_pending = False
+                    idle_p.setPosition(target_ms)
+                else:
+                    self._standby_ready = False
+                    self._standby_seek_pending = True
+            return True
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            logger.debug("[LIVE] warm_cue() skipped due to error: %s", exc, exc_info=True)
+            self.invalidate_warm_cue()
+            return False
+
     def _pre_cue_next_target(self) -> None:
         """Pre-load and pause the idle deck at the next jump target for near-zero stutter."""
         target_sec: float | None = None
@@ -386,6 +505,12 @@ class LivePlayer(QObject):
 
         if target_sec is None or not self._file_path or not os.path.isfile(self._file_path):
             return
+
+        if self._warm_file_path is not None:
+            self._warm_file_path = None
+            self._warm_in_ms = None
+            self._warm_is_video = False
+            self._warm_duration_sec = 0.0
 
         target_ms = max(0, int(round(target_sec * 1000)))
         self._ensure_standby_deck()
@@ -416,6 +541,7 @@ class LivePlayer(QObject):
 
         can_swap = (
             self._standby_player is not None
+            and self._warm_file_path is None
             and self._standby_ready
             and self._standby_target_ms is not None
             and abs(self._standby_target_ms - target_ms) <= 60
@@ -494,6 +620,10 @@ class LivePlayer(QObject):
         self._loop_xfade_dur = overlap_sec
         self._loop_xfade_out_deck = out_idx
         self._loop_xfade_in_deck = in_idx
+        self._warm_file_path = None
+        self._warm_in_ms = None
+        self._warm_is_video = False
+        self._warm_duration_sec = 0.0
         self._standby_target_ms = None
         self._boundary_armed = False
         return True
@@ -690,7 +820,11 @@ class LivePlayer(QObject):
         self._check_boundaries(pos_ms)
 
     def _on_deck_dur(self, deck_idx: int, dur_ms: int) -> None:
-        if deck_idx != self._active_deck or dur_ms <= 0:
+        if dur_ms <= 0:
+            return
+        if deck_idx != self._active_deck:
+            if self._warm_file_path is not None:
+                self._warm_duration_sec = dur_ms / 1000.0
             return
         self._duration_sec = dur_ms / 1000.0
         self._refresh_live_sections()
@@ -700,6 +834,7 @@ class LivePlayer(QObject):
         """Re-normalise sections mid-flight and leave a section just marked as skip."""
         if not self._sections_cfg:
             return
+        self.invalidate_warm_cue()
         before = self._sequencer.current_index
         self._sequencer.update_live_sections(self._sections_cfg, self._effective_end_sec())
         if self._sequencer.active and self._sequencer.current_index != before:
@@ -718,6 +853,8 @@ class LivePlayer(QObject):
                     self._standby_seek_pending = False
                     idle_p, _ = self._deck_pair(deck_idx)
                     idle_p.setPosition(self._standby_target_ms)
+            elif status in (QMediaPlayer.MediaStatus.InvalidMedia, QMediaPlayer.MediaStatus.NoMedia):
+                self._standby_ready = False
             return
         if self._finished:
             return
@@ -758,6 +895,11 @@ class LivePlayer(QObject):
         if deck_idx != self._active_deck:
             logger.warning("[LIVE] Standby deck warning (%s): %s", error, msg)
             self._standby_ready = False
+            if self._warm_file_path is not None:
+                self._warm_file_path = None
+                self._warm_in_ms = None
+                self._warm_is_video = False
+                self._warm_duration_sec = 0.0
             return
         logger.error("[LIVE] Playback error (%s): %s", error, msg)
         self.signals.error_occurred.emit(msg or str(error))
@@ -775,8 +917,33 @@ class LivePlayer(QObject):
 
     def load(self, file_path: str, start: float = 0.0,
              end: float | None = None) -> None:
-        """Load a media file cleanly on Deck 0, resetting any standby/fade state."""
+        """Load a media file cleanly, swapping to a matching warm deck when ready or falling back to Deck 0."""
         try:
+            req_start_ms = max(0, int(start * 1000))
+            req_end_ms = int(end * 1000) if (end is not None and end > 0) else None
+            norm_req_path = os.path.abspath(file_path) if file_path else ""
+            idle_idx = self._idle_deck_idx()
+            has_idle_deck = (idle_idx == 0) or (self._standby_player is not None)
+            idle_p, idle_a = self._deck_pair(idle_idx) if has_idle_deck else (None, None)
+            want_url = QUrl.fromLocalFile(norm_req_path) if norm_req_path else QUrl()
+
+            can_warm_swap = bool(
+                has_idle_deck
+                and idle_p is not None
+                and idle_a is not None
+                and not self._loop_xfade_active
+                and self._warm_file_path is not None
+                and norm_req_path == self._warm_file_path
+                and req_start_ms == self._warm_in_ms
+                and self._standby_ready
+                and not self._standby_seek_pending
+                and idle_p.source() == want_url
+                and idle_p.mediaStatus() in (
+                    QMediaPlayer.MediaStatus.LoadedMedia,
+                    QMediaPlayer.MediaStatus.BufferedMedia,
+                )
+            )
+
             self._manual_fade_active = False
             self._boundary_armed = True
             self._finished = False
@@ -784,11 +951,6 @@ class LivePlayer(QObject):
             self._cancel_loop_crossfade()
             self._stop_fade_timer()
             self._reset_level_trim()
-            if self._standby_player is not None:
-                self._standby_player.stop()
-                self._standby_target_ms = None
-                self._standby_ready = False
-                self._standby_seek_pending = False
 
             # Sections describe the cue being REPLACED, not the incoming media.
             # Left installed, the LoadedMedia handler seeks the fresh file to the
@@ -798,14 +960,80 @@ class LivePlayer(QObject):
             self._sections_cfg.clear()
             self._sequencer.configure([], 0.0, 0.0)
 
+            if can_warm_swap and idle_p is not None and idle_a is not None:
+                warm_was_video = self._warm_is_video
+                warm_dur = self._warm_duration_sec
+                old_p, old_a = self._deck_pair(self._active_deck)
+                old_a.setVolume(0.0)
+                old_p.stop()
+
+                self._warm_file_path = None
+                self._warm_in_ms = None
+                self._warm_is_video = False
+                self._warm_duration_sec = 0.0
+                self._standby_target_ms = None
+                self._standby_ready = False
+                self._standby_seek_pending = False
+
+                self._active_deck = idle_idx
+                self._file_path = file_path
+                self._start_ms = req_start_ms
+                self._end_ms = req_end_ms
+                self._current_loop_iteration = 0
+                self._last_loop_pos_ms = 0
+                self._last_emitted_opacity = None
+
+                if (self._is_video_cue or warm_was_video) and self._deck_switch_cb is not None:
+                    self._deck_switch_cb(idle_idx)
+
+                dur_ms = idle_p.duration()
+                if dur_ms > 0:
+                    self._duration_sec = dur_ms / 1000.0
+                elif warm_dur > 0:
+                    self._duration_sec = warm_dur
+                else:
+                    self._duration_sec = 0.0
+
+                if abs(idle_p.position() - self._start_ms) > 20:
+                    idle_p.setPosition(self._start_ms)
+
+                if self._duration_sec > 0:
+                    self.signals.duration_changed.emit(self._duration_sec)
+
+                self._load_watchdog.stop()
+                self._watchdog_trials = 0
+                self._watchdog_armed = False
+                logger.info(
+                    "[LIVE] Warm-deck swap on deck %d for %s (start=%.1f, end=%s)",
+                    idle_idx,
+                    file_path,
+                    start,
+                    end,
+                )
+                return
+
+            self._warm_file_path = None
+            self._warm_in_ms = None
+            self._warm_is_video = False
+            self._warm_duration_sec = 0.0
+            if self._standby_player is not None:
+                self._standby_player.stop()
+                self._standby_target_ms = None
+                self._standby_ready = False
+                self._standby_seek_pending = False
+            else:
+                self._standby_target_ms = None
+                self._standby_ready = False
+                self._standby_seek_pending = False
+
             self._cancel_loop_crossfade()
             self._active_deck = 0
             if self._deck_switch_cb is not None and self._is_video_cue:
                 self._deck_switch_cb(0)
 
             self._file_path = file_path
-            self._start_ms = max(0, int(start * 1000))
-            self._end_ms = int(end * 1000) if (end is not None and end > 0) else None
+            self._start_ms = req_start_ms
+            self._end_ms = req_end_ms
             self._duration_sec = 0.0
             self._current_loop_iteration = 0
             self._last_loop_pos_ms = 0
@@ -1040,9 +1268,17 @@ class LivePlayer(QObject):
             self._cancel_loop_crossfade()
             self._stop_fade_timer()
             self._reset_level_trim()
+            self._warm_file_path = None
+            self._warm_in_ms = None
+            self._warm_is_video = False
+            self._warm_duration_sec = 0.0
             self._player.stop()
             if self._standby_player is not None:
                 self._standby_player.stop()
+                self._standby_target_ms = None
+                self._standby_ready = False
+                self._standby_seek_pending = False
+            else:
                 self._standby_target_ms = None
                 self._standby_ready = False
                 self._standby_seek_pending = False
@@ -1096,6 +1332,8 @@ class LivePlayer(QObject):
     def set_loop(self, loop: bool, loop_count: int = 0, loop_fade: float | None = None) -> None:
         """Enable or disable seamless looping. When sections exist, section sequencer governs."""
         try:
+            if loop:
+                self.invalidate_warm_cue()
             self._is_looping = loop
             self._loop_count = loop_count
             if loop_fade is not None:
@@ -1202,6 +1440,7 @@ class LivePlayer(QObject):
                  callback: Callable[[], None] | None = None) -> None:
         """Smooth manual fade-out (e.g. Cut/Blackout) down to 0 and optional stop."""
         try:
+            self.invalidate_warm_cue()
             self._cancel_loop_crossfade()
             self._stop_fade_timer()
 
@@ -1363,6 +1602,10 @@ class LivePlayer(QObject):
             self._cancel_loop_crossfade()
             self._stop_fade_timer()
             self._reset_level_trim()
+            self._warm_file_path = None
+            self._warm_in_ms = None
+            self._warm_is_video = False
+            self._warm_duration_sec = 0.0
             self._player.stop()
             if self._standby_player is not None:
                 self._standby_player.stop()
