@@ -11,20 +11,22 @@ from __future__ import annotations
 import logging
 import os
 import time
-from typing import Any
 from collections.abc import Callable, Sequence
+from typing import Any
 
+from models.cue import CueSection
 from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QAudioDevice, QAudioOutput, QMediaPlayer
 
 from engine.envelope import (
+    PreparedPointsEnvelope,
     SectionSequencer,
     clamp_loop_crossfade,
     equal_power_crossfade,
     evaluate_cue_level,
+    prepare_points_envelope,
     ramp_value,
 )
-from models.cue import CueSection
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +106,8 @@ class LivePlayer(QObject):
         self._fade_curve: str = "log"
         self._volume_points: list[list[float]] = []
         self._opacity_points: list[list[float]] = []
+        self._volume_points_prepared: PreparedPointsEnvelope = prepare_points_envelope(())
+        self._opacity_points_prepared: PreparedPointsEnvelope = prepare_points_envelope(())
         self._sections_cfg: list[CueSection] = []
         self._is_video_cue: bool = False
         self._apply_fade_in: bool = True
@@ -252,6 +256,8 @@ class LivePlayer(QObject):
         self._fade_curve = fade_curve if fade_curve in ("log", "scurve", "linear") else "log"
         self._volume_points = [list(p) for p in volume_points]
         self._opacity_points = [list(p) for p in opacity_points]
+        self._volume_points_prepared = prepare_points_envelope(self._volume_points)
+        self._opacity_points_prepared = prepare_points_envelope(self._opacity_points)
         self._sections_cfg = [CueSection(**s.to_dict()) for s in sections]
         self._is_video_cue = is_video
         self._apply_fade_in = apply_fade_in
@@ -300,8 +306,10 @@ class LivePlayer(QObject):
             self._fade_curve = fade_curve if fade_curve in ("log", "scurve", "linear") else "log"
         if volume_points is not None:
             self._volume_points = [list(p) for p in volume_points]
+            self._volume_points_prepared = prepare_points_envelope(self._volume_points)
         if opacity_points is not None:
             self._opacity_points = [list(p) for p in opacity_points]
+            self._opacity_points_prepared = prepare_points_envelope(self._opacity_points)
         if loop_fade is not None:
             self._loop_fade_sec = max(0.0, min(10.0, float(loop_fade)))
         if sections is not None:
@@ -546,7 +554,7 @@ class LivePlayer(QObject):
             fade_in=self._fade_in_sec if allow_fi else 0.0,
             fade_out=self._fade_out_sec if allow_fo else 0.0,
             fade_curve=self._fade_curve,
-            points=self._volume_points,
+            points=self._volume_points_prepared,
             base_level=self._base_volume,
             apply_fade_out_at_end=allow_fo,
             loop_fade_in=loop_fi,
@@ -571,7 +579,7 @@ class LivePlayer(QObject):
                 fade_in=self._fade_in_sec if allow_fi else 0.0,
                 fade_out=self._fade_out_sec if allow_fo else 0.0,
                 fade_curve=self._fade_curve,
-                points=self._opacity_points,
+                points=self._opacity_points_prepared,
                 base_level=self._base_opacity,
                 apply_fade_out_at_end=allow_fo,
                 loop_fade_in=loop_fi,

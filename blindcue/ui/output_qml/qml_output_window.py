@@ -926,6 +926,7 @@ class QmlOutputWindow(QQuickView):
         layer: int,
         image: QImage,
         *,
+        file_path: str | None = None,
         opacity: float = 1.0,
         crop: dict | None = None,
         scale: float = 1.0,
@@ -948,6 +949,7 @@ class QmlOutputWindow(QQuickView):
         clamped_op = max(0.0, min(1.0, float(opacity)))
         self._image_layouts[target] = {
             "image": image,
+            "file_path": file_path,
             "opacity": clamped_op,
             "crop": crop,
             "scale": scale,
@@ -1075,6 +1077,7 @@ class QmlOutputWindow(QQuickView):
                 self._apply_image_to_layer(
                     target,
                     img,
+                    file_path=cfg.get("file_path"),
                     opacity=cfg["opacity"],
                     crop=cfg["crop"],
                     scale=cfg["scale"],
@@ -1086,6 +1089,93 @@ class QmlOutputWindow(QQuickView):
                     mask_polygon=cfg.get("mask_polygon"),
                     mask_feather=cfg.get("mask_feather", 0.0),
                 )
+
+    def update_image_layout(
+        self,
+        layer: int,
+        *,
+        file_path: str | None = None,
+        opacity: float = 1.0,
+        crop: dict | None = None,
+        scale: float = 1.0,
+        pos_x: float = 0.0,
+        pos_y: float = 0.0,
+        aspect_ratio: str | None = None,
+        surface_id: str | None = None,
+        rotation: float = 0.0,
+        mask_polygon: list[list[float]] | None = None,
+        mask_feather: float = 0.0,
+    ) -> bool:
+        """GPU-only fast path: update coordinates/scale/opacity/layout on an already-loaded layer.
+
+        Avoids ``os.stat()``, texture re-upload (``?rev=N``), and per-frame
+        ``logger.info`` during 30 fps Text Motion ticks. Returns ``False`` when
+        the layer is not yet showing the same image (or needs CPU polygon mask
+        re-rasterization), signalling the caller to fall back to ``show_image``.
+        """
+        target = self._normalize_layer(layer)
+        if not self._image_visible.get(target, False):
+            return False
+        cfg = self._image_layouts.get(target)
+        if not cfg:
+            return False
+        img = cfg.get("image")
+        if not isinstance(img, QImage) or img.isNull():
+            return False
+        if file_path is not None and cfg.get("file_path") != file_path:
+            return False
+        if mask_polygon and len(mask_polygon) >= 3:
+            return False
+
+        surf_id = surface_id or self._layer_surfaces.get(target, DEFAULT_SURFACE_ID)
+        self._layer_surfaces[target] = surf_id
+        surf = self.get_surface(surf_id)
+        clamped_op = max(0.0, min(1.0, float(opacity)))
+
+        self._image_layouts[target] = {
+            "image": img,
+            "file_path": cfg.get("file_path"),
+            "opacity": clamped_op,
+            "crop": crop,
+            "scale": scale,
+            "pos_x": pos_x,
+            "pos_y": pos_y,
+            "aspect_ratio": aspect_ratio,
+            "surface_id": surf_id,
+            "rotation": rotation,
+            "mask_polygon": mask_polygon,
+            "mask_feather": mask_feather,
+        }
+
+        geom, slice_x, slice_y, homography = self._compute_surface_mapping(
+            surf,
+            float(img.width()),
+            float(img.height()),
+            scale=scale,
+            pos_x=pos_x,
+            pos_y=pos_y,
+            crop=crop,
+            aspect_ratio=aspect_ratio,
+        )
+
+        lbridge = self._layer_bridges[target]
+        lbridge.apply_geometry(
+            slice_x=slice_x,
+            slice_y=slice_y,
+            slice_w=geom.vis_w,
+            slice_h=geom.vis_h,
+            media_x=-geom.cut_x,
+            media_y=-geom.cut_y,
+            media_w=geom.full_w,
+            media_h=geom.full_h,
+            rot_origin_x=geom.cut_x + geom.vis_w / 2.0,
+            rot_origin_y=geom.cut_y + geom.vis_h / 2.0,
+            rotation_deg=float(rotation),
+        )
+        lbridge.set_homography_matrix(homography)
+        self._apply_surface_mask(target, surf, geom.vis_w, geom.vis_h)
+        lbridge.set_image_opacity(clamped_op)
+        return True
 
     def show_image(
         self,
@@ -1129,6 +1219,7 @@ class QmlOutputWindow(QQuickView):
             self._apply_image_to_layer(
                 layer,
                 img,
+                file_path=file_path,
                 opacity=opacity,
                 crop=crop,
                 scale=scale,

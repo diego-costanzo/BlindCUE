@@ -640,20 +640,41 @@ def main() -> int:
                         hold_time=cue_item.hold_time,
                         fade_curve=cue_item.fade_curve,
                     )
-                    _out_window(l_idx).show_image(
-                        layer=_local_layer(l_idx),
-                        file_path=cue_item.file_path,
-                        opacity=op,
-                        crop=cue_item.crop,
-                        scale=cue_item.scale * sm,
-                        pos_x=cue_item.position_x + dx,
-                        pos_y=cue_item.position_y + dy,
-                        aspect_ratio=cue_item.aspect_ratio,
-                        surface_id=cue_item.surface_id,
-                        rotation=cue_item.rotation,
-                        mask_polygon=cue_item.mask_polygon,
-                        mask_feather=cue_item.mask_feather,
-                    )
+                    out_win = _out_window(l_idx)
+                    local_layer = _local_layer(l_idx)
+                    updated = False
+                    if hasattr(out_win, "update_image_layout"):
+                        updated = bool(
+                            out_win.update_image_layout(
+                                layer=local_layer,
+                                file_path=cue_item.file_path,
+                                opacity=op,
+                                crop=cue_item.crop,
+                                scale=cue_item.scale * sm,
+                                pos_x=cue_item.position_x + dx,
+                                pos_y=cue_item.position_y + dy,
+                                aspect_ratio=cue_item.aspect_ratio,
+                                surface_id=cue_item.surface_id,
+                                rotation=cue_item.rotation,
+                                mask_polygon=cue_item.mask_polygon,
+                                mask_feather=cue_item.mask_feather,
+                            )
+                        )
+                    if not updated:
+                        out_win.show_image(
+                            layer=local_layer,
+                            file_path=cue_item.file_path,
+                            opacity=op,
+                            crop=cue_item.crop,
+                            scale=cue_item.scale * sm,
+                            pos_x=cue_item.position_x + dx,
+                            pos_y=cue_item.position_y + dy,
+                            aspect_ratio=cue_item.aspect_ratio,
+                            surface_id=cue_item.surface_id,
+                            rotation=cue_item.rotation,
+                            mask_polygon=cue_item.mask_polygon,
+                            mask_feather=cue_item.mask_feather,
+                        )
                 else:
                     _set_layer_opacity(l_idx, op)
                 if cue_item.hold_time > 0:

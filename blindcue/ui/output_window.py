@@ -1089,11 +1089,63 @@ class OutputWindow(QWidget):
                 mask_feather=mask_feather,
                 reuse_item=False,
             )
+            target_layer = layer if layer in self._image_containers else 1
+            if target_layer in self._image_layouts:
+                self._image_layouts[target_layer]["file_path"] = file_path
             logger.info("[OUTPUT] Displayed image on Layer %d: %s (surf=%s, pos=%.2f,%.2f, scale=%.2f, op=%.2f, ar=%s, rot=%.1f, mask=%d)",
                         layer, file_path, surface_id or "default", pos_x, pos_y, scale, opacity,
                         aspect_ratio or "Native", rotation, len(mask_polygon or []))
         except Exception as exc:
             logger.error("[OUTPUT] show_image() failed on layer %d: %s", layer, exc)
+
+    def update_image_layout(
+        self,
+        layer: int,
+        *,
+        file_path: str | None = None,
+        opacity: float = 1.0,
+        crop: dict | None = None,
+        scale: float = 1.0,
+        pos_x: float = 0.0,
+        pos_y: float = 0.0,
+        aspect_ratio: str | None = None,
+        surface_id: str | None = None,
+        rotation: float = 0.0,
+        mask_polygon: list[list[float]] | None = None,
+        mask_feather: float = 0.0,
+    ) -> bool:
+        """Raster-compatible fast path: update layout on an already-loaded image layer without os.stat/log."""
+        target_layer = layer if layer in self._image_containers else 1
+        img_container = self._image_containers.get(target_layer)
+        if img_container is None or not img_container.isVisible():
+            return False
+        cfg = self._image_layouts.get(target_layer)
+        if not cfg:
+            return False
+        pix = cfg.get("pixmap")
+        if not isinstance(pix, QPixmap) or pix.isNull():
+            return False
+        if file_path is not None and cfg.get("file_path") != file_path:
+            return False
+        loaded_path = cfg.get("file_path")
+        self._apply_pixmap_to_layer(
+            target_layer,
+            pix,
+            opacity=opacity,
+            crop=crop,
+            scale=scale,
+            pos_x=pos_x,
+            pos_y=pos_y,
+            aspect_ratio=aspect_ratio,
+            surface_id=surface_id,
+            rotation=rotation,
+            mask_polygon=mask_polygon,
+            mask_feather=mask_feather,
+            reuse_item=True,
+        )
+        if target_layer in self._image_layouts:
+            self._image_layouts[target_layer]["file_path"] = loaded_path
+        return True
 
     def show_mirrored_frame(self, layer: int, frame_image: QImage, opacity: float = 1.0,
                             crop: dict | None = None, scale: float = 1.0,

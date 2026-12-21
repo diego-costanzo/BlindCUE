@@ -6,6 +6,7 @@ section transitions stay lightweight, deterministic, and easily testable.
 
 from __future__ import annotations
 
+import bisect
 import math
 from collections.abc import Sequence
 
@@ -99,30 +100,82 @@ def normalize_points(points: Sequence[Sequence[float]]) -> list[list[float]]:
     return cleaned
 
 
+class PreparedPointsEnvelope:
+    """Pre-sorted, immutable keyframe arrays for zero-allocation O(log N) evaluation."""
+
+    __slots__ = ("times", "values")
+
+    def __init__(self, times: tuple[float, ...], values: tuple[float, ...]) -> None:
+        self.times = times
+        self.values = values
+
+    def __bool__(self) -> bool:
+        return bool(self.times)
+
+    def __len__(self) -> int:
+        return len(self.times)
+
+
+_EMPTY_PREPARED_ENVELOPE = PreparedPointsEnvelope((), ())
+
+
+def prepare_points_envelope(
+    points: Sequence[Sequence[float]] | PreparedPointsEnvelope,
+) -> PreparedPointsEnvelope:
+    """Pre-sort and clamp envelope keyframes once for zero-allocation O(log N) ticks."""
+    if isinstance(points, PreparedPointsEnvelope):
+        return points
+    if not points:
+        return _EMPTY_PREPARED_ENVELOPE
+    cleaned = sorted(
+        ((float(p[0]), float(p[1])) for p in points if len(p) >= 2),
+        key=lambda item: item[0],
+    )
+    if not cleaned:
+        return _EMPTY_PREPARED_ENVELOPE
+    return PreparedPointsEnvelope(
+        tuple(item[0] for item in cleaned),
+        tuple(item[1] for item in cleaned),
+    )
+
+
+def evaluate_prepared_points_envelope(
+    t_sec: float,
+    prepared: PreparedPointsEnvelope,
+    base_level: float,
+) -> float:
+    """Evaluate a pre-sorted keyframe envelope at *t_sec* in O(log N) without allocations."""
+    times = prepared.times
+    if not times:
+        return clamp01(base_level)
+    values = prepared.values
+    if t_sec <= times[0]:
+        return clamp01(values[0])
+    if t_sec >= times[-1]:
+        return clamp01(values[-1])
+
+    idx = bisect.bisect_right(times, t_sec) - 1
+    t0 = times[idx]
+    t1 = times[idx + 1]
+    if t1 - t0 <= 1e-6:
+        return clamp01(values[idx + 1])
+    v0 = values[idx]
+    v1 = values[idx + 1]
+    frac = (t_sec - t0) / (t1 - t0)
+    return clamp01(v0 + frac * (v1 - v0))
+
+
 def evaluate_points_envelope(
     t_sec: float,
-    points: Sequence[Sequence[float]],
+    points: Sequence[Sequence[float]] | PreparedPointsEnvelope,
     base_level: float,
 ) -> float:
     """Evaluate piecewise-linear keyframe envelope at *t_sec*, falling back to *base_level*."""
+    if isinstance(points, PreparedPointsEnvelope):
+        return evaluate_prepared_points_envelope(t_sec, points, base_level)
     if not points:
         return clamp01(base_level)
-
-    pts = sorted(points, key=lambda item: float(item[0]))
-    if t_sec <= pts[0][0]:
-        return clamp01(float(pts[0][1]))
-    if t_sec >= pts[-1][0]:
-        return clamp01(float(pts[-1][1]))
-
-    for idx in range(len(pts) - 1):
-        t0, v0 = float(pts[idx][0]), float(pts[idx][1])
-        t1, v1 = float(pts[idx + 1][0]), float(pts[idx + 1][1])
-        if t0 <= t_sec <= t1:
-            if t1 - t0 <= 1e-6:
-                return clamp01(v1)
-            frac = (t_sec - t0) / (t1 - t0)
-            return clamp01(v0 + frac * (v1 - v0))
-    return clamp01(float(pts[-1][1]))
+    return evaluate_prepared_points_envelope(t_sec, prepare_points_envelope(points), base_level)
 
 
 def evaluate_cue_level(
@@ -134,7 +187,7 @@ def evaluate_cue_level(
     fade_in: float,
     fade_out: float,
     fade_curve: str,
-    points: Sequence[Sequence[float]],
+    points: Sequence[Sequence[float]] | PreparedPointsEnvelope,
     base_level: float,
     apply_fade_out_at_end: bool = True,
     loop_fade_in: float = 0.0,
