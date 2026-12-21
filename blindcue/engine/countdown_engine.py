@@ -14,7 +14,16 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QImage, QPainter, QPen
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QFontMetricsF,
+    QImage,
+    QPainter,
+    QPen,
+    QRadialGradient,
+)
 
 from engine.countdown_sfx import TICK_SOUNDS, ZERO_SOUNDS
 
@@ -234,22 +243,28 @@ def compute_climax_transform(
     pulse_amp = 0.30 + 0.14 * zoom_u
     scale_mul = base_zoom * (1.0 + pulse_amp * pulse_smooth)
 
-    # Explosive expansion right into ZERO (final 0.38 s)
-    if remaining_sec < 0.38:
-        burst_u = max(0.0, min(1.0, (0.38 - remaining_sec) / 0.38))
-        scale_mul *= 1.0 + 1.75 * (burst_u ** 2.0)
+    # Fluid, cinematic final explosion on "1" -> ZERO (last 0.62 s)
+    if remaining_sec < 0.62:
+        burst_u = max(0.0, min(1.0, (0.62 - remaining_sec) / 0.62))
+        smooth_burst = burst_u * burst_u * (3.0 - 2.0 * burst_u)
+        scale_mul *= 1.0 + 0.45 * smooth_burst + 2.15 * (burst_u ** 2.3)
+        # Ramp internal white-hot glow + radial aura up to peak as it bursts
+        pulse_smooth = max(pulse_smooth, min(1.0, burst_u ** 0.75))
 
     return scale_mul, center_blend, pulse_smooth
 
 
 def compute_climax_alpha(remaining_sec: float, *, enabled: bool = True) -> float:
-    """Return per-second opacity with rhythmic breath and explosive fade-out at ZERO."""
+    """Return per-second opacity with rhythmic breath and fluid explosive dissolve at ZERO."""
     if not enabled or remaining_sec <= 0.0 or remaining_sec > 10.0:
         return 1.0
-    # Final explosive burst dissolves cleanly to 0 right as ZERO triggers
-    if remaining_sec < 0.38:
-        burst_u = max(0.0, min(1.0, (0.38 - remaining_sec) / 0.38))
-        return max(0.0, 1.0 - (burst_u ** 1.6))
+    # Final explosion stays bright as it starts expanding, then dissolves smoothly via cosine curve
+    if remaining_sec < 0.62:
+        burst_u = max(0.0, min(1.0, (0.62 - remaining_sec) / 0.62))
+        if burst_u <= 0.25:
+            return 1.0
+        fade_u = (burst_u - 0.25) / 0.75
+        return max(0.0, math.cos(0.5 * math.pi * fade_u))
     sec_ceil = math.ceil(remaining_sec)
     since_flip = max(0.0, float(sec_ceil) - remaining_sec)
     if since_flip <= 0.72:
@@ -452,6 +467,55 @@ def _paint_regular_style(
         _paint_stage_bar(p, txt, text_col, accent_col, box, frac, False)
 
 
+_GLOW_CACHE: dict[tuple[str, int, int], QImage] = {}
+_GLOW_CACHE_MAX = 24
+
+
+def _get_soft_glyph_glow(txt: str, color: QColor, spread_px: int) -> QImage:
+    """Return a cached, truly smooth (Gaussian-like) blurred glyph image with zero geometric artifacts."""
+    key = (txt, color.rgb(), spread_px)
+    cached = _GLOW_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    # Render sharp glyph onto a compact offscreen canvas (half-scale of 1280x640 -> 640x320)
+    cw, ch = 640, 320
+    base = QImage(cw, ch, QImage.Format.Format_ARGB32_Premultiplied)
+    base.fill(Qt.GlobalColor.transparent)
+    gp = QPainter(base)
+    try:
+        gp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        gp.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        font = QFont("sans-serif")
+        font.setPixelSize(170)  # half of 340px
+        font.setBold(True)
+        gp.setFont(font)
+        gp.setPen(QColor(color.red(), color.green(), color.blue(), 255))
+        gp.drawText(QRectF(0.0, 0.0, cw, ch), Qt.AlignmentFlag.AlignCenter, txt)
+    finally:
+        gp.end()
+
+    # Multi-pass smooth downscale/upscale (Kawase-like Gaussian blur in native Qt C++):
+    # produces a velvety, organic halo with zero duplicate-copy edges.
+    factor = max(4, min(14, spread_px))
+    mid_w, mid_h = max(16, cw // 3), max(16, ch // 3)
+    tiny_w, tiny_h = max(12, cw // factor), max(12, ch // factor)
+    smooth = Qt.TransformationMode.SmoothTransformation
+    ignore = Qt.AspectRatioMode.IgnoreAspectRatio
+
+    blurred = (
+        base.scaled(mid_w, mid_h, ignore, smooth)
+        .scaled(tiny_w, tiny_h, ignore, smooth)
+        .scaled(mid_w, mid_h, ignore, smooth)
+        .scaled(cw, ch, ignore, smooth)
+    )
+
+    if len(_GLOW_CACHE) >= _GLOW_CACHE_MAX:
+        _GLOW_CACHE.clear()
+    _GLOW_CACHE[key] = blurred
+    return blurred
+
+
 def _paint_climax_number(
     p: QPainter,
     txt: str,
@@ -459,27 +523,46 @@ def _paint_climax_number(
     accent_col: QColor,
     pulse: float,
 ) -> None:
-    """Paint ONLY the monumental climax digit (no circle, no ring, no box)."""
+    """Paint ONLY the monumental climax digit with organic smooth glow & pulsing stage aura."""
+    # 1) Soft atmospheric radial aura pulsing behind the number (Gaussian-like multi-stop falloff)
+    aura_r = 320.0 + 150.0 * pulse
+    grad = QRadialGradient(QPointF(0.0, 0.0), aura_r)
+    for stop, weight in ((0.0, 1.0), (0.25, 0.62), (0.52, 0.24), (0.78, 0.06), (1.0, 0.0)):
+        c = QColor(accent_col)
+        c.setAlpha(round((42 + 118 * pulse) * weight))
+        grad.setColorAt(stop, c)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(grad))
+    p.drawEllipse(QPointF(0.0, 0.0), aura_r, aura_r)
+
+    rect = QRectF(-640.0, -320.0, 1280.0, 640.0)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+    # 2) Organic diffused dark shadow (true smooth blur — zero hard edges or duplicate outlines)
+    shadow_img = _get_soft_glyph_glow(txt, QColor(0, 0, 0), spread_px=10)
+    p.save()
+    p.setOpacity(p.opacity() * 0.62)
+    p.drawImage(rect, shadow_img)
+    p.restore()
+
+    # 3) Velvety luminous outer halo in accent color (expands & brightens organically on each beat)
+    wide_glow = _get_soft_glyph_glow(txt, accent_col, spread_px=12)
+    tight_glow = _get_soft_glyph_glow(txt, accent_col, spread_px=6)
+    base_op = p.opacity()
+    p.save()
+    p.setOpacity(base_op * (0.45 + 0.50 * pulse))
+    p.drawImage(rect, wide_glow)
+    p.setOpacity(base_op * (0.55 + 0.45 * pulse))
+    p.drawImage(rect, tight_glow)
+    p.restore()
+
+    # 4) Crisp monumental number in foreground with a bright white energy flash on each beat
     font = QFont("sans-serif")
-    font.setPixelSize(260)
+    font.setPixelSize(340)
     font.setBold(True)
     p.setFont(font)
-    rect = QRectF(-420.0, -220.0, 840.0, 440.0)
-
-    # Subtle accent aura on each rhythmic pulse (pure typography glow, no shapes)
-    if pulse > 0.05:
-        glow = QColor(accent_col)
-        glow.setAlpha(round(90 * pulse))
-        p.setPen(glow)
-        for dx, dy in ((-5, 0), (5, 0), (0, -5), (0, 5)):
-            p.drawText(rect.translated(dx, dy), Qt.AlignmentFlag.AlignCenter, txt)
-
-    # Crisp drop shadow for contrast over any live video
-    p.setPen(QColor(0, 0, 0, 220))
-    p.drawText(rect.translated(7, 7), Qt.AlignmentFlag.AlignCenter, txt)
-
-    # Pure high-contrast number
-    p.setPen(text_col)
+    bright_col = _lerp_color(text_col, QColor(255, 255, 255), 0.55 * pulse)
+    p.setPen(bright_col)
     p.drawText(rect, Qt.AlignmentFlag.AlignCenter, txt)
 
 

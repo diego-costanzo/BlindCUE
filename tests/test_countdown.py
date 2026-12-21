@@ -111,11 +111,11 @@ def test_render_all_five_transparent_styles_and_zero_message(qapp):
         assert (img_climax.width(), img_climax.height()) == (WIDTH, HEIGHT)
         assert img_climax.pixelColor(2, 2).alpha() == 0
 
-    # Ring style during climax (rem=5.0s) must draw ONLY the number, no ring circle around it
+    # Ring style during climax (rem=5.0s) must draw ONLY the number + soft atmospheric aura (no solid ring/box)
     ring_climax = render_countdown_image(5.0, 60.0, CountdownConfig(style="ring", climax_10s=True, box=True))
-    # Far left/right of center at ring radius (~280 px from center) must stay transparent
-    assert ring_climax.pixelColor(WIDTH // 2 - 320, HEIGHT // 2).alpha() == 0
-    assert ring_climax.pixelColor(WIDTH // 2 + 320, HEIGHT // 2).alpha() == 0
+    assert ring_climax.pixelColor(WIDTH // 2 - 320, HEIGHT // 2).alpha() < 160
+    assert ring_climax.pixelColor(WIDTH // 2 - 880, HEIGHT // 2).alpha() < 25
+    assert ring_climax.pixelColor(2, 2).alpha() == 0
 
     msg_img = render_countdown_image(0.0, 60.0, CountdownConfig(), final_message="BUON ANNO!")
     assert (msg_img.width(), msg_img.height()) == (WIDTH, HEIGHT)
