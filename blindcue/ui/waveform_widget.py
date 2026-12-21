@@ -15,6 +15,7 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QPixmap,
     QPolygon,
     QWheelEvent,
 )
@@ -138,10 +139,22 @@ class WaveformWidget(QWidget):
         self._hover_kind: str | None = None
         self._hover_idx: int = -1
         self._last_emitted_seek: float = -1.0
+        self._peaks_cache: QPixmap | None = None
+        self._peaks_cache_key: tuple | None = None
+        self._peaks_version: int = 0
 
         self.setMinimumHeight(88)
         self.setMouseTracking(True)
         self.setStyleSheet(f"background-color: {CLR_PANEL};")
+
+    def _invalidate_peaks_cache(self) -> None:
+        """Drop the cached static waveform pixmap so the next paint rebuilds it."""
+        self._peaks_cache = None
+        self._peaks_cache_key = None
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        self._invalidate_peaks_cache()
+        super().resizeEvent(event)
 
     # ── State Configuration API ───────────────────────────────────────
 
@@ -152,6 +165,8 @@ class WaveformWidget(QWidget):
         only stores the array and repaints, so decoding never blocks the UI.
         """
         self._peaks = peaks
+        self._peaks_version += 1
+        self._invalidate_peaks_cache()
         if peaks is not None and len(peaks) > 0:
             self._silent_track = False
         self.update()
@@ -800,7 +815,7 @@ class WaveformWidget(QWidget):
         elif is_silent_video:
             self._paint_silent_track_backdrop(painter, w, h)
         else:
-            self._paint_waveform_peaks(painter, w, h)
+            self._paint_waveform_peaks_cached(painter, w, h)
 
         in_x_raw = self._sec_to_x(self._in_sec)
         out_x_raw = self._sec_to_x(self._effective_end_sec()) if self._duration_sec > 0 else float(w - 1)
@@ -956,6 +971,35 @@ class WaveformWidget(QWidget):
         painter.drawText(6, int(_ENV_TOP_Y) + 11, "100%")
         painter.drawText(6, mid - 2, "50%")
         painter.drawText(6, bot - 2, "0%")
+
+    def _paint_waveform_peaks_cached(self, painter: QPainter, w: int, h: int) -> None:
+        """Blit the static waveform bars from a QPixmap cache, rebuilding only on state change."""
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        cache_key = (
+            w,
+            h,
+            round(dpr, 2),
+            self._peaks_version,
+            self._duration_sec,
+            round(self._view_start_sec, 6),
+            round(self._zoom, 4),
+            round(self._in_point, 6),
+            round(self._out_point, 6),
+            self._envelope_mode,
+            get_active_theme().name,
+        )
+        if self._peaks_cache is None or self._peaks_cache_key != cache_key:
+            pm = QPixmap(max(1, round(w * dpr)), max(1, round(h * dpr)))
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(Qt.GlobalColor.transparent)
+            pm_painter = QPainter(pm)
+            try:
+                self._paint_waveform_peaks(pm_painter, w, h)
+            finally:
+                pm_painter.end()
+            self._peaks_cache = pm
+            self._peaks_cache_key = cache_key
+        painter.drawPixmap(0, 0, self._peaks_cache)
 
     def _paint_waveform_peaks(self, painter: QPainter, w: int, h: int) -> None:
         assert self._peaks is not None
@@ -1677,23 +1721,33 @@ class WaveformPanel(QGroupBox):
         if has_valid and sec is not None:
             tc = _format_playhead_time(sec)
             if source_tag.startswith("LIVE"):
-                self.lbl_playhead.setText(f"{source_tag}  {tc}")
-                self.lbl_playhead.setStyleSheet(
+                new_text = f"{source_tag}  {tc}"
+                style_key = "live"
+                style_css = (
                     "background-color: #0b2619; color: #00e676; border: 1px solid #00c853; "
                     "border-radius: 3px; font-family: monospace; font-size: 10px; "
                     "font-weight: bold; padding: 0 7px;"
                 )
             else:
-                self.lbl_playhead.setText(f"Testina: {tc}")
-                self.lbl_playhead.setStyleSheet(
+                new_text = f"Testina: {tc}"
+                style_key = "previz"
+                style_css = (
                     f"background-color: #211a08; color: {_CLR_PLAYHEAD}; border: 1px solid #92670d; "
                     "border-radius: 3px; font-family: monospace; font-size: 10px; "
                     "font-weight: bold; padding: 0 7px;"
                 )
         else:
-            self.lbl_playhead.setText("Testina: --:--.--")
-            self.lbl_playhead.setStyleSheet(
+            new_text = "Testina: --:--.--"
+            style_key = "idle"
+            style_css = (
                 "background-color: #111824; color: #64748b; border: 1px solid #243447; "
                 "border-radius: 3px; font-family: monospace; font-size: 10px; "
                 "font-weight: bold; padding: 0 7px;"
             )
+
+        if getattr(self, "_last_playhead_text", None) != new_text:
+            self._last_playhead_text = new_text
+            self.lbl_playhead.setText(new_text)
+        if getattr(self, "_last_playhead_style_key", None) != style_key:
+            self._last_playhead_style_key = style_key
+            self.lbl_playhead.setStyleSheet(style_css)

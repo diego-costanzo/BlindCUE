@@ -556,18 +556,13 @@ class StudioPreviewMonitor(QWidget):
                 cy = int(orig_h * crop_y)
                 cw = max(1, int(orig_w * crop_w))
                 ch = max(1, int(orig_h * crop_h))
-                cropped_slice = source_img.copy(cx, cy, cw, ch)
+                src_rect = QRectF(float(cx), float(cy), float(cw), float(ch))
 
-                rendered_w = max(1, int(round(geom.vis_w)))
-                rendered_h = max(1, int(round(geom.vis_h)))
-                scaled_slice = cropped_slice.scaled(
-                    rendered_w, rendered_h,
-                    Qt.AspectRatioMode.IgnoreAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-
-                ix = int(round(geom.vis_x))
-                iy = int(round(geom.vis_y))
+                rendered_w = max(1, round(geom.vis_w))
+                rendered_h = max(1, round(geom.vis_h))
+                ix = round(geom.vis_x)
+                iy = round(geom.vis_y)
+                target_rect = QRectF(float(ix), float(iy), float(rendered_w), float(rendered_h))
                 self._full_media_rect = QRectF(geom.full_x, geom.full_y, geom.full_w, geom.full_h)
                 self._rendered_media_rect = QRectF(geom.vis_x, geom.vis_y, geom.vis_w, geom.vis_h)
 
@@ -575,11 +570,13 @@ class StudioPreviewMonitor(QWidget):
                 # change what is drawn, never the source file. The dashed frame
                 # and handles below stay unrotated so they remain easy to grab.
                 painter.save()
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
                 if abs(self._rotation) > 0.01:
                     center = QPointF(ix + rendered_w / 2.0, iy + rendered_h / 2.0)
                     painter.translate(center)
                     painter.rotate(self._rotation)
                     painter.translate(-center)
+                masked_slice: QImage | None = None
                 if self._active_media_type == MediaType.IMAGE and len(self._mask_polygon) >= 3:
                     feather_px = self._mask_feather * float(max(rendered_w, rendered_h))
                     soft = (
@@ -598,7 +595,14 @@ class StudioPreviewMonitor(QWidget):
                         masked_slice.fill(Qt.GlobalColor.transparent)
                         slice_painter = QPainter(masked_slice)
                         try:
-                            slice_painter.drawImage(0, 0, scaled_slice)
+                            slice_painter.setRenderHint(
+                                QPainter.RenderHint.SmoothPixmapTransform, True
+                            )
+                            slice_painter.drawImage(
+                                QRectF(0.0, 0.0, float(rendered_w), float(rendered_h)),
+                                source_img,
+                                src_rect,
+                            )
                             slice_painter.setCompositionMode(
                                 QPainter.CompositionMode.CompositionMode_DestinationIn
                             )
@@ -607,7 +611,6 @@ class StudioPreviewMonitor(QWidget):
                             )
                         finally:
                             slice_painter.end()
-                        scaled_slice = masked_slice
                     else:
                         painter.setClipPath(
                             polygon_path_from_normalized(
@@ -622,22 +625,22 @@ class StudioPreviewMonitor(QWidget):
                     and not self._loop_ghost_image.isNull()
                 ):
                     # Base tail stays at full opacity; incoming head dissolves on top via S-curve
-                    ghost_slice = self._loop_ghost_image.copy(
-                        min(cx, max(0, self._loop_ghost_image.width() - 1)),
-                        min(cy, max(0, self._loop_ghost_image.height() - 1)),
-                        max(1, min(cw, self._loop_ghost_image.width())),
-                        max(1, min(ch, self._loop_ghost_image.height())),
-                    ).scaled(
-                        rendered_w,
-                        rendered_h,
-                        Qt.AspectRatioMode.IgnoreAspectRatio,
-                        Qt.TransformationMode.SmoothTransformation,
+                    gw = self._loop_ghost_image.width()
+                    gh = self._loop_ghost_image.height()
+                    ghost_src = QRectF(
+                        float(min(cx, max(0, gw - 1))),
+                        float(min(cy, max(0, gh - 1))),
+                        float(max(1, min(cw, gw))),
+                        float(max(1, min(ch, gh))),
                     )
-                    painter.drawImage(ix, iy, ghost_slice)
+                    painter.drawImage(target_rect, self._loop_ghost_image, ghost_src)
                     painter.setOpacity(
                         max(0.0, min(1.0, self._opacity * (1.0 - self._loop_ghost_alpha)))
                     )
-                painter.drawImage(ix, iy, scaled_slice)
+                if masked_slice is not None:
+                    painter.drawImage(ix, iy, masked_slice)
+                else:
+                    painter.drawImage(target_rect, source_img, src_rect)
                 painter.restore()
                 painter.setOpacity(1.0)
 

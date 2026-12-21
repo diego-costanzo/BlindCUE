@@ -16,6 +16,8 @@ from typing import Any
 
 from engine.countdown_engine import (
     COUNTDOWN_STYLES,
+    HEIGHT,
+    WIDTH,
     CountdownConfig,
     format_countdown_text,
     normalize_hms,
@@ -81,10 +83,33 @@ class CountdownController(QObject):
         self._zero_msg_end_monotonic: float | None = None
         self._is_quick_test: bool = False
         self._last_tick_sec: int | None = None
+        self._frame_buffers: list[QImage] = []
+        self._frame_buf_idx: int = 0
 
         self._timer = QTimer(self)
         self._timer.setInterval(100)
         self._timer.timeout.connect(self._on_tick)
+
+    def _acquire_frame_buffer(self, width: int = WIDTH, height: int = HEIGHT) -> QImage:
+        """Return one of 2 preallocated ARGB32_Premultiplied buffers (double-buffered).
+
+        Reallocates only when the requested resolution changes, avoiding ~8.3 MB
+        per-frame allocations at 30 fps while preventing visual overwrite while
+        the QML render thread reads the previous frame.
+        """
+        if (
+            len(self._frame_buffers) != 2
+            or self._frame_buffers[0].width() != width
+            or self._frame_buffers[0].height() != height
+        ):
+            self._frame_buffers = [
+                QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied),
+                QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied),
+            ]
+            self._frame_buf_idx = 0
+        buf = self._frame_buffers[self._frame_buf_idx]
+        self._frame_buf_idx = 1 - self._frame_buf_idx
+        return buf
 
     def config(self) -> CountdownConfig:
         return CountdownConfig.from_dict(self._cfg.to_dict())
@@ -200,7 +225,12 @@ class CountdownController(QObject):
         elif self._state == "PAUSED":
             self._paused_remaining = max(1.0, self._paused_remaining + float(delta_sec))
             self._total_sec = max(self._total_sec, self._paused_remaining)
-            img = render_countdown_image(self._paused_remaining, self._total_sec, self._cfg)
+            img = render_countdown_image(
+                self._paused_remaining,
+                self._total_sec,
+                self._cfg,
+                target_image=self._acquire_frame_buffer(),
+            )
             self.frame_ready.emit(self._active_target, self._active_layer, img)
             self._emit_status(f"⏸ Pausa ({format_countdown_text(self._paused_remaining)})")
 
@@ -251,7 +281,12 @@ class CountdownController(QObject):
         if self._cfg.mode == "stopwatch" and not self._is_quick_test and self._start_monotonic is not None:
             elapsed = max(0.0, time.monotonic() - self._start_monotonic)
             sw_cfg = CountdownConfig.from_dict({**self._cfg.to_dict(), "climax_10s": False})
-            img = render_countdown_image(elapsed, 60.0, sw_cfg)
+            img = render_countdown_image(
+                elapsed,
+                60.0,
+                sw_cfg,
+                target_image=self._acquire_frame_buffer(),
+            )
             self.frame_ready.emit(self._active_target, self._active_layer, img)
             self._emit_status(
                 f"⏱ CRONO {format_countdown_text(elapsed)} (Uscita {self._active_target} · L{self._active_layer})"
@@ -286,7 +321,12 @@ class CountdownController(QObject):
                 self._last_tick_sec = sec_int
                 self.tick_sound_requested.emit(self._cfg.tick_sound, self._cfg.sound_volume)
 
-        img = render_countdown_image(rem, self._total_sec, self._cfg)
+        img = render_countdown_image(
+            rem,
+            self._total_sec,
+            self._cfg,
+            target_image=self._acquire_frame_buffer(),
+        )
         self.frame_ready.emit(self._active_target, self._active_layer, img)
         tag = "🧪 TEST" if self._is_quick_test else "▶ IN ONDA"
         self._emit_status(f"{tag} {format_countdown_text(rem)} (Uscita {self._active_target} · L{self._active_layer})")
@@ -314,7 +354,13 @@ class CountdownController(QObject):
                 return
 
         if msg:
-            img = render_countdown_image(0.0, self._total_sec, self._cfg, final_message=msg)
+            img = render_countdown_image(
+                0.0,
+                self._total_sec,
+                self._cfg,
+                final_message=msg,
+                target_image=self._acquire_frame_buffer(),
+            )
             self.frame_ready.emit(self._active_target, self._active_layer, img)
             self._state = "ZERO_MESSAGE"
             self._zero_msg_end_monotonic = time.monotonic() + max(0.5, float(self._cfg.zero_message_sec))

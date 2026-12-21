@@ -376,9 +376,24 @@ def render_countdown_image(
     cfg: CountdownConfig,
     *,
     final_message: str = "",
+    target_image: QImage | None = None,
 ) -> QImage:
-    """Render the countdown overlay onto a transparent 1920×1080 ``QImage``."""
-    img = QImage(WIDTH, HEIGHT, QImage.Format.Format_ARGB32_Premultiplied)
+    """Render the countdown overlay onto a transparent 1920×1080 ``QImage``.
+
+    When *target_image* is a compatible preallocated ARGB32_Premultiplied buffer
+    of size ``WIDTH×HEIGHT``, it is cleared and reused in place to avoid ~8.3 MB
+    per-frame heap allocations at 30 fps.
+    """
+    if (
+        target_image is not None
+        and not target_image.isNull()
+        and target_image.width() == WIDTH
+        and target_image.height() == HEIGHT
+        and target_image.format() == QImage.Format.Format_ARGB32_Premultiplied
+    ):
+        img = target_image
+    else:
+        img = QImage(WIDTH, HEIGHT, QImage.Format.Format_ARGB32_Premultiplied)
     img.fill(Qt.GlobalColor.transparent)
 
     p = QPainter(img)
