@@ -215,7 +215,6 @@ class OscServer(QObject):
                 logger.warning("[OSC] Locked out host %s attempted '%s'", ip_key, address)
                 return
             pin_prefix = f"/{self._pin}/"
-            blindcue_pin_prefix = f"/blindcue/{self._pin}/"
             if raw_addr.startswith(pin_prefix):
                 addr = "/" + raw_addr[len(pin_prefix):].lower()
             elif raw_addr[:10].lower() == "/blindcue/" and raw_addr[10:].startswith(f"{self._pin}/"):

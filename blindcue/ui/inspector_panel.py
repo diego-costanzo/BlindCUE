@@ -683,7 +683,7 @@ class CueInspectorPanel(QGroupBox):
         self.combo_surface = QComboBox()
         self.combo_surface.setCursor(Qt.CursorShape.PointingHandCursor)
         self.combo_surface.setToolTip("Assegna la cue a uno schermo virtuale o superficie di proiezione/mapping")
-        self.combo_surface.currentIndexChanged.connect(lambda: self._on_field_edited("surface_id"))
+        self.combo_surface.currentIndexChanged.connect(lambda: self._emit_change("surface_id"))
         surf_row.addWidget(self.combo_surface, stretch=1)
         self.btn_manage_surfaces = self._make_nudge_btn("📐 Gestisci...", "Apri lo Studio Superfici di Proiezione & Video Mapping (F7)")
         self.btn_manage_surfaces.clicked.connect(self.open_surface_mapping_requested.emit)

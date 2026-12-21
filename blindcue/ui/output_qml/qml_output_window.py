@@ -268,6 +268,10 @@ class QmlOutputWindow(QQuickView):
         """Return True when the window is currently fullscreen."""
         return bool(self.windowState() & Qt.WindowState.WindowFullScreen)
 
+    def isMinimized(self) -> bool:
+        """Return True when the window is currently minimized (QWidget compatibility shim)."""
+        return bool(self.windowState() & Qt.WindowState.WindowMinimized)
+
     def windowTitle(self) -> str:
         """Return the window title (QWidget compatibility shim)."""
         return self.title()

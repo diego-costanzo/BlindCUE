@@ -7,6 +7,7 @@ from ui.main_window._common import (  # noqa: F401
     _AutosaveWorker,
     _DEFAULT_TOP_RATIOS,
     _MEDIA_ICONS,
+    MediaType,
     ShowEngine,
 )
 
@@ -292,7 +293,16 @@ class _RemoteMixin:
         cue = self._selected_cue()
         if cue:
             cue.volume = max(0.0, min(1.0, vol))
-            self._inspector.spin_volume.setValue(int(cue.volume * 100))
+            vol_pct = round(cue.volume * 100)
+            self._inspector.slider_volume.blockSignals(True)
+            self._inspector.slider_volume.setValue(vol_pct)
+            self._inspector.slider_volume.blockSignals(False)
+            if hasattr(self._inspector, "lbl_volume"):
+                self._inspector.lbl_volume.setText(f"{vol_pct}%")
+            if cue.media_type not in (MediaType.ACTION, MediaType.GROUP):
+                self._sync_timeline_for_cue(cue)
+                self.live_volume_changed.emit(vol_pct)
+                self.live_automation_updated.emit(cue)
             if self._remote_mgr:
                 self._remote_mgr.trigger_state_broadcast()
 

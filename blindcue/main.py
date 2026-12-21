@@ -225,6 +225,18 @@ def _parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _dispatch_countdown_zero(main_win: MainWindow, action: str, cue_id) -> None:
+    """Execute the configured zero-second action for CountdownController."""
+    if action == "fire_cue" and cue_id is not None:
+        for idx, c in enumerate(main_win._cues):
+            if c.cue_id == cue_id:
+                main_win._fire_cue_chain(idx, auto=True)
+                return
+        logger.warning("[COUNTDOWN] Target cue_id=%s not found in cue list", cue_id)
+    elif action == "go_next" and main_win._cues:
+        main_win._fire_cue_chain(main_win._go_target_index(), auto=True)
+
+
 def main() -> int:
     """Bootstrap BlindCue and run the Qt event loop.
 
@@ -463,14 +475,7 @@ def main() -> int:
 
     def _on_countdown_zero(action: str, cue_id) -> None:
         try:
-            if action == "fire_cue" and cue_id is not None:
-                for idx, c in enumerate(main_win._cues):
-                    if c.cue_id == cue_id:
-                        main_win._fire_cue_chain(idx, auto=True)
-                        return
-                logger.warning("[COUNTDOWN] Target cue_id=%s not found in cue list", cue_id)
-            elif action == "go_next":
-                main_win._on_go_clicked()
+            _dispatch_countdown_zero(main_win, action, cue_id)
         except Exception as exc:
             logger.error("[COUNTDOWN] Error executing ZERO action (%s): %s", action, exc, exc_info=True)
 
