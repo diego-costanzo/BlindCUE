@@ -51,6 +51,10 @@ a = Analysis(
         "PySide6.QtQml",
         "PySide6.QtQuick",
         "PySide6.QtMultimedia",
+        "qrcode.image.svg",
+        "pythonosc.osc_message",
+        "pythonosc.osc_bundle",
+        "pythonosc.osc_message_builder",
     ],
     runtime_hooks=[str(HERE / "rthook_ffmpeg.py")],
     excludes=[

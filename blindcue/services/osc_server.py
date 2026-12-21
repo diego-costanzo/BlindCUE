@@ -24,7 +24,18 @@ from typing import Any
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtNetwork import QHostAddress, QNetworkDatagram, QUdpSocket
 
-from services.osc_protocol import build_osc_message, parse_osc_message
+from services.osc_protocol import (
+    build_osc_message,
+    parse_osc_datagram,
+    parse_osc_message,
+)
+
+__all__ = [
+    "OscServer",
+    "build_osc_message",
+    "parse_osc_datagram",
+    "parse_osc_message",
+]
 
 logger = logging.getLogger("blindcue.osc")
 
@@ -144,20 +155,22 @@ class OscServer(QObject):
                 raw_data = bytes(datagram.data())
                 sender_addr = datagram.senderAddress().toString()
                 # Clean IPv6-mapped IPv4 address if present (e.g. "::ffff:192.168.1.10" -> "192.168.1.10")
-                if sender_addr.startswith("::ffff:"):
-                    sender_addr = sender_addr[7:]
+                sender_addr = sender_addr.removeprefix("::ffff:")
 
-                address, args = parse_osc_message(raw_data)
-                if not address:
+                messages = parse_osc_datagram(raw_data)
+                if not messages:
                     continue
 
-                self._packet_count += 1
-                self._last_sender_ip = sender_addr
-                self._last_command = f"{address} {args if args else ''}".strip()
-                logger.debug("[OSC] Received '%s' %s from %s", address, args, sender_addr)
+                for address, args in messages:
+                    if not address:
+                        continue
+                    self._packet_count += 1
+                    self._last_sender_ip = sender_addr
+                    self._last_command = f"{address} {args if args else ''}".strip()
+                    logger.debug("[OSC] Received '%s' %s from %s", address, args, sender_addr)
 
-                self.command_received.emit(address, args, sender_addr)
-                self._dispatch_command(address, args, sender_addr)
+                    self.command_received.emit(address, args, sender_addr)
+                    self._dispatch_command(address, args, sender_addr)
             except Exception:
                 logger.debug("[OSC] Dropped malformed datagram", exc_info=True)
 
@@ -307,7 +320,7 @@ class OscServer(QObject):
             host = QHostAddress(ip)
             sent = self._socket.writeDatagram(data, host, port)
             return sent > 0
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error("[OSC] Error sending feedback to %s:%d: %s", ip, port, exc)
             return False
 
