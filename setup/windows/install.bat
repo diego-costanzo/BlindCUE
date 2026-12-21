@@ -194,6 +194,10 @@ copy /Y "%REPO_ROOT%\requirements.txt" "%APP_DIR%\requirements.txt" >nul
 if exist "%REPO_ROOT%\LICENSE" copy /Y "%REPO_ROOT%\LICENSE" "%APP_DIR%\LICENSE" >nul
 if exist "%REPO_ROOT%\README.md" copy /Y "%REPO_ROOT%\README.md" "%APP_DIR%\README.md" >nul
 if exist "%REPO_ROOT%\docs" robocopy "%REPO_ROOT%\docs" "%APP_DIR%\docs" /E /NFL /NDL /NJH /NJS /NP >nul
+for %%I in ("%INSTALL_DIR%\..") do (
+    set "UNINSTALL_DIR=%%~fI"
+    set "UNINSTALL_BAT=%%~fI\BlindCue-uninstall.bat"
+)
 if exist "%ICON_SRC%" copy /Y "%ICON_SRC%" "%ICON_DST%" >nul
 if exist "%ICON_SRC%" copy /Y "%ICON_SRC%" "%UNINSTALL_DIR%\BlindCue.ico" >nul
 echo [ OK ] Programma copiato in %APP_DIR%
@@ -238,7 +242,7 @@ if errorlevel 1 (
 
 set "QT_QPA_PLATFORM=offscreen"
 pushd "%APP_DIR%\blindcue"
-"%VENV_PY%" -c "import sys; sys.path.insert(0,'.'); from PySide6.QtWidgets import QApplication; app=QApplication(sys.argv); import engine.audio_analyzer, engine.player_live, engine.player_test, models.project_manager, services.osc_server, services.web_server, ui.main_window, ui.output_window; print('  [OK] Tutti i moduli BlindCue importati correttamente')"
+"%VENV_PY%" -c "import sys; sys.path.insert(0,'.'); from PySide6.QtWidgets import QApplication; app=QApplication(sys.argv); import PySide6.QtQml, PySide6.QtQuick, engine.audio_analyzer, engine.player_live, engine.player_test, models.project_manager, services.osc_server, services.web_server, ui.main_window, ui.output_window, ui.output_qml.qml_output_window; print('  [OK] Tutti i moduli BlindCue importati correttamente')"
 if errorlevel 1 (
     popd
     echo [FAIL] L'applicazione non e riuscita a importare i propri moduli.
@@ -265,11 +269,6 @@ REM ----------------------------------------------------------------------------
 REM Disinstallatore autonomo: sta FUORI dalla cartella del programma, cosi puo
 REM cancellarla mentre e in esecuzione. Il repository puo essere eliminato.
 REM ------------------------------------------------------------------------------
-for %%I in ("%INSTALL_DIR%\..") do (
-    set "UNINSTALL_DIR=%%~fI"
-    set "UNINSTALL_BAT=%%~fI\BlindCue-uninstall.bat"
-)
-
 > "%UNINSTALL_BAT%" echo @echo off
 >>"%UNINSTALL_BAT%" echo setlocal EnableExtensions
 >>"%UNINSTALL_BAT%" echo chcp 65001 ^>nul 2^>nul

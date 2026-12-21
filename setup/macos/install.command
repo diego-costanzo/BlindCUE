@@ -345,6 +345,8 @@ import sys
 sys.path.insert(0, ".")
 from PySide6.QtWidgets import QApplication
 app = QApplication(sys.argv)
+import PySide6.QtQml                  # noqa: F401
+import PySide6.QtQuick                # noqa: F401
 import engine.audio_analyzer          # noqa: F401
 import engine.player_live             # noqa: F401
 import engine.player_test             # noqa: F401
@@ -353,6 +355,7 @@ import services.osc_server            # noqa: F401
 import services.web_server            # noqa: F401
 import ui.main_window                 # noqa: F401
 import ui.output_window               # noqa: F401
+import ui.output_qml.qml_output_window  # noqa: F401
 print("  [OK] Tutti i moduli BlindCue importati correttamente")
 PYEOF
 ); then

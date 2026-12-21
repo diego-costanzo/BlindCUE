@@ -610,6 +610,40 @@ PYEOF
         log_warn "Qt non è riuscito a inizializzare il backend offscreen in questo ambiente."
     fi
 
+    log_info "Controllo runtime QML / OpenGL ..."
+    if ! ( ldconfig -p 2>/dev/null | grep -qE 'libGL\.so|libEGL\.so' ) \
+       && ! compgen -G "/usr/lib*/libGL.so*" >/dev/null \
+       && ! compgen -G "/usr/lib/*-linux-gnu/libGL.so*" >/dev/null; then
+        log_error "Librerie OpenGL/EGL di sistema non trovate (libGL / libEGL): QtQuick/QML non può funzionare."
+        exit 1
+    fi
+    if ( cd "${APP_DIR}/blindcue" && QT_QPA_PLATFORM=offscreen "$VENV_PY" - << 'PYEOF'
+import sys
+sys.path.insert(0, ".")
+from PySide6.QtCore import QLibraryInfo
+from pathlib import Path
+from PySide6.QtWidgets import QApplication
+import PySide6.QtQml                  # noqa: F401
+import PySide6.QtQuick                # noqa: F401
+
+qml_path = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.QmlImportsPath))
+missing = [m for m in ("QtQuick", "QtQuick/Effects", "QtMultimedia") if not (qml_path / m).is_dir()]
+if missing:
+    raise RuntimeError(f"Moduli QML mancanti in {qml_path}: {', '.join(missing)}")
+
+app = QApplication(sys.argv)
+from ui.output_qml.qml_output_window import QmlOutputWindow
+win = QmlOutputWindow()
+win.close()
+print(f"  [OK] Runtime QML/OpenGL e OutputScene.qml verificati ({qml_path})")
+PYEOF
+    ); then
+        log_success "Runtime QML / OpenGL operativo"
+    else
+        log_error "Runtime QML / OpenGL non funzionante: impossibile inizializzare la scena QtQuick."
+        exit 1
+    fi
+
     log_info "Smoke test: importo tutti i moduli BlindCue ..."
     if ( cd "${APP_DIR}/blindcue" && QT_QPA_PLATFORM=offscreen "$VENV_PY" - << 'PYEOF'
 import sys
@@ -617,6 +651,8 @@ sys.path.insert(0, ".")
 from PySide6.QtWidgets import QApplication
 
 app = QApplication(sys.argv)
+import PySide6.QtQml                  # noqa: F401
+import PySide6.QtQuick                # noqa: F401
 import engine.audio_analyzer          # noqa: F401
 import engine.player_live             # noqa: F401
 import engine.player_test             # noqa: F401
@@ -625,6 +661,7 @@ import services.osc_server            # noqa: F401
 import services.web_server            # noqa: F401
 import ui.main_window                 # noqa: F401
 import ui.output_window               # noqa: F401
+import ui.output_qml.qml_output_window  # noqa: F401
 print("  [OK] Tutti i moduli BlindCue importati correttamente")
 PYEOF
     ); then

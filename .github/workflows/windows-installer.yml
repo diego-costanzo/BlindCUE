@@ -45,6 +45,47 @@ jobs:
         shell: pwsh
         run: ./packaging/windows/build.ps1 -FfmpegDir $env:FFMPEG_BIN
 
+      - name: Smoke test bundled QML assets and scene loading
+        shell: pwsh
+        run: |
+          $internal = "dist\BlindCue\_internal"
+          foreach ($rel in @(
+            "ui\output_qml\qml\OutputScene.qml",
+            "ui\output_qml\qml\LayerView.qml"
+          )) {
+            $p = Join-Path $internal $rel
+            if (-not (Test-Path $p)) { throw "Missing bundled QML file: $p" }
+          }
+          $qmlRoot = @(
+            (Join-Path $internal "PySide6\qml"),
+            (Join-Path $internal "PySide6\Qt\qml")
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $qmlRoot) { throw "Missing PySide6 QML root inside $internal" }
+          foreach ($mod in @("QtQuick", "QtQuick\Effects", "QtMultimedia")) {
+            $mp = Join-Path $qmlRoot $mod
+            if (-not (Test-Path $mp)) { throw "Missing bundled QML module: $mp" }
+          }
+          Write-Host "[OK] Bundled QML files and modules verified in $internal"
+
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $env:QSG_RHI_BACKEND = "software"
+          $env:QML2_IMPORT_PATH = (Resolve-Path $qmlRoot).Path
+          $bundledQmlScene = (Resolve-Path (Join-Path $internal "ui\output_qml\qml\OutputScene.qml")).Path
+          & .\build\venv\Scripts\python.exe -c @"
+          import sys
+          sys.path.insert(0, 'blindcue')
+          from pathlib import Path
+          from PySide6.QtWidgets import QApplication
+          app = QApplication(sys.argv)
+          import ui.output_qml.qml_output_window as qow
+          qow._QML_SCENE_PATH = Path(r'$bundledQmlScene')
+          win = qow.QmlOutputWindow()
+          assert win.rootObject() is not None, 'OutputScene.qml rootObject is None'
+          win.close()
+          print('[OK] Headless OutputScene.qml loaded from bundle without errors')
+          "@
+          if ($LASTEXITCODE -ne 0) { throw "Headless OutputScene.qml smoke test failed" }
+
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installer

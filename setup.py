@@ -190,7 +190,7 @@ def _show_error(message: str) -> None:
         root.withdraw()
         messagebox.showerror("BlindCue", message, parent=root)
         root.destroy()
-    except Exception:  # noqa: BLE001 - nessun modo grafico disponibile
+    except Exception:  # noqa: BLE001, S110 - nessun modo grafico disponibile
         pass
 
 
@@ -227,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if "--uninstall" in args:
-        removed = installer_core.uninstall()
+        removed = installer_core.uninstall(purge_user_data="--purge" in args)
         if not removed:
             print(f"{CYAN}[INFO]{RESET} Nessuna installazione da rimuovere.")
             return 0

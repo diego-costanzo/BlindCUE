@@ -16,6 +16,7 @@ if [ -z "${WAYLAND_DISPLAY:-}" ]; then
     exit 1
 fi
 export QT_QPA_PLATFORM=wayland
+export LC_NUMERIC=C
 
 if [ -x "${DIR}/.venv/bin/python" ]; then
     exec "${DIR}/.venv/bin/python" "${DIR}/blindcue/main.py" "$@"
@@ -29,5 +30,4 @@ if ! python3 -c "import PySide6" 2>/dev/null; then
     exit 1
 fi
 
-export LC_NUMERIC=C
 exec python3 "${DIR}/blindcue/main.py" "$@"
