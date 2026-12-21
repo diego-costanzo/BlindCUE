@@ -440,6 +440,7 @@ class QmlOutputWindow(QQuickView):
             self._stop_timer_entry(self._master_fade_timers, layer)
         self._master_fade_clocks.clear()
         self.clear_all_layers()
+        self.clear_countdown_overlay()
         self._panic_black = is_default_tappo_path(self._layer0_path)
         self._update_tappo_visibility()
         logger.warning(
@@ -1276,6 +1277,26 @@ class QmlOutputWindow(QQuickView):
         except (RuntimeError, ValueError, TypeError) as exc:
             logger.error("[OUTPUT-QML] show_mirrored_frame() failed on layer %d: %s", layer, exc)
 
+    def show_countdown_overlay(self, frame_image: QImage, opacity: float = 1.0) -> None:
+        """Display a full-canvas transparent countdown frame above Layer 3 (z=100)."""
+        try:
+            if frame_image is None or frame_image.isNull():
+                return
+            clamped_op = max(0.0, min(1.0, float(opacity)))
+            url = self._provider.set_image("countdown", frame_image)
+            self._bridge.set_countdown_opacity(clamped_op)
+            self._bridge.set_countdown_url(url)
+            self._bridge.set_countdown_visible(True)
+        except (RuntimeError, ValueError, TypeError) as exc:
+            logger.error("[OUTPUT-QML] show_countdown_overlay() failed: %s", exc)
+
+    def clear_countdown_overlay(self) -> None:
+        """Hide and release the dedicated countdown overlay without touching Layers 1–3."""
+        self._bridge.set_countdown_visible(False)
+        self._bridge.set_countdown_url("")
+        self._bridge.set_countdown_opacity(1.0)
+        self._provider.clear_slot("countdown")
+
     def fade_in_layer(
         self,
         layer: int,
@@ -1956,6 +1977,7 @@ class QmlOutputWindow(QQuickView):
 
         self._image_cache.clear()
         self._surface_mask_cache.clear()
+        self.clear_countdown_overlay()
         self._provider.clear_all()
         self._layer0_pattern_cache = None
         self.close()

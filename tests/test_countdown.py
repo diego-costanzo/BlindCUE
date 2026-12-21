@@ -266,3 +266,180 @@ def test_nine_zone_positions_and_synthesized_sfx(qapp):
         ctrl.stop(clear_overlay=False)
     finally:
         QStandardPaths.setTestModeEnabled(False)
+
+
+def test_countdown_overlay_wiring_preserves_media_layers_and_dual_routing(qapp, tmp_path):
+    """_wire_countdown_overlay uses _dual_output_active() and never touches/clears Layers 1..3."""
+    from main import _wire_countdown_overlay
+    from PySide6.QtGui import QColor, QImage
+    from ui.output_window import OutputWindow
+
+    live_png = tmp_path / "bg_l3.png"
+    img = QImage(160, 90, QImage.Format.Format_ARGB32_Premultiplied)
+    img.fill(QColor(30, 90, 200, 255))
+    assert img.save(str(live_png))
+
+    win_a = OutputWindow()
+    win_b = OutputWindow()
+    ctrl = CountdownController()
+    dual_state = {"active": False}
+    try:
+        win_a.show_image(3, str(live_png))
+        win_b.show_image(3, str(live_png))
+        assert win_a._image_containers[3].isVisible() is True
+        assert win_b._image_containers[3].isVisible() is True
+
+        clear_calls: list[tuple[str, int]] = []
+        win_a.clear_layer = lambda l: clear_calls.append(("A", l))  # type: ignore[method-assign]
+        win_b.clear_layer = lambda l: clear_calls.append(("B", l))  # type: ignore[method-assign]
+
+        resolve_win = _wire_countdown_overlay(ctrl, win_a, win_b, lambda: dual_state["active"])
+
+        # With dual inactive, target "B" safely falls back to output A
+        assert resolve_win("B") is win_a
+        ctrl.start_quick_test(10, CountdownConfig(output_target="B", layer=3))
+        assert win_a._countdown_item.isVisible() is True
+        assert win_b._countdown_item.isVisible() is False
+
+        # Enabling dual mode routes subsequent frames to output B and clears output A's overlay
+        dual_state["active"] = True
+        assert resolve_win("B") is win_b
+        ctrl._on_tick()
+        assert win_b._countdown_item.isVisible() is True
+        assert win_a._countdown_item.isVisible() is False
+
+        # Stopping countdown clears dedicated overlay without ever calling clear_layer(1..3)
+        ctrl.stop(clear_overlay=True)
+        assert win_a._countdown_item.isVisible() is False
+        assert win_b._countdown_item.isVisible() is False
+        assert clear_calls == []
+        assert win_a._image_containers[3].isVisible() is True
+        assert win_b._image_containers[3].isVisible() is True
+    finally:
+        ctrl.stop(clear_overlay=False)
+        win_a.force_close()
+        win_b.force_close()
+        win_a.deleteLater()
+        win_b.deleteLater()
+
+
+def test_fade_all_stops_active_countdown_without_firing_zero(qapp):
+    """_execute_fade_all (backing _on_fade_all_requested) immediately disarms & clears countdown."""
+    from main import _execute_fade_all
+
+    class _DummyScheduler:
+        def __init__(self) -> None:
+            self.cancelled = False
+            self.paused = True
+
+        def cancel_all(self) -> None:
+            self.cancelled = True
+
+        def set_paused(self, val: bool) -> None:
+            self.paused = val
+
+    class _DummyOut:
+        def __init__(self) -> None:
+            self.master_fades_paused = True
+            self.overlay_cleared = False
+
+        def set_master_fades_paused(self, val: bool) -> None:
+            self.master_fades_paused = val
+
+        def clear_countdown_overlay(self) -> None:
+            self.overlay_cleared = True
+
+    class _DummyMainWin:
+        def __init__(self) -> None:
+            self.global_paused = True
+
+        def set_global_paused(self, val: bool, *, silent: bool = False) -> None:
+            self.global_paused = val
+
+    ctrl = CountdownController()
+    zeros: list[tuple[str, object]] = []
+    clears: list[tuple[str, int]] = []
+    ctrl.zero_triggered.connect(lambda a, cid: zeros.append((a, cid)))
+    ctrl.overlay_cleared.connect(lambda t, l: clears.append((t, l)))
+
+    ctrl.start_quick_test(
+        12,
+        CountdownConfig(output_target="A", layer=3, zero_action="fire_cue", zero_cue_id=9),
+    )
+    assert ctrl.state() == "RUNNING"
+
+    sched = _DummyScheduler()
+    out_a, out_b = _DummyOut(), _DummyOut()
+    mwin = _DummyMainWin()
+    paused_set = {1, 2}
+    faded_layers: list[tuple[int, float]] = []
+
+    _execute_fade_all(
+        2.5,
+        countdown_ctrl=ctrl,
+        scheduler=sched,
+        output_windows=(out_a, out_b),
+        paused_layers_by_global=paused_set,
+        main_win=mwin,
+        active_live_cues={1: object(), 3: object()},
+        clear_layer_fn=lambda layer, fade_override=None: faded_layers.append((layer, fade_override)),
+    )
+
+    assert ctrl.state() == "IDLE"
+    assert clears == [("A", 3)]
+    assert zeros == []
+    assert sched.cancelled is True and sched.paused is False
+    assert out_a.master_fades_paused is False and out_b.master_fades_paused is False
+    assert paused_set == set()
+    assert mwin.global_paused is False
+    assert faded_layers == [(1, 2.5), (3, 2.5)]
+
+
+def test_countdown_audio_player_preloads_wavs_and_routes_via_device_manager(qapp, monkeypatch):
+    """CountdownAudioPlayer preloads WAVs before first play() and tracks DeviceManager Master Sala."""
+    import engine.countdown_sfx as sfx_mod
+    from engine.countdown_sfx import ALL_SFX_KINDS, CountdownAudioPlayer
+    from engine.device_manager import DeviceManager
+    from PySide6.QtCore import QStandardPaths
+    from PySide6.QtMultimedia import QMediaDevices
+
+    QStandardPaths.setTestModeEnabled(True)
+    try:
+        player = CountdownAudioPlayer()
+        # Every built-in tick & zero WAV is already synthesized and bound to a QSoundEffect
+        for kind in ALL_SFX_KINDS:
+            assert player.is_preloaded(kind) is True
+            eff = player._effects[kind]
+            assert not eff.source().isEmpty()
+            assert Path(eff.source().toLocalFile()).is_file()
+
+        # First play() must NOT call ensure_sfx_wav synchronously (already preloaded)
+        def _forbid_lazy_synth(_kind: str):
+            raise AssertionError("WAV should have been preloaded before play()")
+
+        monkeypatch.setattr(sfx_mod, "ensure_sfx_wav", _forbid_lazy_synth)
+        player.play("tick_wood", 70)
+
+        # Registering with DeviceManager routes countdown SFX to Master Sala and updates on change
+        mgr = DeviceManager()
+        routed_devices: list[object] = []
+        orig_set_dev = player.set_audio_device
+
+        def _spy_set_dev(dev):
+            routed_devices.append(dev)
+            orig_set_dev(dev)
+
+        monkeypatch.setattr(player, "set_audio_device", _spy_set_dev)
+        mgr.register_countdown_audio(player)
+        assert len(routed_devices) == 1
+        assert routed_devices[-1] == mgr.get_master_audio_device()
+
+        available = DeviceManager.get_available_audio_devices()
+        target_dev = available[-1] if available else QMediaDevices.defaultAudioOutput()
+        mgr.set_master_audio_device(target_dev)
+        assert len(routed_devices) == 2
+        if target_dev is not None and not target_dev.isNull():
+            for kind in ALL_SFX_KINDS:
+                assert player._effects[kind].audioDevice() == player.get_audio_device()
+    finally:
+        QStandardPaths.setTestModeEnabled(False)

@@ -32,6 +32,9 @@ class OutputSceneBridge(QObject):
     layer0UrlChanged = Signal()
     layer0VisibleChanged = Signal()
     layer0FillModeChanged = Signal()
+    countdownUrlChanged = Signal()
+    countdownVisibleChanged = Signal()
+    countdownOpacityChanged = Signal()
     isHardwareRhiChanged = Signal()
     calibrationOverlayActiveChanged = Signal()
 
@@ -42,6 +45,9 @@ class OutputSceneBridge(QObject):
         self._layer0_url: str = ""
         self._layer0_visible: bool = True
         self._layer0_fill_mode: int = IMAGE_FILL_STRETCH
+        self._countdown_url: str = ""
+        self._countdown_visible: bool = False
+        self._countdown_opacity: float = 1.0
         self._is_hardware_rhi: bool = False
         self._calibration_overlay_active: bool = False
 
@@ -108,6 +114,39 @@ class OutputSceneBridge(QObject):
             self.layer0FillModeChanged.emit()
 
     layer0FillMode = Property(int, _get_layer0_fill_mode, notify=layer0FillModeChanged)
+
+    # ── countdownUrl / countdownVisible / countdownOpacity ────────────
+    def _get_countdown_url(self) -> str:
+        return self._countdown_url
+
+    def set_countdown_url(self, url: str) -> None:
+        if url != self._countdown_url:
+            self._countdown_url = url
+            self.countdownUrlChanged.emit()
+
+    countdownUrl = Property(str, _get_countdown_url, notify=countdownUrlChanged)
+
+    def _get_countdown_visible(self) -> bool:
+        return self._countdown_visible
+
+    def set_countdown_visible(self, visible: bool) -> None:
+        flag = bool(visible)
+        if flag != self._countdown_visible:
+            self._countdown_visible = flag
+            self.countdownVisibleChanged.emit()
+
+    countdownVisible = Property(bool, _get_countdown_visible, notify=countdownVisibleChanged)
+
+    def _get_countdown_opacity(self) -> float:
+        return self._countdown_opacity
+
+    def set_countdown_opacity(self, value: float) -> None:
+        v = max(0.0, min(1.0, float(value)))
+        if v != self._countdown_opacity:
+            self._countdown_opacity = v
+            self.countdownOpacityChanged.emit()
+
+    countdownOpacity = Property(float, _get_countdown_opacity, notify=countdownOpacityChanged)
 
     # ── isHardwareRhi ─────────────────────────────────────────────────
     def _get_is_hardware_rhi(self) -> bool:

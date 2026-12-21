@@ -283,6 +283,57 @@ def _dispatch_countdown_zero(main_win: MainWindow, action: str, cue_id) -> None:
         main_win._fire_cue_chain(main_win._go_target_index(), auto=True)
 
 
+def _wire_countdown_overlay(
+    countdown_ctrl,
+    output_win,
+    output_win_b,
+    dual_output_active_fn,
+):
+    """Wire CountdownController to the dedicated z=100 overlay slot without touching Layers 1–3."""
+
+    def _countdown_window(target: str):
+        if target == "B" and dual_output_active_fn():
+            return output_win_b
+        return output_win
+
+    def _on_countdown_frame(target: str, _layer: int, img) -> None:
+        win = _countdown_window(target)
+        other = output_win if win is output_win_b else output_win_b
+        other.clear_countdown_overlay()
+        win.show_countdown_overlay(img, opacity=1.0)
+
+    def _on_countdown_cleared(_target: str, _layer: int) -> None:
+        output_win.clear_countdown_overlay()
+        output_win_b.clear_countdown_overlay()
+
+    countdown_ctrl.frame_ready.connect(_on_countdown_frame)
+    countdown_ctrl.overlay_cleared.connect(_on_countdown_cleared)
+    return _countdown_window
+
+
+def _execute_fade_all(
+    seconds: float,
+    *,
+    countdown_ctrl,
+    scheduler,
+    output_windows: tuple,
+    paused_layers_by_global: set,
+    main_win,
+    active_live_cues: dict,
+    clear_layer_fn,
+) -> None:
+    """Stop active countdown, unpause transport, and fade out every live layer over *seconds*."""
+    countdown_ctrl.emergency_stop()
+    scheduler.cancel_all()
+    scheduler.set_paused(False)
+    for out in output_windows:
+        out.set_master_fades_paused(False)
+    paused_layers_by_global.clear()
+    main_win.set_global_paused(False, silent=True)
+    for layer in list(active_live_cues):
+        clear_layer_fn(layer, fade_override=seconds)
+
+
 def main() -> int:
     """Bootstrap BlindCue and run the Qt event loop.
 
@@ -503,21 +554,19 @@ def main() -> int:
     from engine.countdown_sfx import CountdownAudioPlayer
     from ui.countdown_dialog import CountdownController
     countdown_ctrl = CountdownController(main_win)
-    countdown_sfx = CountdownAudioPlayer(main_win)
+    countdown_sfx = CountdownAudioPlayer(
+        main_win,
+        audio_device=device_mgr.get_master_audio_device(),
+    )
+    device_mgr.register_countdown_audio(countdown_sfx)
     main_win.set_countdown_controller(countdown_ctrl)
 
-    def _countdown_window(target: str):
-        if target == "B" and getattr(main_win, "_dual_output_active", False):
-            return output_win_b
-        return output_win
-
-    def _on_countdown_frame(target: str, layer: int, img) -> None:
-        win = _countdown_window(target)
-        win.show_mirrored_frame(layer, img, opacity=1.0)
-
-    def _on_countdown_cleared(target: str, layer: int) -> None:
-        win = _countdown_window(target)
-        win.clear_layer(layer)
+    _countdown_window = _wire_countdown_overlay(
+        countdown_ctrl,
+        output_win,
+        output_win_b,
+        _dual_output_active,
+    )
 
     def _on_countdown_zero(action: str, cue_id) -> None:
         try:
@@ -525,8 +574,6 @@ def main() -> int:
         except Exception as exc:
             logger.error("[COUNTDOWN] Error executing ZERO action (%s): %s", action, exc, exc_info=True)
 
-    countdown_ctrl.frame_ready.connect(_on_countdown_frame)
-    countdown_ctrl.overlay_cleared.connect(_on_countdown_cleared)
     countdown_ctrl.zero_triggered.connect(_on_countdown_zero)
     countdown_ctrl.status_changed.connect(main_win.set_countdown_status_pill)
     countdown_ctrl.tick_sound_requested.connect(countdown_sfx.play)
@@ -1587,14 +1634,16 @@ def main() -> int:
     def _on_fade_all_requested(seconds: float) -> None:
         """Fade All: every live layer fades out together over *seconds*, then stops."""
         try:
-            scheduler.cancel_all()
-            scheduler.set_paused(False)
-            for out in (output_win, output_win_b):
-                out.set_master_fades_paused(False)
-            paused_layers_by_global.clear()
-            main_win.set_global_paused(False, silent=True)
-            for layer in list(active_live_cues):
-                _on_layer_clear_requested(layer, fade_override=seconds)
+            _execute_fade_all(
+                seconds,
+                countdown_ctrl=countdown_ctrl,
+                scheduler=scheduler,
+                output_windows=(output_win, output_win_b),
+                paused_layers_by_global=paused_layers_by_global,
+                main_win=main_win,
+                active_live_cues=active_live_cues,
+                clear_layer_fn=_on_layer_clear_requested,
+            )
             logger.info("[MAIN] Fade All over %.2fs", seconds)
         except Exception as exc:
             logger.error("[MAIN] Error executing Fade All: %s", exc)

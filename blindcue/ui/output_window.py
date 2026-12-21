@@ -476,6 +476,13 @@ class OutputWindow(QWidget):
         self._video_container = self._video_containers[1]
         self._video_item = self._video_items[1]
 
+        # Dedicated full-canvas Countdown Overlay above Layer 3 (z=100, isolated from surfaces)
+        self._countdown_item = QGraphicsPixmapItem()
+        self._countdown_item.setZValue(100)
+        self._countdown_item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        self._countdown_item.hide()
+        self._scene.addItem(self._countdown_item)
+
         # Live Projector Calibration Overlay (F7)
         self._calibration_item = SurfaceCalibrationOverlayItem(self)
         self._scene.addItem(self._calibration_item)
@@ -615,6 +622,7 @@ class OutputWindow(QWidget):
 
         self._scene.setSceneRect(0, 0, w, h)
         self._view.fitInView(self._scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+        self._fit_countdown_overlay()
 
     def set_layer0_image(self, image_path: str | None) -> bool:
         """Set or change the Layer 0 failsafe image dynamically."""
@@ -1170,6 +1178,42 @@ class OutputWindow(QWidget):
             )
         except Exception as exc:
             logger.error("[OUTPUT] show_mirrored_frame() failed on layer %d: %s", layer, exc)
+
+    def _fit_countdown_overlay(self) -> None:
+        """Fit the dedicated countdown pixmap item across the full canvas (PreserveAspectFit)."""
+        pix = self._countdown_item.pixmap()
+        if pix.isNull():
+            return
+        cw, ch = self._canvas_size()
+        pw, ph = max(1, pix.width()), max(1, pix.height())
+        scale = min(cw / pw, ch / ph)
+        self._countdown_item.setScale(scale)
+        self._countdown_item.setPos((cw - pw * scale) / 2.0, (ch - ph * scale) / 2.0)
+
+    def show_countdown_overlay(self, frame_image: QImage, opacity: float = 1.0) -> None:
+        """Display a full-canvas transparent countdown frame above Layer 3 (z=100)."""
+        try:
+            if frame_image is None or frame_image.isNull():
+                return
+            pix = QPixmap.fromImage(frame_image)
+            if pix.isNull():
+                return
+            self._countdown_item.setPixmap(pix)
+            self._countdown_item.setOpacity(max(0.0, min(1.0, float(opacity))))
+            self._fit_countdown_overlay()
+            self._countdown_item.show()
+        except (RuntimeError, ValueError, TypeError) as exc:
+            logger.error("[OUTPUT] show_countdown_overlay() failed: %s", exc)
+
+    def clear_countdown_overlay(self) -> None:
+        """Hide and release the dedicated countdown overlay without touching Layers 1–3."""
+        if not self._countdown_item.isVisible() and self._countdown_item.pixmap().isNull():
+            return
+        self._countdown_item.hide()
+        self._countdown_item.setPixmap(QPixmap())
+        self._countdown_item.setOpacity(1.0)
+        self._countdown_item.setScale(1.0)
+        self._countdown_item.setPos(0.0, 0.0)
 
     def ensure_live_video_visible(self, layer: int, scale: float = 1.0, crop: dict | None = None,
                                   pos_x: float = 0.0, pos_y: float = 0.0,
@@ -1904,6 +1948,7 @@ class OutputWindow(QWidget):
             self._stop_timer_entry(self._layer_fade_timers, layer)
             self._stop_timer_entry(self._deck_swap_timers, layer)
         self.clear_all_layers()
+        self.clear_countdown_overlay()
         self._panic_black = is_default_tappo_path(self._layer0_path)
         self._update_tappo_visibility()
         logger.warning(

@@ -78,6 +78,7 @@ class DeviceManager(QObject):
 
         # Registered consumers
         self._live_players: list[Any] = []
+        self._countdown_audio: Any | None = None
         self._test_player: Any | None = None
         self._earcon_mgr: Any | None = None
         self._output_window: Any | None = None
@@ -150,6 +151,16 @@ class DeviceManager(QObject):
             for p in self._live_players:
                 if hasattr(p, "set_audio_device"):
                     p.set_audio_device(self._master_device)
+
+    def register_countdown_audio(self, countdown_audio: Any | None) -> None:
+        """Register the live countdown SFX player so ticks and chimes route to Master Sala."""
+        self._countdown_audio = countdown_audio
+        if (
+            self._countdown_audio is not None
+            and self._master_device is not None
+            and hasattr(self._countdown_audio, "set_audio_device")
+        ):
+            self._countdown_audio.set_audio_device(self._master_device)
 
     def register_test_player(self, player: Any | None) -> None:
         """Register test player to receive monitor/PFL audio device updates."""
@@ -225,6 +236,8 @@ class DeviceManager(QObject):
         for p in self._live_players:
             if hasattr(p, "set_audio_device"):
                 p.set_audio_device(device)
+        if self._countdown_audio is not None and hasattr(self._countdown_audio, "set_audio_device"):
+            self._countdown_audio.set_audio_device(device)
         desc = self._device_label(device)
         logger.info("[DEVICE-MGR] Master audio device updated to '%s'", desc)
         self.master_device_changed.emit(desc)

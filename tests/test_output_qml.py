@@ -1240,3 +1240,106 @@ def test_create_output_window_auto_platform_selection_and_fallback(qapp, monkeyp
     finally:
         w_fallback.force_close()
         w_fallback.deleteLater()
+
+
+def test_dedicated_countdown_overlay_z100_isolates_layers_1_to_3(qapp, tmp_path):
+    """Countdown renders on dedicated z=100 overlay without touching Layers 1..3 or PiP/keystone."""
+    media_png = tmp_path / "layer3_live.png"
+    media_img = QImage(320, 180, QImage.Format.Format_ARGB32_Premultiplied)
+    media_img.fill(QColor(20, 160, 220, 255))
+    assert media_img.save(str(media_png))
+
+    cd_frame_a = QImage(1920, 1080, QImage.Format.Format_ARGB32_Premultiplied)
+    cd_frame_a.fill(QColor(255, 200, 0, 128))
+    cd_frame_b = QImage(1920, 1080, QImage.Format.Format_ARGB32_Premultiplied)
+    cd_frame_b.fill(QColor(255, 60, 0, 180))
+
+    pip_surface = SurfaceDefinition(
+        surface_id="pip_corner",
+        name="PiP Corner",
+        mode=SurfaceMode.RECTANGLE.value,
+        x=0.65,
+        y=0.65,
+        w=0.25,
+        h=0.25,
+    )
+
+    # 1) QML Backend: dedicated Image item at z=100, full stageCanvas, never clears Layer 3
+    qml_win = QmlOutputWindow()
+    try:
+        qml_win.resize(1280, 720)
+        qml_win.set_surfaces([create_default_surface_for_test(), pip_surface])
+        qml_win.show_image(3, str(media_png), surface_id="pip_corner")
+        assert qml_win._image_visible[3] is True
+
+        clear_calls: list[int] = []
+        orig_clear = qml_win.clear_layer
+        qml_win.clear_layer = lambda l: (clear_calls.append(l), orig_clear(l))  # type: ignore[method-assign]
+
+        root = qml_win.rootObject()
+        assert root is not None
+        cd_item = root.findChild(QObject, "countdownOverlay")
+        stage_canvas = root.findChild(QObject, "stageCanvas")
+        assert cd_item is not None and stage_canvas is not None
+        assert cd_item.property("z") == pytest.approx(100.0)
+        assert cd_item.property("visible") is False
+
+        qml_win.show_countdown_overlay(cd_frame_a, opacity=0.9)
+        url1 = qml_win._bridge.countdownUrl
+        assert url1.startswith("image://blindcue/countdown?rev=")
+        assert qml_win._bridge.countdownVisible is True
+        assert cd_item.property("visible") is True
+        # Overlay covers the full stageCanvas rather than Layer 3's 25% PiP slice
+        assert cd_item.property("width") == pytest.approx(stage_canvas.property("width"))
+        assert cd_item.property("height") == pytest.approx(stage_canvas.property("height"))
+        assert qml_win._layer_bridges[3].sliceW < stage_canvas.property("width") * 0.5
+
+        # Double-buffered frame swap advances provider revision while Layer 3 remains untouched
+        qml_win.show_countdown_overlay(cd_frame_b, opacity=1.0)
+        assert qml_win._bridge.countdownUrl != url1
+        assert qml_win._image_visible[3] is True
+
+        qml_win.clear_countdown_overlay()
+        assert qml_win._bridge.countdownVisible is False
+        assert qml_win._provider.has_image("countdown") is False
+        assert clear_calls == []
+        assert qml_win._image_visible[3] is True
+    finally:
+        qml_win.force_close()
+        qml_win.deleteLater()
+
+    # 2) Raster Fallback Backend (offscreen OutputWindow): zValue == 100, Layer 3 untouched
+    raster_win = OutputWindow()
+    try:
+        raster_win.resize(1280, 720)
+        raster_win.set_surfaces([create_default_surface_for_test(), pip_surface])
+        raster_win.show_image(3, str(media_png), surface_id="pip_corner")
+        assert raster_win._image_containers[3].isVisible() is True
+
+        raster_clears: list[int] = []
+        orig_raster_clear = raster_win.clear_layer
+        raster_win.clear_layer = lambda l: (raster_clears.append(l), orig_raster_clear(l))  # type: ignore[method-assign]
+
+        assert raster_win._countdown_item.zValue() == pytest.approx(100.0)
+        assert raster_win._countdown_item.parentItem() is None
+        assert raster_win._countdown_item.isVisible() is False
+
+        raster_win.show_countdown_overlay(cd_frame_a, opacity=0.85)
+        assert raster_win._countdown_item.isVisible() is True
+        assert not raster_win._countdown_item.pixmap().isNull()
+        assert raster_win._countdown_item.opacity() == pytest.approx(0.85)
+
+        raster_win.clear_countdown_overlay()
+        assert raster_win._countdown_item.isVisible() is False
+        assert raster_win._countdown_item.pixmap().isNull()
+        assert raster_clears == []
+        assert raster_win._image_containers[3].isVisible() is True
+    finally:
+        raster_win.force_close()
+        raster_win.deleteLater()
+
+
+def create_default_surface_for_test() -> SurfaceDefinition:
+    from models.surface import create_default_surface
+
+    return create_default_surface()

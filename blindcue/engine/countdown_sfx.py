@@ -12,7 +12,9 @@ import math
 import struct
 import tempfile
 import wave
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import QObject, QStandardPaths, QUrl
 
@@ -32,6 +34,10 @@ ZERO_SOUNDS: tuple[tuple[str, str], ...] = (
     ("chime_festive", "Campana / Accordo Festoso"),
     ("gong_theater", "Gong Teatrale"),
     ("buzzer_quiz", "Segnale Fine Tempo (Quiz)"),
+)
+
+ALL_SFX_KINDS: tuple[str, ...] = tuple(
+    dict.fromkeys(k for k, _ in TICK_SOUNDS + ZERO_SOUNDS if k != "none")
 )
 
 
@@ -137,24 +143,84 @@ def ensure_sfx_wav(kind: str) -> Path | None:
 class CountdownAudioPlayer(QObject):
     """Lightweight cached ``QSoundEffect`` player for countdown ticks & zero chimes."""
 
-    def __init__(self, parent: QObject | None = None) -> None:
+    def __init__(
+        self,
+        parent: QObject | None = None,
+        *,
+        audio_device: Any | None = None,
+        preload: bool = True,
+    ) -> None:
         super().__init__(parent)
-        self._effects: dict[str, object] = {}
+        self._effects: dict[str, Any] = {}
+        self._audio_device: Any | None = audio_device
+        if preload:
+            self.preload()
+
+    @staticmethod
+    def _is_valid_device(device: Any | None) -> bool:
+        if device is None:
+            return False
+        is_null = getattr(device, "isNull", None)
+        return not (callable(is_null) and is_null())
+
+    def get_audio_device(self) -> Any | None:
+        """Return the Master Sala audio device currently assigned to countdown SFX."""
+        return self._audio_device
+
+    def set_audio_device(self, device: Any | None) -> None:
+        """Route all countdown sound effects to *device* (Master Sala output)."""
+        try:
+            if not self._is_valid_device(device):
+                from PySide6.QtMultimedia import QMediaDevices
+
+                device = QMediaDevices.defaultAudioOutput()
+            self._audio_device = device
+            if self._is_valid_device(device):
+                for eff in self._effects.values():
+                    eff.setAudioDevice(device)
+        except Exception:
+            logger.debug("[COUNTDOWN_SFX] Could not update audio device", exc_info=True)
+
+    def _ensure_effect(self, kind: str) -> Any | None:
+        if not kind or kind == "none":
+            return None
+        eff = self._effects.get(kind)
+        if eff is not None:
+            return eff
+        wav_path = ensure_sfx_wav(kind)
+        if wav_path is None:
+            return None
+        from PySide6.QtMultimedia import QSoundEffect
+
+        eff = QSoundEffect(self)
+        if self._is_valid_device(self._audio_device):
+            eff.setAudioDevice(self._audio_device)
+        eff.setSource(QUrl.fromLocalFile(str(wav_path)))
+        self._effects[kind] = eff
+        return eff
+
+    def preload(self, kinds: Sequence[str] | None = None) -> None:
+        """Pre-synthesize WAV files and initialize ``QSoundEffect`` buffers ahead of first play."""
+        targets = kinds if kinds is not None else ALL_SFX_KINDS
+        for kind in targets:
+            if not kind or kind == "none":
+                continue
+            try:
+                self._ensure_effect(kind)
+            except Exception:
+                logger.debug("[COUNTDOWN_SFX] Could not preload %s", kind, exc_info=True)
+
+    def is_preloaded(self, kind: str) -> bool:
+        """Return True when *kind* already has a pre-initialized ``QSoundEffect``."""
+        return kind in self._effects
 
     def play(self, kind: str, volume_pct: int = 80) -> None:
         if not kind or kind == "none":
             return
         try:
-            from PySide6.QtMultimedia import QSoundEffect
-
-            eff = self._effects.get(kind)
+            eff = self._ensure_effect(kind)
             if eff is None:
-                wav_path = ensure_sfx_wav(kind)
-                if wav_path is None:
-                    return
-                eff = QSoundEffect(self)
-                eff.setSource(QUrl.fromLocalFile(str(wav_path)))
-                self._effects[kind] = eff
+                return
             eff.setVolume(max(0.0, min(1.0, float(volume_pct) / 100.0)))
             eff.play()
         except Exception:

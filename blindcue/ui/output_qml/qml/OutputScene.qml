@@ -159,6 +159,21 @@ Rectangle {
             z: 35
         }
 
+        // Dedicated full-canvas Countdown Overlay — above Layer 3, isolated from PiP/keystone
+        Image {
+            id: countdownOverlay
+            objectName: "countdownOverlay"
+            anchors.fill: parent
+            z: 100
+            source: sceneBridge.countdownUrl
+            visible: sceneBridge.countdownVisible && source !== ""
+            opacity: sceneBridge.countdownOpacity
+            fillMode: Image.PreserveAspectFit
+            cache: false
+            asynchronous: false
+            smooth: true
+        }
+
         CalibrationOverlay {
             id: calibrationOverlay
             objectName: "calibrationOverlay"
