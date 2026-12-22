@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from ui.main_window._common import *  # noqa: F403,F401,F405
+from ui.main_window._common import *
 from ui.main_window._common import (  # noqa: F401
-    _AutosaveWorker,
     _DEFAULT_TOP_RATIOS,
     _MEDIA_ICONS,
+    _AutosaveWorker,
     _demote_live_on_layer,
 )
 
@@ -15,11 +15,10 @@ class _WaveformWorkerMixin:
     _WAVEFORM_CACHE_MAX = 32
 
     def _ensure_silent_tracks(self) -> set[str]:
-        silent = getattr(self, "_silent_tracks", None)
-        if silent is None:
-            silent = set()
-            self._silent_tracks = silent
-        return silent
+        """Return ``_silent_tracks`` (initialized in MainWindow, fallback for test doubles)."""
+        if not hasattr(self, "_silent_tracks"):
+            self._silent_tracks = set()
+        return self._silent_tracks
 
     def _request_waveform(self, cue: Cue) -> None:
         # Group containers and broken/offline cues have no media of their own:
@@ -30,13 +29,12 @@ class _WaveformWorkerMixin:
             self._waveform.set_peaks(np.array([]))
             return
         path = os.path.abspath(cue.file_path)
-        silent_tracks = self._ensure_silent_tracks()
         cached = self._waveform_cache.get(path)
         if isinstance(cached, np.ndarray):
             self._waveform.set_silent_track(False)
             self._waveform.set_peaks(cached)
             return
-        if cue.media_type == MediaType.VIDEO and path in silent_tracks:
+        if cue.media_type == MediaType.VIDEO and path in self._ensure_silent_tracks():
             self._waveform.set_peaks(np.array([]))
             self._waveform.set_silent_track(True)
             self._waveform_panel.set_envelope_mode("opacity")
@@ -55,7 +53,7 @@ class _WaveformWorkerMixin:
             analyzer.signals.finished.connect(self._on_analyzer_finished)
             analyzer.signals.error.connect(self._on_analyzer_error)
             self._thread_pool.start(analyzer)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error("Waveform request failed: %s", exc)
 
     def _discard_analyzer_for_path(self, path: str) -> None:

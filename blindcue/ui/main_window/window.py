@@ -8,35 +8,34 @@ The implementation is split across small mixin modules in this package.
 
 from __future__ import annotations
 
-from ui.main_window._common import *  # noqa: F403,F401,F405
+from ui.main_window._actions import _ActionsMixin
+from ui.main_window._common import *
 from ui.main_window._common import (  # noqa: F401
-    _AutosaveWorker,
     _DEFAULT_TOP_RATIOS,
     _MEDIA_ICONS,
+    _AutosaveWorker,
     _demote_live_on_layer,
 )
-
-from ui.main_window._window_setup import _WindowSetupMixin
-from ui.main_window._undo import _UndoRedoMixin
-from ui.main_window._menu import _MenuMixin
-from ui.main_window._layout import _LayoutMixin
+from ui.main_window._cue_manip import _CueManipMixin
 from ui.main_window._cue_table import _CueTableMixin
-from ui.main_window._remote import _RemoteMixin
-from ui.main_window._waveform import _WaveformMixin
-from ui.main_window._inspector import _InspectorMixin
 from ui.main_window._envelope import _EnvelopeMixin
-from ui.main_window._previz import _PrevizMixin
-from ui.main_window._live_layer import _LiveLayerMixin
+from ui.main_window._groups import _GroupsMixin
+from ui.main_window._inspector import _InspectorMixin
 from ui.main_window._layer0 import _Layer0Mixin
+from ui.main_window._layout import _LayoutMixin
+from ui.main_window._live_layer import _LiveLayerMixin
+from ui.main_window._loudness import _LoudnessMixin
+from ui.main_window._menu import _MenuMixin
+from ui.main_window._persistence import _PersistenceMixin
+from ui.main_window._preview import _PreviewMixin
+from ui.main_window._previz import _PrevizMixin
+from ui.main_window._remote import _RemoteMixin
 from ui.main_window._selection import _SelectionMixin
 from ui.main_window._transport import _TransportMixin
-from ui.main_window._cue_manip import _CueManipMixin
-from ui.main_window._groups import _GroupsMixin
-from ui.main_window._loudness import _LoudnessMixin
-from ui.main_window._persistence import _PersistenceMixin
+from ui.main_window._undo import _UndoRedoMixin
+from ui.main_window._waveform import _WaveformMixin
 from ui.main_window._waveform_worker import _WaveformWorkerMixin
-from ui.main_window._preview import _PreviewMixin
-from ui.main_window._actions import _ActionsMixin
+from ui.main_window._window_setup import _WindowSetupMixin
 
 
 class MainWindow(
@@ -108,6 +107,13 @@ class MainWindow(
         self._device_mgr = None
         self._active_analyzers: set = set()
         self._waveform_cache: dict[str, object] = {}
+        self._silent_tracks: set[str] = set()
+        self._active_loudness_jobs: dict[int, Any] = {}
+        self._active_scan_job_ids: dict[str, int] = {}
+        self._active_dynamics_job_ids: dict[str, int] = {}
+        self._pending_loudness_scans: dict[str, list[int]] = {}
+        self._pending_dynamics_job: tuple[int, int, str] | None = None
+        self._dynamics_gen: int = 0
         self._active_test_duration: float = 0.0
         self._active_section_idx: int = -1
         self._img_previz_elapsed: float = 0.0
@@ -157,6 +163,34 @@ class MainWindow(
         self._top_ratios: tuple[float, float, float] = _DEFAULT_TOP_RATIOS
         self._applying_splitter_layout: bool = False
         self._remote_mgr: Any | None = None
+        self._checklist_ticks: dict[str, bool] = {}
+        self._go_autosave_timer: QTimer | None = None
+        self._autosave_pool: QThreadPool | None = None
+        self._autosave_in_progress: bool = False
+        self._autosave_retry_pending: bool = False
+        self._autosave_worker: _AutosaveWorker | None = None
+        self._autosave_timer: QTimer | None = None
+        self._focus_lost_shown: bool = False
+        self._focus_check_timer: QTimer | None = None
+        self._go_button_source: tuple[str, bool] | None = None
+
+        # Pre-declare widget/action references accessed by early mixin callbacks
+        self._cue_list: Any | None = None
+        self._cue_list_panel: Any | None = None
+        self._live_show_panel: Any | None = None
+        self._waveform: Any | None = None
+        self._waveform_panel: Any | None = None
+        self._live_status: Any | None = None
+        self._inspector: Any | None = None
+        self._status_label: Any | None = None
+        self._lbl_hw_info: Any | None = None
+        self._btn_jam_mode: Any | None = None
+        self._btn_go: Any | None = None
+        self._btn_test_stop: Any | None = None
+        self._act_jam_mode: Any | None = None
+        self._act_undo: Any | None = None
+        self._act_redo: Any | None = None
+        self._theme_actions: dict[str, Any] = {}
 
         self._undo = UndoManager(self)
         self._undo.commit_requested.connect(self._commit_undo_point)

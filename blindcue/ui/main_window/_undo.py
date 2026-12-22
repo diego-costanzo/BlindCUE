@@ -2,48 +2,56 @@
 
 from __future__ import annotations
 
-from ui.main_window._common import *  # noqa: F403,F401,F405
+from ui.main_window._common import *
 from ui.main_window._common import (  # noqa: F401
-    _AutosaveWorker,
     _DEFAULT_TOP_RATIOS,
     _MEDIA_ICONS,
+    _AutosaveWorker,
     _demote_live_on_layer,
 )
 
 
 class _UndoRedoMixin:
-    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+    def eventFilter(self, obj, event) -> bool:
         """Route Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y to Cue Undo/Redo unless mid-typing in QLineEdit."""
-        if event.type() == QEvent.Type.KeyPress and hasattr(obj, "window") and obj.window() is self:
-            if isinstance(obj, QLineEdit):
-                is_inline = (
-                    hasattr(self, "_cue_list")
-                    and self._cue_list.state() == QAbstractItemView.State.EditingState
-                )
-                mid_typing = is_inline or self._undo.is_debounce_active()
-                if event.matches(QKeySequence.StandardKey.Undo):
-                    if mid_typing and obj.isUndoAvailable():
-                        return False
-                    self._on_undo()
-                    return True
-                if (
-                    event.matches(QKeySequence.StandardKey.Redo)
-                    or (event.key() == Qt.Key.Key_Y and event.modifiers() == Qt.KeyboardModifier.ControlModifier)
-                ):
-                    if mid_typing and obj.isRedoAvailable():
-                        return False
-                    self._on_redo()
-                    return True
+        if (
+            event.type() == QEvent.Type.KeyPress
+            and hasattr(obj, "window")
+            and obj.window() is self
+            and isinstance(obj, QLineEdit)
+        ):
+            cue_list = getattr(self, "_cue_list", None)
+            is_inline = (
+                cue_list is not None
+                and cue_list.state() == QAbstractItemView.State.EditingState
+            )
+            mid_typing = is_inline or self._undo.is_debounce_active()
+            if event.matches(QKeySequence.StandardKey.Undo):
+                if mid_typing and obj.isUndoAvailable():
+                    return False
+                self._on_undo()
+                return True
+            if (
+                event.matches(QKeySequence.StandardKey.Redo)
+                or (event.key() == Qt.Key.Key_Y and event.modifiers() == Qt.KeyboardModifier.ControlModifier)
+            ):
+                if mid_typing and obj.isRedoAvailable():
+                    return False
+                self._on_redo()
+                return True
         return super().eventFilter(obj, event)
 
     def _current_row_or_index(self) -> int:
-        return self._cue_list.currentRow() if hasattr(self, "_cue_list") else self._current_index
+        cue_list = getattr(self, "_cue_list", None)
+        return cue_list.currentRow() if cue_list is not None else self._current_index
 
     def _on_undo_history_changed(self, can_undo: bool, can_redo: bool) -> None:
-        if hasattr(self, "_act_undo"):
-            self._act_undo.setEnabled(can_undo)
-        if hasattr(self, "_act_redo"):
-            self._act_redo.setEnabled(can_redo)
+        act_undo = getattr(self, "_act_undo", None)
+        if act_undo is not None:
+            act_undo.setEnabled(can_undo)
+        act_redo = getattr(self, "_act_redo", None)
+        if act_redo is not None:
+            act_redo.setEnabled(can_redo)
 
     def _schedule_undo_point(self) -> None:
         self._undo.schedule_commit()

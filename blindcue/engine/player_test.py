@@ -8,20 +8,15 @@ envelopes, and virtual sections A/B/C while strictly honoring the preview mute s
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from typing import Any
-from collections.abc import Callable, Sequence
 
+from models.cue import CueSection
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QAudioDevice, QAudioOutput, QMediaPlayer
 
-from engine.envelope import (
-    PreparedPointsEnvelope,
-    SectionSequencer,
-    clamp_loop_crossfade,
-    evaluate_cue_level,
-    prepare_points_envelope,
-)
-from models.cue import CueSection
+from engine.envelope import evaluate_cue_level
+from engine.player_base import _BaseCuePlayer
 
 logger = logging.getLogger(__name__)
 
@@ -36,48 +31,18 @@ class _TestSignals(QObject):
     error_occurred = Signal(str)
 
 
-class TestPlayer(QObject):
+class TestPlayer(_BaseCuePlayer):
     """Multimedia player for PRE-VIZ / TEST preview (silent by default)."""
 
     def __init__(self, video_widget: Any | None = None,
                  video_output: Any | None = None,
                  parent: QObject | None = None) -> None:
         """Create the pre-viz player bound to the sandbox video widget."""
-        super().__init__(parent)
+        super().__init__(video_widget=video_widget, video_output=video_output, parent=parent)
         self.signals = _TestSignals()
-        self._video_output = video_output or video_widget
-        self._opacity_cb: Callable[[float], None] | None = None
-        self._audio_device: QAudioDevice | None = None
 
         self._is_muted: bool = True
         self._preview_volume: float = 0.8
-        self._start_ms: int = 0
-        self._end_ms: int | None = None
-        self._duration_sec: float = 0.0
-        self._is_looping: bool = False
-        self._loop_count: int = 0
-        self._loop_fade_sec: float = 0.0
-        self._current_loop_iteration: int = 0
-        self._last_loop_pos_ms: int = 0
-
-        # Preview envelope & section state (mirrors live automation accurately)
-        self._base_volume: float = 1.0
-        self._base_opacity: float = 1.0
-        self._fade_in_sec: float = 0.0
-        self._fade_out_sec: float = 0.0
-        self._fade_curve: str = "log"
-        self._volume_points: list[list[float]] = []
-        self._opacity_points: list[list[float]] = []
-        self._volume_points_prepared: PreparedPointsEnvelope = prepare_points_envelope(())
-        self._opacity_points_prepared: PreparedPointsEnvelope = prepare_points_envelope(())
-        self._sections_cfg: list[CueSection] = []
-        self._is_video_cue: bool = False
-        self._last_emitted_opacity: float | None = None
-        self._sequencer = SectionSequencer()
-        # Same boundary latch as the live player: never react twice to the same
-        # section edge while a seek is still landing (stale position reports).
-        self._boundary_armed: bool = True
-        self._finished: bool = False
 
         self._driver_timer = QTimer(self)
         self._driver_timer.setInterval(20)
@@ -107,19 +72,6 @@ class TestPlayer(QObject):
         except Exception as exc:
             logger.critical("[TEST] Failed to initialise QtMultimedia: %s", exc, exc_info=True)
             self.signals.error_occurred.emit(f"Test Player init failed: {exc}")
-
-    def set_video_output(self, video_output: Any) -> None:
-        """Route preview video to *video_output* (QGraphicsVideoItem or widget)."""
-        self._video_output = video_output
-        self._player.setVideoOutput(video_output)
-
-    def set_video_widget(self, video_widget: Any) -> None:
-        """Alias of :meth:`set_video_output` kept for widget-oriented callers."""
-        self.set_video_output(video_widget)
-
-    def set_opacity_callback(self, callback: Callable[[float], None] | None) -> None:
-        """Register the callback that applies the preview opacity envelope."""
-        self._opacity_cb = callback
 
     def set_audio_device(self, device: QAudioDevice | None) -> None:
         """Assign preview / pre-viz audio device (e.g. Headphones / PFL monitor)."""
@@ -170,20 +122,18 @@ class TestPlayer(QObject):
         loop_fade: float | None = None,
     ) -> None:
         """Configure preview fades, envelope points and virtual sections."""
-        self._base_volume = max(0.0, min(1.0, float(base_volume)))
-        self._base_opacity = max(0.0, min(1.0, float(base_opacity)))
-        self._fade_in_sec = max(0.0, float(fade_in))
-        self._fade_out_sec = max(0.0, float(fade_out))
-        self._fade_curve = fade_curve if fade_curve in ("log", "scurve", "linear") else "log"
-        self._volume_points = [list(p) for p in volume_points]
-        self._opacity_points = [list(p) for p in opacity_points]
-        self._volume_points_prepared = prepare_points_envelope(self._volume_points)
-        self._opacity_points_prepared = prepare_points_envelope(self._opacity_points)
-        self._sections_cfg = [CueSection(**s.to_dict()) for s in sections]
-        self._is_video_cue = is_video
-        if loop_fade is not None:
-            self._loop_fade_sec = max(0.0, min(10.0, float(loop_fade)))
-        self._last_emitted_opacity = None
+        self._store_automation_fields(
+            base_volume=base_volume,
+            base_opacity=base_opacity,
+            fade_in=fade_in,
+            fade_out=fade_out,
+            fade_curve=fade_curve,
+            volume_points=volume_points,
+            opacity_points=opacity_points,
+            sections=sections,
+            is_video=is_video,
+            loop_fade=loop_fade,
+        )
         self._sequencer.configure(self._sections_cfg, self._start_ms / 1000.0, self._effective_end_sec())
         self._boundary_armed = True
         self._finished = False
@@ -208,24 +158,16 @@ class TestPlayer(QObject):
         loop_fade: float | None = None,
     ) -> None:
         """Update preview envelope/sections on the fly without stopping playback."""
-        if base_volume is not None:
-            self._base_volume = max(0.0, min(1.0, float(base_volume)))
-        if base_opacity is not None:
-            self._base_opacity = max(0.0, min(1.0, float(base_opacity)))
-        if fade_in is not None:
-            self._fade_in_sec = max(0.0, float(fade_in))
-        if fade_out is not None:
-            self._fade_out_sec = max(0.0, float(fade_out))
-        if fade_curve is not None:
-            self._fade_curve = fade_curve if fade_curve in ("log", "scurve", "linear") else "log"
-        if volume_points is not None:
-            self._volume_points = [list(p) for p in volume_points]
-            self._volume_points_prepared = prepare_points_envelope(self._volume_points)
-        if opacity_points is not None:
-            self._opacity_points = [list(p) for p in opacity_points]
-            self._opacity_points_prepared = prepare_points_envelope(self._opacity_points)
-        if loop_fade is not None:
-            self._loop_fade_sec = max(0.0, min(10.0, float(loop_fade)))
+        self._update_automation_fields(
+            base_volume=base_volume,
+            base_opacity=base_opacity,
+            fade_in=fade_in,
+            fade_out=fade_out,
+            fade_curve=fade_curve,
+            volume_points=volume_points,
+            opacity_points=opacity_points,
+            loop_fade=loop_fade,
+        )
         if sections is not None:
             self._sections_cfg = [CueSection(**s.to_dict()) for s in sections]
             self._refresh_sections()
@@ -240,7 +182,7 @@ class TestPlayer(QObject):
         before = self._sequencer.current_index
         self._sequencer.update_live_sections(self._sections_cfg, self._effective_end_sec())
         if self._sequencer.active and self._sequencer.current_index != before:
-            target_ms = int(round(self._sequencer.active_start_sec() * 1000))
+            target_ms = round(self._sequencer.active_start_sec() * 1000)
             self._boundary_armed = False
             self._player.setPosition(target_ms)
             # Keep the section bar in sync when a section is skipped mid-preview.
@@ -270,13 +212,6 @@ class TestPlayer(QObject):
         self.seek(target_sec)
         self.signals.section_changed.emit(self._sequencer.current_index)
         return target_sec
-
-    def _effective_end_sec(self) -> float:
-        if self._end_ms is not None and self._end_ms > self._start_ms:
-            return self._end_ms / 1000.0
-        if self._duration_sec > 0:
-            return self._duration_sec
-        return max(self._start_ms / 1000.0 + 0.1, 600.0)
 
     def _needs_driver(self) -> bool:
         return bool(
@@ -308,15 +243,6 @@ class TestPlayer(QObject):
             return allow_fi, allow_fo, 0.0, 0.0
         allow_fo = (not looping_inf) and (not has_inf_sec)
         return allow_fi, allow_fo, 0.0, 0.0
-
-    def _effective_loop_crossfade_sec(self) -> float:
-        if not self._is_looping or self._loop_fade_sec <= 0.0 or self._sequencer.active:
-            return 0.0
-        if self._end_ms is None and self._duration_sec <= 0.0:
-            return 0.0
-        start_s = self._start_ms / 1000.0
-        end_s = (self._end_ms / 1000.0) if (self._end_ms is not None and self._end_ms > self._start_ms) else self._duration_sec
-        return clamp_loop_crossfade(self._loop_fade_sec, end_s - start_s)
 
     def _apply_envelope_at(self, pos_sec: float) -> None:
         allow_fi, allow_fo, loop_fi, loop_fo = self._loop_fade_terms()
@@ -358,9 +284,7 @@ class TestPlayer(QObject):
                 loop_fade_in=loop_fi,
                 loop_fade_out=loop_fo,
             )
-            if self._last_emitted_opacity is None or abs(op - self._last_emitted_opacity) >= 0.004:
-                self._last_emitted_opacity = op
-                self._opacity_cb(op)
+            self._emit_opacity_if_changed(op)
 
     def _check_boundaries(self, pos_ms: int) -> None:
         if not self.is_playing() or self._finished:
@@ -385,7 +309,7 @@ class TestPlayer(QObject):
                 if next_idx is not None:
                     self.signals.section_changed.emit(next_idx)
                 if action == "JUMP" and target_sec is not None:
-                    self._player.setPosition(int(round(target_sec * 1000)))
+                    self._player.setPosition(round(target_sec * 1000))
             return
 
         if self._end_ms is not None and pos_ms >= self._end_ms - 18:
@@ -412,7 +336,7 @@ class TestPlayer(QObject):
             # must start from the cue top, never from the last section played.
             self._sequencer.restart()
         target = (
-            int(round(self._sequencer.active_start_sec() * 1000))
+            round(self._sequencer.active_start_sec() * 1000)
             if self._sequencer.active
             else self._start_ms
         )
@@ -457,7 +381,7 @@ class TestPlayer(QObject):
         if status == QMediaPlayer.MediaStatus.LoadedMedia:
             # Honour a skipped leading section instead of starting on its audio.
             target = (
-                int(round(self._sequencer.active_start_sec() * 1000))
+                round(self._sequencer.active_start_sec() * 1000)
                 if self._sequencer.active
                 else self._start_ms
             )
@@ -476,7 +400,7 @@ class TestPlayer(QObject):
                 elif target_sec is not None:
                     if next_idx is not None:
                         self.signals.section_changed.emit(next_idx)
-                    self._player.setPosition(int(round(target_sec * 1000)))
+                    self._player.setPosition(round(target_sec * 1000))
                     self._player.play()
             elif not self._is_looping:
                 self._handle_eof()
@@ -523,7 +447,7 @@ class TestPlayer(QObject):
             logger.info("[TEST] Loaded %s (start=%.1f, end=%s, pause=%s)",
                         file_path, start, end, pause)
         except Exception as exc:
-            logger.error("[TEST] load() failed: %s", exc, exc_info=True)
+            logger.exception("[TEST] load() failed")
             self.signals.error_occurred.emit(f"Test load failed: {exc}")
         finally:
             self._enforce_mute()
@@ -539,7 +463,7 @@ class TestPlayer(QObject):
                 if self._sequencer.active:
                     self._sequencer.restart()
                 target = (
-                    int(round(self._sequencer.active_start_sec() * 1000))
+                    round(self._sequencer.active_start_sec() * 1000)
                     if self._sequencer.active
                     else self._start_ms
                 )
@@ -552,7 +476,7 @@ class TestPlayer(QObject):
                 if idx is not None and idx != self._sequencer.current_index:
                     target = self._sequencer.jump_to(idx)
                     if target is not None and target * 1000.0 > pos_ms + 20:
-                        pos_ms = int(round(target * 1000))
+                        pos_ms = round(target * 1000)
                         self._player.setPosition(pos_ms)
             self._finished = False
             self._boundary_armed = True
@@ -562,8 +486,8 @@ class TestPlayer(QObject):
             if self._sequencer.active:
                 self.signals.section_changed.emit(self._sequencer.current_index)
             logger.debug("[TEST] play()")
-        except Exception as exc:
-            logger.error("[TEST] play() failed: %s", exc, exc_info=True)
+        except Exception:
+            logger.exception("[TEST] play() failed")
 
     def pause(self) -> None:
         """Pause the preview, keeping mute enforced."""
@@ -572,8 +496,8 @@ class TestPlayer(QObject):
         try:
             self._player.pause()
             logger.debug("[TEST] pause()")
-        except Exception as exc:
-            logger.error("[TEST] pause() failed: %s", exc, exc_info=True)
+        except Exception:
+            logger.exception("[TEST] pause() failed")
 
     def stop(self) -> None:
         """Stop the preview and reset it to the beginning."""
@@ -584,16 +508,14 @@ class TestPlayer(QObject):
         try:
             self._player.stop()
             logger.debug("[TEST] stop()")
-        except Exception as exc:
-            logger.error("[TEST] stop() failed: %s", exc, exc_info=True)
+        except Exception:
+            logger.exception("[TEST] stop() failed")
 
     def _show_base_opacity_for_cut(self) -> None:
         """Keep the preview frame visible (ignoring fade-in/fade-out at exact cut edges)."""
         if self._is_video_cue and self._opacity_cb is not None and not self.is_idle():
             op = max(0.0, min(1.0, float(self._base_opacity)))
-            if self._last_emitted_opacity is None or abs(op - self._last_emitted_opacity) >= 0.004:
-                self._last_emitted_opacity = op
-                self._opacity_cb(op)
+            self._emit_opacity_if_changed(op)
 
     def seek(self, position: float, *, apply_envelope: bool = True) -> None:
         """Move the preview to *position* seconds, re-applying the envelope.
@@ -614,7 +536,7 @@ class TestPlayer(QObject):
                 if idx is not None:
                     target = self._sequencer.jump_to(idx)
                     if target is not None and target > position:
-                        pos_ms = int(round(target * 1000))
+                        pos_ms = round(target * 1000)
                     self.signals.section_changed.emit(idx)
             self._finished = False
             self._boundary_armed = True
@@ -628,8 +550,8 @@ class TestPlayer(QObject):
                 self._apply_envelope_at(pos_ms / 1000.0)
             else:
                 self._show_base_opacity_for_cut()
-        except Exception as exc:
-            logger.error("[TEST] seek() failed: %s", exc, exc_info=True)
+        except Exception:
+            logger.exception("[TEST] seek() failed")
 
     def set_loop(self, loop: bool, loop_count: int = 0, loop_fade: float | None = None) -> None:
         """Enable/disable preview looping (0 iterations means infinite)."""
@@ -651,17 +573,8 @@ class TestPlayer(QObject):
             else:
                 self._player.setLoops(loop_count)
             self._ensure_driver_timer()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error("[TEST] set_loop() failed: %s", exc)
-
-    def set_aspect_ratio(self, aspect: str | None) -> None:
-        """No-op on purpose: preview geometry is applied by ``PreviewMonitor``."""
-
-    def set_scale(self, scale: float) -> None:
-        """No-op on purpose: see :meth:`set_aspect_ratio`."""
-
-    def set_crop(self, crop: dict | None) -> None:
-        """No-op on purpose: see :meth:`set_aspect_ratio`."""
 
     def is_paused(self) -> bool:
         """True while the preview is paused."""
@@ -679,7 +592,7 @@ class TestPlayer(QObject):
         """Current backend playhead position in milliseconds."""
         try:
             return int(self._player.position())
-        except Exception:
+        except Exception:  # noqa: BLE001
             return 0
 
     def set_in_out(self, start: float, end: float | None = None,
@@ -698,7 +611,7 @@ class TestPlayer(QObject):
             ):
                 self._player.pause()
             target = (
-                int(round(self._sequencer.active_start_sec() * 1000))
+                round(self._sequencer.active_start_sec() * 1000)
                 if self._sequencer.active
                 else self._start_ms
             )
@@ -711,5 +624,5 @@ class TestPlayer(QObject):
             self._driver_timer.stop()
             self._player.stop()
             logger.info("[TEST] Shutdown complete")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error("[TEST] Shutdown error: %s", exc)

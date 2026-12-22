@@ -19,14 +19,11 @@ from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QAudioDevice, QAudioOutput, QMediaPlayer
 
 from engine.envelope import (
-    PreparedPointsEnvelope,
-    SectionSequencer,
-    clamp_loop_crossfade,
     equal_power_crossfade,
     evaluate_cue_level,
-    prepare_points_envelope,
     ramp_value,
 )
+from engine.player_base import _BaseCuePlayer
 
 logger = logging.getLogger(__name__)
 
@@ -57,31 +54,21 @@ class _PlayerSignals(QObject):
     error_occurred = Signal(str)       # human-readable error message
 
 
-class LivePlayer(QObject):
+class LivePlayer(_BaseCuePlayer):
     """Multimedia player for the LIVE output (audio + video on external screen)."""
 
     def __init__(self, video_widget: Any | None = None,
                  video_output: Any | None = None,
                  parent: QObject | None = None) -> None:
         """Create the live player bound to a video output widget."""
-        super().__init__(parent)
+        super().__init__(video_widget=video_widget, video_output=video_output, parent=parent)
         self.signals = _PlayerSignals()
-        self._video_output = video_output or video_widget
         self._standby_video_output: Any | None = None
         self._deck_switch_cb: Callable[[int], None] | None = None
         self._deck_xfade_cb: Callable[[int, float], None] | None = None
-        self._opacity_cb: Callable[[float], None] | None = None
 
         self._fade_timer: QTimer | None = None
-        self._start_ms: int = 0
-        self._end_ms: int | None = None
-        self._duration_sec: float = 0.0
         self._file_path: str = ""
-        self._is_looping: bool = False
-        self._loop_count: int = 0
-        self._loop_fade_sec: float = 0.0
-        self._current_loop_iteration: int = 0
-        self._last_loop_pos_ms: int = 0
         self._loop_xfade_active: bool = False
         self._loop_xfade_t0: float = 0.0
         self._loop_xfade_paused_at: float | None = None
@@ -90,7 +77,6 @@ class LivePlayer(QObject):
         self._loop_xfade_in_deck: int = 1
 
         # Lazy standby deck for pre-cued anti-stutter jumps (allocated only when needed)
-        self._audio_device: QAudioDevice | None = None
         self._standby_player: QMediaPlayer | None = None
         self._standby_audio: QAudioOutput | None = None
         self._standby_target_ms: int | None = None
@@ -102,33 +88,15 @@ class LivePlayer(QObject):
         self._warm_duration_sec: float = 0.0
         self._active_deck: int = 0  # 0 = primary, 1 = standby deck
 
-        # Automation & sections state
-        self._base_volume: float = 1.0
-        self._base_opacity: float = 1.0
-        self._fade_in_sec: float = 0.0
-        self._fade_out_sec: float = 0.0
-        self._fade_curve: str = "log"
-        self._volume_points: list[list[float]] = []
-        self._opacity_points: list[list[float]] = []
-        self._volume_points_prepared: PreparedPointsEnvelope = prepare_points_envelope(())
-        self._opacity_points_prepared: PreparedPointsEnvelope = prepare_points_envelope(())
-        self._sections_cfg: list[CueSection] = []
-        self._is_video_cue: bool = False
+        # Live-specific automation flags & level trim
         self._apply_fade_in: bool = True
         self._apply_fade_out_at_end: bool = True
-        self._last_emitted_opacity: float | None = None
-        self._sequencer = SectionSequencer()
         self._manual_fade_active: bool = False
         # Level change from an ACTION cue: multiplies the cue's own envelope
         # (fades, volume points) and is reset when a new cue is loaded.
         self._level_trim: float = 1.0
         self._level_timer: QTimer | None = None
         self._level_ramp_clock: list = [0.0, None]  # [ramp start, paused at] - see ramp_level
-        # Section boundary latch: after a jump/continuation we must not react to
-        # the stale position report of the section we just left, otherwise the
-        # sequencer advances twice and silently eats one loop or one cut.
-        self._boundary_armed: bool = True
-        self._finished: bool = False
 
         self._driver_timer = QTimer(self)
         self._driver_timer.setInterval(20)  # 50 Hz precision poll + envelope
@@ -194,15 +162,6 @@ class LivePlayer(QObject):
     def _idle_deck_idx(self) -> int:
         return 1 if self._active_deck == 0 else 0
 
-    def set_video_output(self, video_output: Any) -> None:
-        """Route the active deck's video to *video_output* (QGraphicsVideoItem or widget)."""
-        self._video_output = video_output
-        self._player.setVideoOutput(video_output)
-
-    def set_video_widget(self, video_widget: Any) -> None:
-        """Alias of :meth:`set_video_output` kept for callers using widget semantics."""
-        self.set_video_output(video_widget)
-
     def set_secondary_video_output(self, video_output: Any) -> None:
         """Assign the standby deck's video sink so a pre-cued frame is already decoded."""
         self._standby_video_output = video_output
@@ -220,10 +179,6 @@ class LivePlayer(QObject):
     def set_deck_crossfade_callback(self, callback: Callable[[int, float], None] | None) -> None:
         """Register a callback ``(deck_idx, crossfade_sec)`` for dual-deck loop dissolves."""
         self._deck_xfade_cb = callback
-
-    def set_opacity_callback(self, callback: Callable[[float], None] | None) -> None:
-        """Register the callback that applies the video opacity envelope (0.0-1.0)."""
-        self._opacity_cb = callback
 
     def set_audio_device(self, device: QAudioDevice | None) -> None:
         """Assign live output audio device (e.g. Master Sala / PA system)."""
@@ -253,22 +208,20 @@ class LivePlayer(QObject):
         loop_fade: float | None = None,
     ) -> None:
         """Configure cue automation curve, fades, and contiguous virtual sections."""
-        self._base_volume = max(0.0, min(1.0, float(base_volume)))
-        self._base_opacity = max(0.0, min(1.0, float(base_opacity)))
-        self._fade_in_sec = max(0.0, float(fade_in))
-        self._fade_out_sec = max(0.0, float(fade_out))
-        self._fade_curve = fade_curve if fade_curve in ("log", "scurve", "linear") else "log"
-        self._volume_points = [list(p) for p in volume_points]
-        self._opacity_points = [list(p) for p in opacity_points]
-        self._volume_points_prepared = prepare_points_envelope(self._volume_points)
-        self._opacity_points_prepared = prepare_points_envelope(self._opacity_points)
-        self._sections_cfg = [CueSection(**s.to_dict()) for s in sections]
-        self._is_video_cue = is_video
+        self._store_automation_fields(
+            base_volume=base_volume,
+            base_opacity=base_opacity,
+            fade_in=fade_in,
+            fade_out=fade_out,
+            fade_curve=fade_curve,
+            volume_points=volume_points,
+            opacity_points=opacity_points,
+            sections=sections,
+            is_video=is_video,
+            loop_fade=loop_fade,
+        )
         self._apply_fade_in = apply_fade_in
         self._apply_fade_out_at_end = apply_fade_out_at_end
-        if loop_fade is not None:
-            self._loop_fade_sec = max(0.0, min(10.0, float(loop_fade)))
-        self._last_emitted_opacity = None
 
         start_s = self._start_ms / 1000.0
         eff_end = self._effective_end_sec()
@@ -283,7 +236,7 @@ class LivePlayer(QObject):
             # reference used to normalise the sections on every re-configure.
             if first_start * 1000.0 > self._start_ms + 20:
                 p, _ = self._deck_pair()
-                p.setPosition(int(round(first_start * 1000)))
+                p.setPosition(round(first_start * 1000))
             self._pre_cue_next_target()
 
     def hot_update_automation(
@@ -300,24 +253,16 @@ class LivePlayer(QObject):
         loop_fade: float | None = None,
     ) -> None:
         """Update envelope points or section loops on the fly without interrupting playback."""
-        if base_volume is not None:
-            self._base_volume = max(0.0, min(1.0, float(base_volume)))
-        if base_opacity is not None:
-            self._base_opacity = max(0.0, min(1.0, float(base_opacity)))
-        if fade_in is not None:
-            self._fade_in_sec = max(0.0, float(fade_in))
-        if fade_out is not None:
-            self._fade_out_sec = max(0.0, float(fade_out))
-        if fade_curve is not None:
-            self._fade_curve = fade_curve if fade_curve in ("log", "scurve", "linear") else "log"
-        if volume_points is not None:
-            self._volume_points = [list(p) for p in volume_points]
-            self._volume_points_prepared = prepare_points_envelope(self._volume_points)
-        if opacity_points is not None:
-            self._opacity_points = [list(p) for p in opacity_points]
-            self._opacity_points_prepared = prepare_points_envelope(self._opacity_points)
-        if loop_fade is not None:
-            self._loop_fade_sec = max(0.0, min(10.0, float(loop_fade)))
+        self._update_automation_fields(
+            base_volume=base_volume,
+            base_opacity=base_opacity,
+            fade_in=fade_in,
+            fade_out=fade_out,
+            fade_curve=fade_curve,
+            volume_points=volume_points,
+            opacity_points=opacity_points,
+            loop_fade=loop_fade,
+        )
         if sections is not None:
             self._sections_cfg = [CueSection(**s.to_dict()) for s in sections]
             self._refresh_live_sections()
@@ -330,7 +275,7 @@ class LivePlayer(QObject):
         target_sec = self._sequencer.jump_to(section_index)
         if target_sec is None:
             return False
-        self._execute_jump_ms(int(round(target_sec * 1000)))
+        self._execute_jump_ms(round(target_sec * 1000))
         self.signals.section_changed.emit(self._sequencer.current_index)
         return True
 
@@ -342,7 +287,7 @@ class LivePlayer(QObject):
         if action == "EOF" or target_sec is None:
             self._handle_cue_finished()
             return True
-        self._execute_jump_ms(int(round(target_sec * 1000)))
+        self._execute_jump_ms(round(target_sec * 1000))
         self.signals.section_changed.emit(self._sequencer.current_index)
         return True
 
@@ -351,13 +296,6 @@ class LivePlayer(QObject):
         return self._sequencer.current_index if self._sequencer.active else -1
 
     # ── Internal Helpers ──────────────────────────────────────────────
-
-    def _effective_end_sec(self) -> float:
-        if self._end_ms is not None and self._end_ms > self._start_ms:
-            return self._end_ms / 1000.0
-        if self._duration_sec > 0:
-            return self._duration_sec
-        return max(self._start_ms / 1000.0 + 0.1, 600.0)
 
     def _needs_precision_driver(self) -> bool:
         return bool(
@@ -499,9 +437,13 @@ class LivePlayer(QObject):
         target_sec: float | None = None
         if self._sequencer.active:
             target_sec = self._sequencer.peek_next_jump_target()
-        elif self._is_looping and self._file_path and (self._is_video_cue or self._loop_fade_sec > 0.0):
-            if self._loop_count <= 0 or self._current_loop_iteration < self._loop_count - 1:
-                target_sec = self._start_ms / 1000.0
+        elif (
+            self._is_looping
+            and self._file_path
+            and (self._is_video_cue or self._loop_fade_sec > 0.0)
+            and (self._loop_count <= 0 or self._current_loop_iteration < self._loop_count - 1)
+        ):
+            target_sec = self._start_ms / 1000.0
 
         if target_sec is None or not self._file_path or not os.path.isfile(self._file_path):
             return
@@ -512,7 +454,7 @@ class LivePlayer(QObject):
             self._warm_is_video = False
             self._warm_duration_sec = 0.0
 
-        target_ms = max(0, int(round(target_sec * 1000)))
+        target_ms = max(0, round(target_sec * 1000))
         self._ensure_standby_deck()
         idle_idx = self._idle_deck_idx()
         idle_player, idle_audio = self._deck_pair(idle_idx)
@@ -581,15 +523,6 @@ class LivePlayer(QObject):
             return allow_fi, allow_fo, 0.0, 0.0
         allow_fo = self._apply_fade_out_at_end and (not looping_inf) and (not has_inf_section)
         return allow_fi, allow_fo, 0.0, 0.0
-
-    def _effective_loop_crossfade_sec(self) -> float:
-        if not self._is_looping or self._loop_fade_sec <= 0.0 or self._sequencer.active:
-            return 0.0
-        if self._end_ms is None and self._duration_sec <= 0.0:
-            return 0.0
-        start_s = self._start_ms / 1000.0
-        end_s = (self._end_ms / 1000.0) if (self._end_ms is not None and self._end_ms > self._start_ms) else self._duration_sec
-        return clamp_loop_crossfade(self._loop_fade_sec, end_s - start_s)
 
     def _start_loop_crossfade(self, overlap_sec: float) -> bool:
         """Overlap the outgoing tail with the incoming head on the standby deck."""
@@ -715,9 +648,7 @@ class LivePlayer(QObject):
                 loop_fade_in=loop_fi,
                 loop_fade_out=loop_fo,
             )
-            if self._last_emitted_opacity is None or abs(op - self._last_emitted_opacity) >= 0.004:
-                self._last_emitted_opacity = op
-                self._opacity_cb(op)
+            self._emit_opacity_if_changed(op)
 
     def _check_boundaries(self, pos_ms: int) -> None:
         player, _ = self._deck_pair()
@@ -747,7 +678,7 @@ class LivePlayer(QObject):
                     self._pre_cue_next_target()
                     return
                 if action == "JUMP" and target_sec is not None:
-                    self._execute_jump_ms(int(round(target_sec * 1000)))
+                    self._execute_jump_ms(round(target_sec * 1000))
                     return
             return
 
@@ -765,9 +696,12 @@ class LivePlayer(QObject):
                         if (self._end_ms is not None and self._end_ms > self._start_ms)
                         else self._duration_sec
                     )
-                    if eff_end_s > 0.0 and pos_ms >= int((eff_end_s - overlap_sec) * 1000):
-                        if self._start_loop_crossfade(overlap_sec):
-                            return
+                    if (
+                        eff_end_s > 0.0
+                        and pos_ms >= int((eff_end_s - overlap_sec) * 1000)
+                        and self._start_loop_crossfade(overlap_sec)
+                    ):
+                        return
 
         if self._end_ms is not None and pos_ms >= self._end_ms - 18:
             if self._is_looping:
@@ -838,7 +772,7 @@ class LivePlayer(QObject):
         before = self._sequencer.current_index
         self._sequencer.update_live_sections(self._sections_cfg, self._effective_end_sec())
         if self._sequencer.active and self._sequencer.current_index != before:
-            self._execute_jump_ms(int(round(self._sequencer.active_start_sec() * 1000)))
+            self._execute_jump_ms(round(self._sequencer.active_start_sec() * 1000))
             # The operator just marked the playing section as skip: the panel
             # must follow the cue to its new section, exactly as a manual jump.
             self.signals.section_changed.emit(self._sequencer.current_index)
@@ -864,7 +798,7 @@ class LivePlayer(QObject):
             self._media_progressed = True
         if status == QMediaPlayer.MediaStatus.LoadedMedia:
             target = (
-                int(round(self._sequencer.active_start_sec() * 1000))
+                round(self._sequencer.active_start_sec() * 1000)
                 if self._sequencer.active
                 else self._start_ms
             )
@@ -883,7 +817,7 @@ class LivePlayer(QObject):
                 elif target_sec is not None:
                     if next_idx is not None:
                         self.signals.section_changed.emit(next_idx)
-                    self._execute_jump_ms(int(round(target_sec * 1000)))
+                    self._execute_jump_ms(round(target_sec * 1000))
                     active_p, _ = self._deck_pair()
                     if active_p.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
                         active_p.play()
@@ -1076,7 +1010,7 @@ class LivePlayer(QObject):
             self._watchdog_armed = False
             logger.info("[LIVE] Loaded %s (start=%.1f, end=%s)", file_path, start, end)
         except Exception as exc:
-            logger.error("[LIVE] load() failed: %s", exc, exc_info=True)
+            logger.exception("[LIVE] load() failed")
             self.signals.error_occurred.emit(f"Load failed: {exc}")
 
     def play(self) -> None:
@@ -1091,7 +1025,7 @@ class LivePlayer(QObject):
                 if self._sequencer.active:
                     self._sequencer.restart()
                 target = (
-                    int(round(self._sequencer.active_start_sec() * 1000))
+                    round(self._sequencer.active_start_sec() * 1000)
                     if self._sequencer.active
                     else self._start_ms
                 )
@@ -1104,7 +1038,7 @@ class LivePlayer(QObject):
                 if idx is not None and idx != self._sequencer.current_index:
                     target = self._sequencer.jump_to(idx)
                     if target is not None and target * 1000.0 > pos_ms + 20:
-                        pos_ms = int(round(target * 1000))
+                        pos_ms = round(target * 1000)
                         player.setPosition(pos_ms)
             self._finished = False
             self._boundary_armed = True
@@ -1134,8 +1068,8 @@ class LivePlayer(QObject):
             self._ensure_driver_timer()
             if self._sequencer.active:
                 self.signals.section_changed.emit(self._sequencer.current_index)
-        except Exception as exc:
-            logger.error("[LIVE] play() failed: %s", exc, exc_info=True)
+        except Exception:
+            logger.exception("[LIVE] play() failed")
 
     def _arm_load_watchdog(self) -> None:
         """Watch the deck after play(): recover if the backend never starts."""
@@ -1183,7 +1117,7 @@ class LivePlayer(QObject):
                 self._watchdog_trials,
             )
             target = (
-                int(round(self._sequencer.active_start_sec() * 1000))
+                round(self._sequencer.active_start_sec() * 1000)
                 if self._sequencer.active
                 else max(self._start_ms, player.position())
             )
@@ -1201,8 +1135,8 @@ class LivePlayer(QObject):
                 )
             else:
                 self._arm_load_watchdog()
-        except Exception as exc:
-            logger.error("[LIVE] watchdog recovery failed: %s", exc, exc_info=True)
+        except Exception:
+            logger.exception("[LIVE] watchdog recovery failed")
 
     def pause(self) -> None:
         """Pause playback and stop the precision driver, keeping the current position."""
@@ -1222,8 +1156,8 @@ class LivePlayer(QObject):
                 player, _ = self._deck_pair()
                 _pause_unless_at_end(player)
             logger.debug("[LIVE] pause()")
-        except Exception as exc:
-            logger.error("[LIVE] pause() failed: %s", exc, exc_info=True)
+        except Exception:
+            logger.exception("[LIVE] pause() failed")
 
     def is_playing(self) -> bool:
         """True while the active deck is actually playing (never raises)."""
@@ -1286,8 +1220,8 @@ class LivePlayer(QObject):
             self._sections_cfg.clear()
             self._sequencer.configure([], 0.0, 0.0)
             logger.debug("[LIVE] stop()")
-        except Exception as exc:
-            logger.error("[LIVE] stop() failed: %s", exc, exc_info=True)
+        except Exception:
+            logger.exception("[LIVE] stop() failed")
 
     def seek(self, position: float) -> None:
         """Jump to *position* seconds, re-aligning the section index and envelope.
@@ -1303,15 +1237,15 @@ class LivePlayer(QObject):
                 if idx is not None:
                     target = self._sequencer.jump_to(idx)
                     if target is not None and target > position:
-                        ms = int(round(target * 1000))
+                        ms = round(target * 1000)
                     self.signals.section_changed.emit(idx)
             self._finished = False
             self._boundary_armed = True
             player.setPosition(ms)
             self._apply_envelope_at(ms / 1000.0)
             self._pre_cue_next_target()
-        except Exception as exc:
-            logger.error("[LIVE] seek() failed: %s", exc, exc_info=True)
+        except Exception:
+            logger.exception("[LIVE] seek() failed")
 
     def set_volume(self, volume: int) -> None:
         """Set live master volume 0-100."""
@@ -1326,7 +1260,7 @@ class LivePlayer(QObject):
             else:
                 player, _ = self._deck_pair()
                 self._apply_envelope_at(player.position() / 1000.0)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error("[LIVE] set_volume() failed: %s", exc)
 
     def set_loop(self, loop: bool, loop_count: int = 0, loop_fade: float | None = None) -> None:
@@ -1383,23 +1317,8 @@ class LivePlayer(QObject):
             if loop and (self._is_video_cue and self._end_ms is not None or self._loop_fade_sec > 0.0):
                 self._pre_cue_next_target()
             self._ensure_driver_timer()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error("[LIVE] set_loop() failed: %s", exc)
-
-    def set_aspect_ratio(self, aspect: str | None) -> None:
-        """No-op on purpose.
-
-        Video geometry (aspect, scale, crop) is owned by ``OutputWindow``: the
-        scene applies ``compute_media_frame_geometry`` to the ``QGraphicsVideoItem``
-        so that surfaces and calibration stay authoritative.  The method is kept
-        so ``main.py`` can configure images and videos through the same call.
-        """
-
-    def set_scale(self, scale: float) -> None:
-        """No-op: see :meth:`set_aspect_ratio` (geometry lives in ``OutputWindow``)."""
-
-    def set_crop(self, crop: dict | None) -> None:
-        """No-op: see :meth:`set_aspect_ratio` (crop is applied by the output scene)."""
 
     def fade_in(self, target_volume: int, duration_sec: float) -> None:
         """Direct manual fade-in helper (also preserved for standalone callers)."""
@@ -1432,7 +1351,7 @@ class LivePlayer(QObject):
 
             timer.timeout.connect(_tick)
             timer.start(step_interval)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error("[LIVE] fade_in() failed: %s", exc)
             self.set_volume(target_volume)
 
@@ -1476,7 +1395,7 @@ class LivePlayer(QObject):
 
             timer.timeout.connect(_tick)
             timer.start(15)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error("[LIVE] fade_out() failed: %s", exc)
             self._deck_pair()[1].setVolume(0.0)
             if stop_after:
@@ -1610,5 +1529,5 @@ class LivePlayer(QObject):
             if self._standby_player is not None:
                 self._standby_player.stop()
             logger.info("[LIVE] Shutdown complete")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error("[LIVE] Shutdown error: %s", exc)

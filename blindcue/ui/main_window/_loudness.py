@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from ui.main_window._common import *  # noqa: F403,F401,F405
+from ui.main_window._common import *
 from ui.main_window._common import (  # noqa: F401
-    _AutosaveWorker,
     _DEFAULT_TOP_RATIOS,
     _MEDIA_ICONS,
+    _AutosaveWorker,
     _demote_live_on_layer,
 )
 
@@ -19,14 +19,16 @@ class _LoudnessMixin:
         if self._jam_mode_active == enabled:
             return
         self._jam_mode_active = enabled
-        if hasattr(self, "_act_jam_mode"):
-            self._act_jam_mode.blockSignals(True)
-            self._act_jam_mode.setChecked(enabled)
-            self._act_jam_mode.blockSignals(False)
-        if hasattr(self, "_btn_jam_mode"):
-            self._btn_jam_mode.blockSignals(True)
-            self._btn_jam_mode.set_active(enabled, silent=True)
-            self._btn_jam_mode.blockSignals(False)
+        act_jam = getattr(self, "_act_jam_mode", None)
+        if act_jam is not None:
+            act_jam.blockSignals(True)
+            act_jam.setChecked(enabled)
+            act_jam.blockSignals(False)
+        btn_jam = getattr(self, "_btn_jam_mode", None)
+        if btn_jam is not None:
+            btn_jam.blockSignals(True)
+            btn_jam.set_active(enabled, silent=True)
+            btn_jam.blockSignals(False)
 
         if enabled:
             self._status_label.setText("MODALITÀ JAM / CONTEST ATTIVA — Auto-Gain EBU R128 (-16 LUFS) abilitato su tutti i canali")
@@ -42,6 +44,7 @@ class _LoudnessMixin:
                 self.live_automation_updated.emit(c)
 
     def _ensure_loudness_state(self) -> None:
+        """Fallback initializer for standalone mixin hosts in isolated unit tests."""
         if not hasattr(self, "_active_loudness_jobs"):
             self._active_loudness_jobs: dict[int, Any] = {}
         if not hasattr(self, "_active_scan_job_ids"):

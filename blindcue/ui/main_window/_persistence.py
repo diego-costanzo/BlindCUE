@@ -144,7 +144,7 @@ class _PersistenceMixin:
             else:
                 self._surfaces = [create_default_surface()]
             self._output.set_surfaces(self._surfaces)
-            if getattr(self, "_output_b", None) is not None:
+            if self._output_b is not None:
                 self._output_b.set_surfaces(self._surfaces)
             self._inspector.set_available_surfaces(self._surfaces)
             self._apply_output_settings(rec_settings)
@@ -200,7 +200,7 @@ class _PersistenceMixin:
         self._project_bundled = False
         self._surfaces = [create_default_surface()]
         self._output.set_surfaces(self._surfaces)
-        if getattr(self, "_output_b", None) is not None:
+        if self._output_b is not None:
             self._output_b.set_surfaces(self._surfaces)
         self._inspector.set_available_surfaces(self._surfaces)
         self._on_reset_layer0()
@@ -347,7 +347,7 @@ class _PersistenceMixin:
             else:
                 self._surfaces = [create_default_surface()]
             self._output.set_surfaces(self._surfaces)
-            if getattr(self, "_output_b", None) is not None:
+            if self._output_b is not None:
                 self._output_b.set_surfaces(self._surfaces)
             self._inspector.set_available_surfaces(self._surfaces)
             self._apply_output_settings(settings)
@@ -429,7 +429,7 @@ class _PersistenceMixin:
             settings["output"] = output
         problems: list[str] = []
         copied = 0
-        if getattr(self, "_project_bundled", False):
+        if self._project_bundled:
             success, problems, copied = self._project_manager.save_project_bundled(
                 file_path,
                 self._cues,
@@ -523,13 +523,17 @@ class _PersistenceMixin:
         # for any in-flight background write to finish, so a late worker cannot
         # overwrite the clean-exit marker and trigger a spurious crash-recovery
         # prompt on the next launch.
-        self._autosave_timer.stop()
+        autosave_timer = getattr(self, "_autosave_timer", None)
+        if autosave_timer is not None:
+            autosave_timer.stop()
         if hasattr(self, "_flush_pending_go_autosave"):
             self._flush_pending_go_autosave()
-        if self._autosave_pool is not None:
-            self._autosave_pool.waitForDone(5000)
+        autosave_pool = getattr(self, "_autosave_pool", None)
+        if autosave_pool is not None:
+            autosave_pool.waitForDone(5000)
         self._project_manager.mark_clean_exit()
         self._output.force_close()
-        if getattr(self, "_output_b", None) is not None:
-            self._output_b.force_close()
+        output_b = getattr(self, "_output_b", None)
+        if output_b is not None:
+            output_b.force_close()
         event.accept()
