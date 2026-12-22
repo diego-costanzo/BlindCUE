@@ -22,8 +22,8 @@ import queue
 import threading
 import time
 import urllib.parse
-from typing import Any
 from collections.abc import Callable
+from typing import Any
 
 from PySide6.QtCore import QObject, Signal
 
@@ -2582,7 +2582,7 @@ class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
 
         return False, "PIN di regia richiesto"
 
-    def do_OPTIONS(self) -> None:  # noqa: N802
+    def do_OPTIONS(self) -> None:
         """Respond cleanly to preflight requests."""
         self.send_response(204)
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
@@ -2590,7 +2590,7 @@ class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         """Serve the remote page, the REST state snapshot and the SSE stream."""
         path = self.path.split("?")[0].rstrip("/")
         if path in ("", "/"):
@@ -2604,7 +2604,7 @@ class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
         else:
             self.send_error(404, "Not Found")
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         """Handle remote commands (GO, PANIC, cue selection) sent by the web UI."""
         path = self.path.split("?")[0].rstrip("/")
         if path == "/api/action":
@@ -2954,8 +2954,9 @@ class WebRemoteServer:
             self.port = port
 
         try:
-            # Bind to 0.0.0.0 (all LAN interfaces)
-            self._httpd = _ThreadingHttpServer(("0.0.0.0", self.port), _BlindCueHttpRequestHandler, controller=self)  # noqa: S104
+            # Server di controllo remoto progettato per ascolto su rete locale di sala,
+            # protetto da PIN, limite concorrenza e senza CORS '*'.
+            self._httpd = _ThreadingHttpServer(("0.0.0.0", self.port), _BlindCueHttpRequestHandler, controller=self)  # nosec B104
             self._running = True
 
             self._thread = threading.Thread(target=self._run_server, daemon=True, name="BlindCue-WebServer")

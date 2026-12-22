@@ -16,8 +16,8 @@ import secrets
 import socket
 import threading
 import time
-from typing import Any
 from collections.abc import Callable
+from typing import Any
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap

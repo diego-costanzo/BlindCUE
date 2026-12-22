@@ -277,7 +277,7 @@ class WaveformAnalyzer(QRunnable):
     # ── QRunnable entry point ─────────────────────────────────────────
 
     @Slot()
-    def run(self) -> None:  # noqa: D102 (QRunnable override)
+    def run(self) -> None:
         """Decode the media audio on a worker thread and emit the peaks.
 
         Runs inside the QThreadPool so a long file never freezes the UI; the

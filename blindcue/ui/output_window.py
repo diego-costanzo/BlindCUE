@@ -20,10 +20,18 @@ import os
 import time
 import warnings
 from collections import OrderedDict
-from pathlib import Path
 from collections.abc import Callable
+from pathlib import Path
 
 import shiboken6
+from engine.envelope import ramp_value, scurve_dissolve
+from models.surface import (
+    DEFAULT_SURFACE_ID,
+    MaskType,
+    SurfaceDefinition,
+    SurfaceMode,
+    create_default_surface,
+)
 from PySide6.QtCore import QCoreApplication, QPointF, QRectF, QSizeF, Qt, QTimer
 from PySide6.QtGui import (
     QBrush,
@@ -55,14 +63,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from engine.envelope import ramp_value, scurve_dissolve
-from models.surface import (
-    DEFAULT_SURFACE_ID,
-    MaskType,
-    SurfaceDefinition,
-    SurfaceMode,
-    create_default_surface,
-)
 from ui.layout_math import (
     MediaFrameGeometry,
     compute_media_frame_geometry,
@@ -2139,7 +2139,7 @@ class OutputWindow(QWidget):
 
     # ── Overrides ─────────────────────────────────────────────────────
 
-    def resizeEvent(self, event) -> None:  # noqa: N802
+    def resizeEvent(self, event) -> None:
         """Refit the 16:9 scene and Layer 0 background after a size change."""
         super().resizeEvent(event)
         self._fit_layer0()
@@ -2149,7 +2149,7 @@ class OutputWindow(QWidget):
         if self._calibration_item.isVisible():
             self._calibration_item.update()
 
-    def closeEvent(self, event) -> None:  # noqa: N802
+    def closeEvent(self, event) -> None:
         """Ignore accidental close requests unless shutdown is in progress."""
         if self._force_close_allowed or not self._is_external:
             event.accept()
@@ -2157,7 +2157,7 @@ class OutputWindow(QWidget):
             logger.warning("[OUTPUT] Close attempt blocked during show (use force_close)")
             event.ignore()
 
-    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+    def keyPressEvent(self, event: QKeyEvent) -> None:
         """F7 toggles the calibration guides; F11 toggles full screen; Escape leaves
         full screen on a floating preview (never closes the external output)."""
         if event.key() == Qt.Key.Key_F7:

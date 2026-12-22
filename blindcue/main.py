@@ -92,12 +92,6 @@ os.environ.setdefault("QSG_RENDER_LOOP", "basic")
 
 from collections import OrderedDict
 
-from PySide6.QtCore import QObject, QStandardPaths, Qt, QThreadPool, QTimer, Slot
-from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication, QMessageBox
-
-from ui.main_window import MainWindow
-from ui.output_window import OutputWindow, create_output_window
 from engine.action_cues import (
     STOP_CANCEL_START,
     STOP_SILENCE,
@@ -135,6 +129,11 @@ from models.cue import (
     resolve_output_target,
     runtime_layer,
 )
+from PySide6.QtCore import QObject, QStandardPaths, Qt, QThreadPool, QTimer, Slot
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QApplication, QMessageBox
+from ui.main_window import MainWindow
+from ui.output_window import OutputWindow, create_output_window
 
 # Logo di finestra: vive dentro il pacchetto, quindi è presente anche
 # nell'installazione (dove la cartella "immagini di progetto" non esiste).

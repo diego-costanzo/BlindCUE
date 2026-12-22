@@ -25,7 +25,6 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-
 from services.remote_manager import RemoteManager
 
 logger = logging.getLogger("blindcue.remote_ui")

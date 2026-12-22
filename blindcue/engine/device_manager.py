@@ -24,15 +24,15 @@ Routing contract maintained by this module
 from __future__ import annotations
 
 import logging
-from typing import Any
 from collections.abc import Sequence
+from typing import Any
 
+from models.cue import normalize_output_target
+from models.output_config import OutputMode, normalize_output_mode
 from PySide6.QtCore import QObject, QSettings, Signal
 from PySide6.QtGui import QGuiApplication, QScreen
 from PySide6.QtMultimedia import QAudioDevice, QMediaDevices
 
-from models.cue import normalize_output_target
-from models.output_config import OutputMode, normalize_output_mode
 from engine.hardware_profile import (
     PROFILE_AUTO,
     ShowRuntimeGuard,
