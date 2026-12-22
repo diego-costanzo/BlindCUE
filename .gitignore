@@ -95,3 +95,11 @@ Thumbs.db
 # PR triage report (generated locally)
 PR_TRIAGE_REPORT.md
 
+
+# File locali di lavoro / note temporanee
+/AUDIT_MERGED_PRS.md
+/TEST_Diego_Linux.md
+/docs/BRIEF_STRADA_B_QTQUICK.md
+/docs/LINT_CLEANUP_TODO.md
+/docs/PLAN_STRADA_B_QTQUICK.md
+/tests/test_output_gl_viewport.py
