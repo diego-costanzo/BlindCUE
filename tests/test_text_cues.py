@@ -119,3 +119,92 @@ def test_cache_filename_uses_sha256():
     path = Path(render_text_png(spec))
     assert path.name == f"caption_{expected}.png"
     assert path.is_file()
+
+
+def test_undo_restore_snapshot_rerenders_missing_text_cue_without_double_render(tmp_path, monkeypatch):
+    """_UndoRedoMixin._restore_snapshot ensures missing text cue PNGs are re-rendered, skipping existing ones."""
+    from ui.main_window._persistence import _PersistenceMixin
+    from ui.main_window._undo import _UndoRedoMixin
+
+    spec_missing = normalize_spec({"text": "Undo Missing"})
+    spec_present = normalize_spec({"text": "Undo Present"})
+    existing_png = render_text_png(spec_present)
+    missing_png = str(tmp_path / "gone_caption.png")
+
+    class _DummyUndo:
+        def __init__(self) -> None:
+            self.restoring = False
+            self.can_undo = False
+            self.can_redo = False
+
+        def stop_debounce(self) -> None:
+            pass
+
+        def set_committed_state(self, _cues, _idx) -> None:
+            pass
+
+    class _DummyList:
+        def currentRow(self) -> int:
+            return -1
+
+    class _DummyHost(_UndoRedoMixin, _PersistenceMixin):
+        def __init__(self) -> None:
+            self._undo = _DummyUndo()
+            self._cues: list[Cue] = []
+            self._cue_list = _DummyList()
+            self._current_index = -1
+            self._last_selection_sig = None
+            self._live_mirror_active = False
+
+        def _current_row_or_index(self) -> int:
+            return self._current_index
+
+        def _refresh_cue_list(self, **_kwargs) -> None:
+            pass
+
+        def _update_inspector(self, _cue) -> None:
+            pass
+
+        def _update_cue_readouts(self, _row, _cue) -> None:
+            pass
+
+        def _on_cue_selected(self, _row) -> None:
+            pass
+
+        def _reset_idle_preview_ui(self) -> None:
+            pass
+
+        def _mark_modified(self, _val: bool) -> None:
+            pass
+
+        def _auto_save(self) -> None:
+            pass
+
+        def _on_undo_history_changed(self, _u: bool, _r: bool) -> None:
+            pass
+
+    render_calls: list[dict] = []
+    import engine.text_render as tr_mod
+    orig_render = tr_mod.render_text_png
+
+    def _spy_render(spec):
+        render_calls.append(spec)
+        return orig_render(spec)
+
+    monkeypatch.setattr(tr_mod, "render_text_png", _spy_render)
+
+    c_missing = Cue(cue_id=1, name="M", media_type=MediaType.IMAGE, file_path=missing_png)
+    c_missing.text_spec = spec_missing
+    c_present = Cue(cue_id=2, name="P", media_type=MediaType.IMAGE, file_path=existing_png)
+    c_present.text_spec = spec_present
+
+    host = _DummyHost()
+    host._restore_snapshot({
+        "cues": [c_missing.to_dict(), c_present.to_dict()],
+        "current_index": 0,
+    })
+
+    assert len(render_calls) == 1
+    assert render_calls[0] == spec_missing
+    assert Path(host._cues[0].file_path).is_file()
+    assert host._cues[1].file_path == existing_png

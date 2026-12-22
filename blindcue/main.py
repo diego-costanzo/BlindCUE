@@ -271,6 +271,90 @@ def resolve_standby_warm_target(
     return target_layer, cand
 
 
+def create_standby_warm_sync(
+    *,
+    cues_fn,
+    go_target_index_fn,
+    active_live_cues: dict[int, Cue],
+    live_players: dict[int, object],
+    effective_layer_fn,
+    waiting_layers_fn,
+    fading_layers_set: set[int],
+):
+    """Build a cached standby warm-deck sync callback to avoid redundant stat calls."""
+    last_key: tuple | None = None
+
+    def _sync_standby_warm_deck() -> None:
+        nonlocal last_key
+        try:
+            cues = cues_fn()
+            idx = go_target_index_fn() if cues else -1
+            waiting_set = waiting_layers_fn()
+            cand = cues[idx] if (cues and 0 <= idx < len(cues)) else None
+            cand_key = (
+                (
+                    cand.cue_id,
+                    cand.file_path,
+                    cand.in_point,
+                    cand.media_type,
+                    cand.status,
+                    bool(getattr(cand, "text_spec", None)),
+                    int(effective_layer_fn(cand)),
+                )
+                if cand is not None
+                else None
+            )
+            active_key = tuple(
+                sorted(
+                    (
+                        l_idx,
+                        c.cue_id,
+                        c.media_type,
+                        c.loop,
+                        float(getattr(c, "loop_fade", 0.0)),
+                        bool(c.sections),
+                    )
+                    for l_idx, c in active_live_cues.items()
+                )
+            )
+            sync_key = (
+                idx,
+                cand_key,
+                tuple(sorted(waiting_set)),
+                tuple(sorted(fading_layers_set)),
+                active_key,
+            )
+            if sync_key == last_key:
+                return
+            last_key = sync_key
+
+            resolved = resolve_standby_warm_target(
+                cues,
+                idx,
+                active_live_cues,
+                effective_layer_fn=effective_layer_fn,
+                waiting_layers=waiting_set,
+                fading_layers_set=fading_layers_set,
+            )
+            target_layer = resolved[0] if resolved is not None else None
+            for l_idx, lp_inst in live_players.items():
+                if l_idx != target_layer:
+                    lp_inst.invalidate_warm_cue()
+            if resolved is not None:
+                t_layer, sb_cue = resolved
+                lp_target = live_players.get(t_layer)
+                if lp_target is not None:
+                    lp_target.warm_cue(
+                        sb_cue.file_path,
+                        sb_cue.in_point,
+                        is_video=(sb_cue.media_type == MediaType.VIDEO),
+                    )
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            logger.debug("[MAIN] Standby warm-deck sync skipped: %s", exc, exc_info=True)
+
+    return _sync_standby_warm_deck
+
+
 def _dispatch_countdown_zero(main_win: MainWindow, action: str, cue_id) -> None:
     """Execute the configured zero-second action for CountdownController."""
     if action == "fire_cue" and cue_id is not None:
@@ -929,37 +1013,18 @@ def main() -> int:
             return bool(kids)
         return mode == GroupMode.LOOP.value
 
-    def _sync_standby_warm_deck() -> None:
-        """Warm-load the current standby cue on its layer's idle deck, invalidating all other layers."""
-        try:
-            idx = main_win._go_target_index() if main_win._cues else -1
-            waiting_set = {
-                l_idx for l_idx in _ALL_RUNTIME_LAYERS
-                if scheduler.pending_for_layer(l_idx, "PRE") is not None
-            }
-            resolved = resolve_standby_warm_target(
-                main_win._cues,
-                idx,
-                active_live_cues,
-                effective_layer_fn=_effective_layer,
-                waiting_layers=waiting_set,
-                fading_layers_set=fading_layers,
-            )
-            target_layer = resolved[0] if resolved is not None else None
-            for l_idx, lp_inst in live_players.items():
-                if l_idx != target_layer:
-                    lp_inst.invalidate_warm_cue()
-            if resolved is not None:
-                t_layer, sb_cue = resolved
-                lp_target = live_players.get(t_layer)
-                if lp_target is not None:
-                    lp_target.warm_cue(
-                        sb_cue.file_path,
-                        sb_cue.in_point,
-                        is_video=(sb_cue.media_type == MediaType.VIDEO),
-                    )
-        except (OSError, RuntimeError, TypeError, ValueError) as exc:
-            logger.debug("[MAIN] Standby warm-deck sync skipped: %s", exc, exc_info=True)
+    _sync_standby_warm_deck = create_standby_warm_sync(
+        cues_fn=lambda: main_win._cues,
+        go_target_index_fn=main_win._go_target_index,
+        active_live_cues=active_live_cues,
+        live_players=live_players,
+        effective_layer_fn=_effective_layer,
+        waiting_layers_fn=lambda: {
+            l_idx for l_idx in _ALL_RUNTIME_LAYERS
+            if scheduler.pending_for_layer(l_idx, "PRE") is not None
+        },
+        fading_layers_set=fading_layers,
+    )
 
     warm_sync_timer = QTimer(main_win)
     warm_sync_timer.setInterval(250)
@@ -2167,6 +2232,11 @@ def main() -> int:
                 test_player.shutdown()
             except Exception:
                 logger.debug("[MAIN] TestPlayer shutdown failed", exc_info=True)
+        if countdown_sfx is not None:
+            try:
+                countdown_sfx.shutdown()
+            except Exception:
+                logger.debug("[MAIN] CountdownAudioPlayer shutdown failed", exc_info=True)
         try:
             sleep_inhibitor.release()
         except Exception:

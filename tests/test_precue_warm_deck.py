@@ -415,3 +415,79 @@ def test_go_swaps_on_exact_match_and_falls_back_on_mismatch(qapp, tmp_path) -> N
         assert lp._warm_file_path is None
     finally:
         lp.shutdown()
+
+
+def test_standby_warm_sync_caches_state_and_invalidates_on_change(tmp_path, monkeypatch):
+    """create_standby_warm_sync skips redundant os.path.isfile() polling when state is unchanged."""
+    import main as main_mod
+
+    f1 = tmp_path / "a.wav"
+    f2 = tmp_path / "b.wav"
+    f1.write_bytes(b"RIFF")
+    f2.write_bytes(b"RIFF")
+
+    cue1 = Cue(cue_id=1, name="A", media_type=MediaType.AUDIO, file_path=str(f1), in_point=0.0, layer=1)
+    cue2 = Cue(cue_id=2, name="B", media_type=MediaType.AUDIO, file_path=str(f2), in_point=1.0, layer=1)
+    cues = [cue1, cue2]
+    state = {"idx": 0}
+    active_cues: dict[int, Cue] = {}
+    fading: set[int] = set()
+
+    class _SpyPlayer:
+        def __init__(self) -> None:
+            self.warm_calls: list[tuple[str, float, bool]] = []
+            self.inv_calls = 0
+
+        def warm_cue(self, path: str, in_pt: float, *, is_video: bool = False) -> bool:
+            self.warm_calls.append((path, in_pt, is_video))
+            return True
+
+        def invalidate_warm_cue(self) -> None:
+            self.inv_calls += 1
+
+    lp1 = _SpyPlayer()
+    lp2 = _SpyPlayer()
+
+    stat_calls = 0
+    orig_isfile = main_mod.os.path.isfile
+
+    def _counting_isfile(p: str) -> bool:
+        nonlocal stat_calls
+        stat_calls += 1
+        return orig_isfile(p)
+
+    monkeypatch.setattr(main_mod.os.path, "isfile", _counting_isfile)
+
+    sync = main_mod.create_standby_warm_sync(
+        cues_fn=lambda: cues,
+        go_target_index_fn=lambda: state["idx"],
+        active_live_cues=active_cues,
+        live_players={1: lp1, 2: lp2},
+        effective_layer_fn=lambda c: c.layer,
+        waiting_layers_fn=set,
+        fading_layers_set=fading,
+    )
+
+    # First tick evaluates and warm-loads cue1
+    sync()
+    assert stat_calls == 1
+    assert lp1.warm_calls == [(str(f1), 0.0, False)]
+    assert lp2.inv_calls == 1
+
+    # Repeated ticks with identical state must NOT re-stat or re-warm
+    sync()
+    sync()
+    assert stat_calls == 1
+    assert len(lp1.warm_calls) == 1
+
+    # Changing in_point invalidates the cache
+    cue1.in_point = 2.5
+    sync()
+    assert stat_calls == 2
+    assert lp1.warm_calls[-1] == (str(f1), 2.5, False)
+
+    # Changing standby index invalidates the cache
+    state["idx"] = 1
+    sync()
+    assert stat_calls == 3
+    assert lp1.warm_calls[-1] == (str(f2), 1.0, False)

@@ -112,7 +112,7 @@ class _WaveformWorkerMixin:
         abs_path = os.path.abspath(path)
         cue = self._selected_cue()
         is_selected = cue is not None and cue.file_path and os.path.abspath(cue.file_path) == abs_path
-        known_dur = getattr(self, "_known_durations", {}).get(path, 0.0)
+        known_dur = getattr(self, "_known_file_durations", {}).get(path, 0.0)
         eff_dur = max(self._active_test_duration if is_selected else 0.0, known_dur)
         is_silent_video = (
             cue is not None

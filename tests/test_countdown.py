@@ -445,6 +445,9 @@ def test_countdown_audio_player_preloads_wavs_and_routes_via_device_manager(qapp
     finally:
         if player is not None:
             player.shutdown()
+            from PySide6.QtCore import QCoreApplication, QEvent
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            QCoreApplication.processEvents()
         QStandardPaths.setTestModeEnabled(False)
 
 
@@ -533,5 +536,8 @@ def test_sfx_readonly_fallback_data_uri_and_shutdown(qapp, tmp_path, monkeypatch
         assert eff.status() != QSoundEffect.Status.Error
     finally:
         player.shutdown()
+        from PySide6.QtCore import QCoreApplication, QEvent
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        QCoreApplication.processEvents()
         assert player._effects == {}
         assert player.is_preloaded("tick_wood") is False

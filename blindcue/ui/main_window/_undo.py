@@ -77,6 +77,9 @@ class _UndoRedoMixin:
                     cue.status = CueStatus.LOADED
                 restored.append(cue)
 
+            if hasattr(self, "_ensure_text_cues_rendered"):
+                self._ensure_text_cues_rendered(restored)
+
             self._cues = restored
             target_row = int(snapshot.get("current_index", -1))
             if restored and not (0 <= target_row < len(restored)):
