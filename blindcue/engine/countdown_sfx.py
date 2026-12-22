@@ -430,6 +430,20 @@ class CountdownAudioPlayer(QObject):
         """Return True when *kind* already has a pre-initialized ``QSoundEffect``."""
         return kind in self._effects
 
+    def shutdown(self) -> None:
+        """Stop and release all ``QSoundEffect`` instances cleanly."""
+        effects = list(self._effects.values())
+        self._effects.clear()
+        for eff in effects:
+            with contextlib.suppress(Exception):
+                eff.stop()
+            with contextlib.suppress(Exception):
+                eff.setSource(QUrl())
+            with contextlib.suppress(Exception):
+                eff.setParent(None)
+            with contextlib.suppress(Exception):
+                eff.deleteLater()
+
     def play(self, kind: str, volume_pct: int = 80) -> None:
         if not kind or kind == "none":
             return

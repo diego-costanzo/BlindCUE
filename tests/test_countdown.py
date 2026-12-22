@@ -404,6 +404,7 @@ def test_countdown_audio_player_preloads_wavs_and_routes_via_device_manager(qapp
     from PySide6.QtMultimedia import QMediaDevices
 
     QStandardPaths.setTestModeEnabled(True)
+    player: CountdownAudioPlayer | None = None
     try:
         player = CountdownAudioPlayer()
         # Every built-in tick & zero WAV is already synthesized and bound to a QSoundEffect
@@ -442,4 +443,95 @@ def test_countdown_audio_player_preloads_wavs_and_routes_via_device_manager(qapp
             for kind in ALL_SFX_KINDS:
                 assert player._effects[kind].audioDevice() == player.get_audio_device()
     finally:
+        if player is not None:
+            player.shutdown()
         QStandardPaths.setTestModeEnabled(False)
+
+
+def test_sfx_cache_key_determinism():
+    from engine.countdown_sfx import ALL_SFX_KINDS, sfx_cache_key
+
+    assert sfx_cache_key("none") == ""
+    assert sfx_cache_key("unknown_sfx") == ""
+
+    keys = [sfx_cache_key(k) for k in ALL_SFX_KINDS]
+    assert len(keys) == len(set(keys))
+    for k, key in zip(ALL_SFX_KINDS, keys, strict=True):
+        assert key == sfx_cache_key(k)
+        assert key.startswith(f"{k}_") and key.endswith(".wav")
+        assert len(key) == len(k) + 1 + 12 + 4
+
+    assert sfx_cache_key("tick_wood", sample_rate=44100) != sfx_cache_key(
+        "tick_wood", sample_rate=48000
+    )
+
+
+def test_sfx_wav_cache_hit_miss_and_atomic_write(tmp_path, monkeypatch):
+    import engine.countdown_sfx as sfx_mod
+
+    cache_dir = tmp_path / "countdown_sfx"
+    monkeypatch.setattr(sfx_mod, "_sfx_cache_dir", lambda: cache_dir)
+    monkeypatch.setattr(sfx_mod, "_MEM_WAV_CACHE", {})
+
+    synth_calls: list[str] = []
+    orig_synth = sfx_mod._synth_wav_bytes
+
+    def _spy_synth(kind: str) -> bytes:
+        synth_calls.append(kind)
+        return orig_synth(kind)
+
+    monkeypatch.setattr(sfx_mod, "_synth_wav_bytes", _spy_synth)
+
+    # Cache miss: synthesizes and writes atomically (no leftover .tmp files)
+    first = sfx_mod.ensure_sfx_wav("tick_wood")
+    assert first is not None and first.is_file()
+    assert synth_calls == ["tick_wood"]
+    assert list(cache_dir.glob("*.tmp")) == []
+
+    # Cache hit: reuses existing file without re-synthesizing
+    second = sfx_mod.ensure_sfx_wav("tick_wood")
+    assert second == first
+    assert synth_calls == ["tick_wood"]
+
+    # Atomic write cleanup on failure: destination untouched and no orphan .tmp
+    target = cache_dir / "atomic_test.wav"
+    target.write_bytes(b"original-content")
+
+    def _fail_replace(_src, _dst):
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr(sfx_mod.os, "replace", _fail_replace)
+    with pytest.raises(OSError, match="simulated replace failure"):
+        sfx_mod._write_wav_bytes_atomic(target, b"new-content")
+    assert target.read_bytes() == b"original-content"
+    assert list(cache_dir.glob("*.tmp")) == []
+
+
+def test_sfx_readonly_fallback_data_uri_and_shutdown(qapp, tmp_path, monkeypatch):
+    import engine.countdown_sfx as sfx_mod
+    from PySide6.QtMultimedia import QSoundEffect
+
+    cache_dir = tmp_path / "ro_cache"
+    monkeypatch.setattr(sfx_mod, "_sfx_cache_dir", lambda: cache_dir)
+    monkeypatch.setattr(sfx_mod, "_MEM_WAV_CACHE", {})
+
+    def _deny_write(_path, _data):
+        raise PermissionError("read-only cache")
+
+    monkeypatch.setattr(sfx_mod, "_write_wav_bytes_atomic", _deny_write)
+
+    assert sfx_mod.ensure_sfx_wav("tick_wood") is None
+    cache_key = sfx_mod.sfx_cache_key("tick_wood")
+    assert cache_key in sfx_mod._MEM_WAV_CACHE
+
+    player = sfx_mod.CountdownAudioPlayer(preload=False)
+    try:
+        player.preload(("tick_wood",))
+        assert player.is_preloaded("tick_wood") is True
+        eff = player._effects["tick_wood"]
+        assert eff.source().scheme() == "data"
+        assert eff.status() != QSoundEffect.Status.Error
+    finally:
+        player.shutdown()
+        assert player._effects == {}
+        assert player.is_preloaded("tick_wood") is False
