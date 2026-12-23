@@ -249,6 +249,7 @@ class _SelectionMixin:
                         c for c in self._cues
                         if c.status == CueStatus.LIVE
                         and self._runtime_slot(c) == key
+                        and c.media_type in (MediaType.IMAGE, MediaType.VIDEO)
                     ),
                     None,
                 )

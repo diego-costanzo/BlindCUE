@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import math
 import re
 import time
-from typing import Any
+from typing import Any, ClassVar
 
+from engine.action_cues import action_duration
+from i18n import tr
+from models.cue import Cue, CueStatus, FollowMode, MediaType, normalize_output_target
 from PySide6.QtCore import QDateTime, QRect, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
@@ -27,8 +31,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from engine.action_cues import action_duration
-from models.cue import Cue, CueStatus, FollowMode, MediaType, normalize_output_target
 from ui.cue_table import (
     ROLE_CHILD_COUNT,
     ROLE_CUE_COLOR,
@@ -70,8 +72,6 @@ from ui.cue_table import (
 from ui.hold_button import ElidedButton, HoldProgressButton
 from ui.live_status_panel import LiveStatusPanel, _fmt_mmss
 from ui.theme import CLR_GO, get_active_theme
-
-from i18n import tr
 
 _LINK_ICONS = {
     FollowMode.MANUAL.value: "⏹",
@@ -149,26 +149,34 @@ class LiveCueTable(QTableWidget):
         self.setAccessibleName("Scaletta Regia LIVE Show")
         self.setAccessibleDescription("Elenco scaletta ad alto contrasto per il live. Frecce Su e Giù per standby, Spazio per il GO, Esc due volte per il Panic.")
 
-    def keyPressEvent(self, event) -> None:  # noqa: N802
+    def keyPressEvent(self, event) -> None:
         """Keyboard shortcuts on the live list (GO, arrows). ESC propagates to MainWindow double-ESC guard."""
         key = event.key()
         if key == Qt.Key.Key_Space:
-            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-                self.force_go_requested.emit()
-            else:
-                self.go_requested.emit()
+            if not event.isAutoRepeat():
+                if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                    self.force_go_requested.emit()
+                else:
+                    self.go_requested.emit()
             event.accept()
             return
         if key == Qt.Key.Key_Escape:
             event.ignore()
             return
         super().keyPressEvent(event)
-        if key in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
+        if key in (
+            Qt.Key.Key_Up,
+            Qt.Key.Key_Down,
+            Qt.Key.Key_PageUp,
+            Qt.Key.Key_PageDown,
+            Qt.Key.Key_Home,
+            Qt.Key.Key_End,
+        ):
             curr = self.currentRow()
             if curr >= 0:
                 self.standby_selected.emit(curr)
 
-    def contextMenuEvent(self, event) -> None:  # noqa: N802
+    def contextMenuEvent(self, event) -> None:
         """Right-click menu on a live cue (go, stop, jump, edit notes)."""
         row = self.rowAt(event.pos().y())
         if row < 0 or row >= self.rowCount():
@@ -201,7 +209,7 @@ class LiveCueTable(QTableWidget):
 class LiveCueRowDelegate(QStyledItemDelegate):
     """High-contrast, distraction-free delegate for Live Show table with custom pills, tree branches, and timing."""
 
-    _MEDIA_BADGE = {
+    _MEDIA_BADGE: ClassVar[dict[str, tuple[str, QColor, QColor]]] = {
         "VIDEO": ("VID", QColor("#0284c7"), QColor("#e0f2fe")),
         "AUDIO": ("AUD", QColor("#0d9488"), QColor("#ccfbf1")),
         "IMAGE": ("IMG", QColor("#d97706"), QColor("#fef3c7")),
@@ -225,12 +233,12 @@ class LiveCueRowDelegate(QStyledItemDelegate):
         """A director's note to highlight in the LIVE list (danger, wait, blackout...)."""
         return bool(text) and cls._URGENT_NOTES_RE.search(text.upper()) is not None
 
-    def initStyleOption(self, option: QStyleOptionViewItem, index) -> None:  # noqa: N802
+    def initStyleOption(self, option: QStyleOptionViewItem, index) -> None:
         """Attach the live-state colour computed by :meth:`paint`."""
         super().initStyleOption(option, index)
         option.state &= ~QStyle.StateFlag.State_HasFocus
 
-    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:  # noqa: N802
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
         """Draw a cue in the live view with LIVE/STANDBY colouring."""
         col = index.column()
         opt = QStyleOptionViewItem(option)
@@ -463,10 +471,7 @@ class LiveCueRowDelegate(QStyledItemDelegate):
                 if is_live:
                     disp_name = name_text
                     name_clr = QColor("#ffffff")
-                elif is_standby:
-                    disp_name = name_text
-                    name_clr = QColor("#d4d4d8")
-                elif is_waiting:
+                elif is_standby or is_waiting:
                     disp_name = name_text
                     name_clr = QColor("#d4d4d8")
                 elif is_group:
@@ -560,6 +565,10 @@ class LiveCueRowDelegate(QStyledItemDelegate):
         if col == 4:
             pre_delay = float(index.data(ROLE_PRE_DELAY) or 0.0)
             post_delay = float(index.data(ROLE_POST_DELAY) or 0.0)
+            if not math.isfinite(pre_delay):
+                pre_delay = 0.0
+            if not math.isfinite(post_delay):
+                post_delay = 0.0
             dur_str = str(index.data(ROLE_DURATION_TXT) or "--:--")
             follow_mode = str(index.data(ROLE_FOLLOW_MODE) or "MANUAL")
 
@@ -661,8 +670,11 @@ class LiveCueRowDelegate(QStyledItemDelegate):
 
             painter.restore()
             if live_txt:
-                frac = index.data(ROLE_LIVE_FRACTION)
-                paint_live_progress(painter, opt.rect, -1.0 if frac is None else float(frac), live_warn)
+                raw_frac = index.data(ROLE_LIVE_FRACTION)
+                frac = -1.0 if raw_frac is None else float(raw_frac)
+                if not math.isfinite(frac):
+                    frac = -1.0
+                paint_live_progress(painter, opt.rect, frac, live_warn)
             return
 
         # ── Col 5: Layer · Stato LIVE ─────────────────────────────────────────
@@ -1028,6 +1040,7 @@ class LiveShowPanel(QWidget):
         # ── 3. Bottom Transport & Live Output Dock ───────────────────────────
         dock = QHBoxLayout()
         dock.setSpacing(10)
+        root.addLayout(dock)
 
         self.live_status = LiveStatusPanel(compact_live_mode=True)
         self.live_status.setMinimumHeight(140)
@@ -1061,7 +1074,7 @@ class LiveShowPanel(QWidget):
         )
         self.btn_layer_lock.setAccessibleName("Blocco di Sicurezza Layer")
         self.btn_layer_lock.setAccessibleDescription("Protezione controlli layer Live. Tieni premuto 1,2 secondi per sbloccare, tocca per ribloccare.")
-        self.btn_layer_lock.toggled_state.connect(lambda active: self.live_status.set_locked(not active))
+        self.btn_layer_lock.toggled_state.connect(self._on_layer_lock_toggled)
         dock.addWidget(self.btn_layer_lock, stretch=0)
 
         self.transport_frame = QFrame()
@@ -1093,8 +1106,10 @@ class LiveShowPanel(QWidget):
         tr_layout.addWidget(self.btn_go, stretch=1)
 
         dock.addWidget(self.transport_frame, stretch=48)
-        root.addLayout(dock)
         self.refresh_theme_styles()
+
+    def _on_layer_lock_toggled(self, active: bool) -> None:
+        self.live_status.set_locked(not active)
 
     def stopwatch_elapsed_sec(self) -> float:
         """Return total elapsed seconds recorded by the Show Duration Stopwatch."""
@@ -1266,14 +1281,19 @@ class LiveShowPanel(QWidget):
                     return
             self.cue_row_clicked.emit(row)
 
-    def _on_table_double_clicked(self, row: int, _col: int) -> None:
+    def _on_table_double_clicked(self, row: int, col: int) -> None:
         """Double-click only arms the cue as next, unless the operator opted in.
 
         A slip of the mouse must not start a cue during a show; GO, the
         right-click "GO Forzato" and ``live/double_click_fires`` still can.
+        Double-clicking a group's collapse column never fires the group.
         """
         if row < 0 or self._updating_table:
             return
+        if col == 0:
+            it = self.live_table.item(row, 0)
+            if it and it.data(ROLE_IS_GROUP):
+                return
         if live_double_click_fires():
             self.cue_row_double_clicked.emit(row)
         else:
@@ -1792,7 +1812,7 @@ class LiveShowPanel(QWidget):
         finally:
             self._updating_table = False
 
-    def closeEvent(self, event) -> None:  # noqa: N802
+    def closeEvent(self, event) -> None:
         """Stop the show clock timer cleanly when the live panel closes."""
         if hasattr(self, "_clock_timer") and self._clock_timer.isActive():
             self._clock_timer.stop()

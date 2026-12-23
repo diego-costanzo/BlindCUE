@@ -398,7 +398,7 @@ class CueSection:
         if end_val is not None and end_val <= start_val:
             end_val = None
         return cls(
-            label=str(data.get("label", "A")),
+            label=str(data.get("label") or "A"),
             start=start_val,
             end=end_val,
             loops=_safe_int(data.get("loops", 1), 1, min_val=0),
@@ -522,14 +522,15 @@ class Cue:
             ValueError: If the resolved path escapes project_root (Path Traversal prevention).
         """
         root = Path(project_root).resolve()
-        p = Path(self.file_path)
-        if not p.is_absolute():
-            resolved = (root / p).resolve()
-            if not resolved.is_relative_to(root):
-                raise ValueError(
-                    f"Path traversal detected: '{self.file_path}' resolves outside project root '{root}'"
-                )
-            self.file_path = str(resolved)
+        if self.file_path:
+            p = Path(self.file_path)
+            if not p.is_absolute():
+                resolved = (root / p).resolve()
+                if not resolved.is_relative_to(root):
+                    raise ValueError(
+                        f"Path traversal detected: '{self.file_path}' resolves outside project root '{root}'"
+                    )
+                self.file_path = str(resolved)
 
         if self.original_file_path:
             orig_p = Path(self.original_file_path)
@@ -714,11 +715,20 @@ class Cue:
                     cleaned.append([t_val, v_val])
             return cleaned
 
+        raw_cue_id = _safe_int(data.get("cue_id"), -1, min_val=1)
+        resolved_cue_id = raw_cue_id if raw_cue_id >= 1 else next(cls._id_counter)
+
+        raw_orig = data.get("original_file_path")
+        clean_orig = raw_orig if isinstance(raw_orig, str) and raw_orig.strip() else None
+
+        raw_text_spec = data.get("text_spec")
+        clean_text_spec = dict(raw_text_spec) if isinstance(raw_text_spec, dict) else {}
+
         cue = cls(
-            name=str(data["name"]),
+            name=str(data.get("name") or ""),
             media_type=MediaType(data["media_type"]),
-            file_path=str(data["file_path"]),
-            cue_id=_safe_int(data["cue_id"], next(cls._id_counter), min_val=1),
+            file_path=str(data.get("file_path") or ""),
+            cue_id=resolved_cue_id,
             q_label=str(data.get("q_label", "") or ""),
             layer=_safe_int(data.get("layer", 1), 1, min_val=1, max_val=3),
             volume=_safe_float(data.get("volume", 1.0), 1.0, min_val=0.0, max_val=1.0),
@@ -780,11 +790,11 @@ class Cue:
             loudness_lufs=_safe_opt_float(data.get("loudness_lufs")),
             true_peak_dbfs=_safe_opt_float(data.get("true_peak_dbfs")),
             auto_gain_db=_safe_float(data.get("auto_gain_db", 0.0), 0.0, min_val=-40.0, max_val=40.0),
-            original_file_path=data.get("original_file_path"),
+            original_file_path=clean_orig,
             timeline_composed=bool(data.get("timeline_composed", False)),
             surface_id=str(data.get("surface_id", "default") or "default"),
             output_target=normalize_output_target(data.get("output_target", "A")),
-            text_spec=dict(data.get("text_spec") or {}),
+            text_spec=clean_text_spec,
             crossfade=_safe_float(data.get("crossfade", 0.0), 0.0, min_val=0.0),
             action_spec=(
                 dict(data["action_spec"]) if isinstance(data.get("action_spec"), dict) else {}

@@ -37,14 +37,14 @@ Rectangle {
             cache: false
             asynchronous: false
             smooth: true
-            layer.enabled: ghostRoot.layerBridge.xfadeMaskEnabled && sceneBridge.isHardwareRhi
+            layer.enabled: ghostRoot.layerBridge.xfadeMaskEnabled && ghostRoot.layerBridge.xfadeMaskUrl !== "" && sceneBridge.isHardwareRhi
         }
 
         Item {
             id: ghostContent
             objectName: "xfadeContentL" + ghostRoot.layerIndex
             anchors.fill: parent
-            layer.enabled: ghostRoot.layerBridge.xfadeMaskEnabled && sceneBridge.isHardwareRhi
+            layer.enabled: ghostRoot.layerBridge.xfadeMaskEnabled && ghostRoot.layerBridge.xfadeMaskUrl !== "" && sceneBridge.isHardwareRhi
             layer.effect: MultiEffect {
                 maskEnabled: true
                 maskSource: ghostMaskImg

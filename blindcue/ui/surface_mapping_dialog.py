@@ -537,8 +537,12 @@ class SurfaceCanvasWidget(QWidget):
         font_corner = QFont("sans-serif", 8, QFont.Weight.Bold)
 
         for s in self._surfaces:
+            if len(s.corners) < 4:
+                continue
             is_active = (s.surface_id == self._active_surface_id)
             base_col = QColor(s.color if s.color else "#00f0ff")
+            if not base_col.isValid():
+                base_col = QColor("#00f0ff")
             if is_mono:
                 col = QColor("#ffffff" if is_active else "#94a3b8")
             else:
@@ -1384,6 +1388,11 @@ class SurfaceMappingDialog(QDialog):
             item = self.coord_lay.takeAt(0)
             if w := item.widget():
                 w.setParent(None)
+                if w not in (
+                    self.spin_rx, self.spin_ry, self.spin_rw, self.spin_rh,
+                    self.combo_corner, self.spin_cx, self.spin_cy,
+                ):
+                    w.deleteLater()
 
         if is_rect:
             self.coord_lay.addWidget(QLabel("Pos X:"), 0, 0)
@@ -1535,8 +1544,8 @@ class SurfaceMappingDialog(QDialog):
         s = self._get_active_surface()
         s.x = self._from_display_x(self.spin_rx.value())
         s.y = self._from_display_y(self.spin_ry.value())
-        s.w = self._from_display_x(self.spin_rw.value())
-        s.h = self._from_display_y(self.spin_rh.value())
+        s.w = max(0.01, self._from_display_x(self.spin_rw.value()))
+        s.h = max(0.01, self._from_display_y(self.spin_rh.value()))
         s.sync_quad_from_rect()
         self.canvas.update()
         self._sync_to_output()
@@ -1672,6 +1681,11 @@ class SurfaceMappingDialog(QDialog):
 
     @Slot(SurfaceDefinition)
     def _on_canvas_surface_modified(self, modified_surface: SurfaceDefinition) -> None:
+        if modified_surface.surface_id != self._active_id:
+            self._active_id = modified_surface.surface_id
+            self._refresh_surface_list()
+            self._load_active_surface_to_controls()
+            return
         self._sync_controls_from_surface(modified_surface)
         self._sync_to_output()
 
@@ -1718,9 +1732,18 @@ class SurfaceMappingDialog(QDialog):
         dup_id, _ = self._next_unique_surface_id(f"{src.surface_id}_copy", 1)
         dup.surface_id = dup_id
         dup.name = f"{src.name} (Copia)"
-        dup.x = min(0.9, dup.x + 0.05)
-        dup.y = min(0.9, dup.y + 0.05)
-        dup.sync_quad_from_rect()
+        if dup.mode == SurfaceMode.QUAD.value and len(dup.corners) >= 4:
+            dx = 0.05
+            dy = 0.05
+            dup.corners = [
+                [round(max(0.0, min(1.0, pt[0] + dx)), 6), round(max(0.0, min(1.0, pt[1] + dy)), 6)]
+                for pt in dup.corners
+            ]
+            dup.sync_rect_from_quad()
+        else:
+            dup.x = min(0.9, dup.x + 0.05)
+            dup.y = min(0.9, dup.y + 0.05)
+            dup.sync_quad_from_rect()
         self._surfaces.append(dup)
         self._active_id = dup.surface_id
         self._refresh_surface_list()
@@ -1768,12 +1791,21 @@ class SurfaceMappingDialog(QDialog):
                 "È presente un solo schermo collegato. Per usare lo spanning multi-proiettore, collega un secondo monitor/proiettore alle uscite HDMI o DisplayPort.",
             )
 
-    def closeEvent(self, event) -> None:  # noqa: N802
-        # Automatically disable temporary mask guides on close
-        """Drop temporary mask guides and flush the edits to the output."""
+    def _clear_temp_guides_and_sync(self) -> None:
+        """Disable temporary mask guides and flush final edits to the output."""
         for s in self._surfaces:
             s.mask_show_guide = False
         self._sync_to_output()
+
+    def done(self, result: int) -> None:
+        """Ensure temporary mask guides are cleared on Save/Close/Esc too."""
+        self._clear_temp_guides_and_sync()
+        super().done(result)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        # Automatically disable temporary mask guides on close
+        """Drop temporary mask guides and flush the edits to the output."""
+        self._clear_temp_guides_and_sync()
         super().closeEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802

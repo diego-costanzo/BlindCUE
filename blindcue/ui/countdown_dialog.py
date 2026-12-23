@@ -696,14 +696,10 @@ class CountdownDialog(QDialog):
             self.combo_tick_sound.addItem(lbl, k)
         self.combo_tick_sound.setCurrentIndex(max(0, self.combo_tick_sound.findData(cfg.tick_sound)))
         sfx_row1.addWidget(self.combo_tick_sound, 1)
-        self.btn_test_tick_sfx = QPushButton("🔊")
+        self.btn_test_tick_sfx = QPushButton("🔊", c_sfx)
         self.btn_test_tick_sfx.setFixedSize(30, 24)
         self.btn_test_tick_sfx.setToolTip("Ascolta anteprima suono ultimi 10 secondi")
-        self.btn_test_tick_sfx.clicked.connect(
-            lambda: self._ctrl.tick_sound_requested.emit(
-                str(self.combo_tick_sound.currentData() or "none"), self.spin_sound_vol.value()
-            )
-        )
+        self.btn_test_tick_sfx.clicked.connect(self._on_test_tick_sfx)
         sfx_row1.addWidget(self.btn_test_tick_sfx)
         l_sfx.addLayout(sfx_row1)
 
@@ -714,14 +710,10 @@ class CountdownDialog(QDialog):
             self.combo_zero_sound.addItem(lbl, k)
         self.combo_zero_sound.setCurrentIndex(max(0, self.combo_zero_sound.findData(cfg.zero_sound)))
         sfx_row2.addWidget(self.combo_zero_sound, 1)
-        self.btn_test_zero_sfx = QPushButton("🔊")
+        self.btn_test_zero_sfx = QPushButton("🔊", c_sfx)
         self.btn_test_zero_sfx.setFixedSize(30, 24)
         self.btn_test_zero_sfx.setToolTip("Ascolta anteprima suono allo ZERO")
-        self.btn_test_zero_sfx.clicked.connect(
-            lambda: self._ctrl.zero_sound_requested.emit(
-                str(self.combo_zero_sound.currentData() or "none"), self.spin_sound_vol.value()
-            )
-        )
+        self.btn_test_zero_sfx.clicked.connect(self._on_test_zero_sfx)
         sfx_row2.addWidget(self.btn_test_zero_sfx)
         sfx_row2.addWidget(self._lbl("Vol:"))
         self.spin_sound_vol = QSpinBox()
@@ -780,7 +772,7 @@ class CountdownDialog(QDialog):
         left_lay.addWidget(c_zero)
         left_lay.addStretch(1)
 
-        scroll = QScrollArea()
+        scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -817,17 +809,17 @@ class CountdownDialog(QDialog):
         right_col.addWidget(self.btn_arm_start)
 
         sub_btns = QHBoxLayout()
-        self.btn_pause = QPushButton("⏸ Pausa")
+        self.btn_pause = QPushButton("⏸ Pausa", self)
         self.btn_pause.clicked.connect(self._ctrl.pause_toggle)
-        self.btn_plus30 = QPushButton("+30 s")
-        self.btn_plus30.clicked.connect(lambda: self._ctrl.add_seconds(30))
-        self.btn_stop = QPushButton("⏹ Ferma / Disarma")
+        self.btn_plus30 = QPushButton("+30 s", self)
+        self.btn_plus30.clicked.connect(self._on_add_30s)
+        self.btn_stop = QPushButton("⏹ Ferma / Disarma", self)
         self.btn_stop.setStyleSheet(
             "QPushButton { background-color: #7f1d1d; color: #fecaca; border: 1px solid #ef4444; "
             "border-radius: 5px; font-weight: bold; padding: 6px 10px; }"
             "QPushButton:hover { background-color: #991b1b; }"
         )
-        self.btn_stop.clicked.connect(lambda: self._ctrl.stop(clear_overlay=True))
+        self.btn_stop.clicked.connect(self._on_stop_clicked)
         sub_btns.addWidget(self.btn_pause)
         sub_btns.addWidget(self.btn_plus30)
         sub_btns.addWidget(self.btn_stop)
@@ -1069,6 +1061,24 @@ class CountdownDialog(QDialog):
 
     def _on_quick_test(self) -> None:
         self._ctrl.start_quick_test(15, self.current_config())
+
+    def _on_test_tick_sfx(self) -> None:
+        self._ctrl.tick_sound_requested.emit(
+            str(self.combo_tick_sound.currentData() or "none"),
+            self.spin_sound_vol.value(),
+        )
+
+    def _on_test_zero_sfx(self) -> None:
+        self._ctrl.zero_sound_requested.emit(
+            str(self.combo_zero_sound.currentData() or "none"),
+            self.spin_sound_vol.value(),
+        )
+
+    def _on_add_30s(self) -> None:
+        self._ctrl.add_seconds(30)
+
+    def _on_stop_clicked(self) -> None:
+        self._ctrl.stop(clear_overlay=True)
 
     def _on_status_changed(self, state: str, text: str) -> None:
         self.lbl_state.setText(text)

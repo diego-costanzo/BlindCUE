@@ -12,6 +12,7 @@ module only answers the questions that can be tested without Qt:
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping
 
 from models.cue import (
@@ -26,11 +27,14 @@ from models.cue import (
     ACTION_TARGET_CUES,
     ACTION_TARGET_LAYER,
     Cue,
+    GroupMode,
     MediaType,
     resolve_output_target,
     runtime_layer,
     sanitize_action_spec,
 )
+
+from engine.show_engine import ShowEngine
 
 # A level change may raise a cue above its own volume, up to +12 dB.
 MAX_LEVEL_TRIM = 4.0
@@ -79,16 +83,28 @@ def target_layers(
     media = _KIND_MEDIA.get(kind)
     if media is None:
         return []
+    cue_list = list(cues)
     waiting = waiting or {}
     can_wait = kind in (ACTION_STOP, ACTION_FADE)
     target = spec["target"]
 
+    def supports_cue(cue: Cue) -> bool:
+        if cue.media_type in media:
+            return True
+        # An IMAGE cue cannot loop on its own, but it can live inside a
+        # "Loop Scena" (GroupMode.LOOP) container that ACTION_RELEASE stops.
+        return (
+            kind == ACTION_RELEASE
+            and cue.media_type == MediaType.IMAGE
+            and ShowEngine.group_mode_of(cue_list, cue) == GroupMode.LOOP.value
+        )
+
     def acts_on(layer: int, accept) -> bool:
         cue = live.get(layer)
-        if cue is not None and cue.media_type in media and accept(cue):
+        if cue is not None and supports_cue(cue) and accept(cue):
             return True
         pending = waiting.get(layer) if can_wait else None
-        return pending is not None and pending.media_type in media and accept(pending)
+        return pending is not None and supports_cue(pending) and accept(pending)
 
     layers = set(live) | (set(waiting) if can_wait else set())
     if target == ACTION_TARGET_LAYER:
@@ -97,7 +113,7 @@ def target_layers(
         )
         return [wanted] if wanted in layers and acts_on(wanted, lambda _c: True) else []
     if target == ACTION_TARGET_CUES:
-        ids = expand_cue_ids(cues, spec["cue_ids"])
+        ids = expand_cue_ids(cue_list, spec["cue_ids"])
         return sorted(l for l in layers if acts_on(l, lambda c: c.cue_id in ids))
     return sorted(l for l in layers if acts_on(l, lambda _c: True))
 
@@ -152,12 +168,20 @@ def level_trim_after(spec: Mapping[str, object], current_trim: float, cue_volume
     the dB change to the current trim, so two "-6 dB" cues make -12 dB.
     """
     spec = sanitize_action_spec(dict(spec))
+    cur = float(current_trim)
+    if not math.isfinite(cur):
+        cur = 1.0
+    vol = float(cue_volume)
+    if not math.isfinite(vol):
+        vol = 0.0
     if spec["mode"] == "relative":
-        trim = float(current_trim) * 10.0 ** (float(spec["db"]) / 20.0)
-    elif cue_volume > 0.0:
-        trim = float(spec["level"]) / float(cue_volume)
+        trim = cur * 10.0 ** (float(spec["db"]) / 20.0)
+    elif vol > 0.0:
+        trim = float(spec["level"]) / vol
     else:
-        trim = float(current_trim)
+        trim = cur
+    if not math.isfinite(trim):
+        return 0.0
     return max(0.0, min(MAX_LEVEL_TRIM, trim))
 
 

@@ -89,7 +89,10 @@ class _UndoRedoMixin:
                 self._ensure_text_cues_rendered(restored)
 
             self._cues = restored
-            target_row = int(snapshot.get("current_index", -1))
+            try:
+                target_row = int(snapshot.get("current_index", -1))
+            except (TypeError, ValueError):
+                target_row = -1
             if restored and not (0 <= target_row < len(restored)):
                 target_row = min(max(0, prev_row), len(restored) - 1)
             elif not restored:
@@ -147,6 +150,8 @@ class _UndoRedoMixin:
     def _on_redo(self) -> None:
         if self._live_mode:
             return
+        if self._undo.is_debounce_active():
+            self._commit_undo_point()
         nxt = self._undo.pop_redo(self._cues, self._current_row_or_index())
         if nxt is None:
             self._status_label.setText("Nessuna operazione da ripetere")

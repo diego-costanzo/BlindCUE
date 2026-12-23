@@ -21,6 +21,14 @@ PHASE_POST = "POST"
 WARN_BEFORE_END_SEC = 5.0
 
 
+def _finite_nonneg(value: float) -> float:
+    """Return *value* as a finite non-negative float (0.0 on NaN/Inf/negative)."""
+    num = float(value)
+    if not math.isfinite(num) or num <= 0.0:
+        return 0.0
+    return num
+
+
 @dataclass
 class LayerClock:
     """Latest timing reported for the cue on one runtime layer."""
@@ -58,7 +66,7 @@ class LiveClocks:
 
     def start(self, layer: int, cue_id: int, timed: bool, duration: float = 0.0) -> None:
         """A cue went on air on *layer*: its clock starts at zero."""
-        self._layers[layer] = LayerClock(cue_id=cue_id, timed=timed, end=max(0.0, float(duration)))
+        self._layers[layer] = LayerClock(cue_id=cue_id, timed=timed, end=_finite_nonneg(duration))
         self._waits.pop(layer, None)
 
     def progress(
@@ -73,11 +81,11 @@ class LiveClocks:
         clock = self._layers.get(layer)
         if clock is None:
             return
-        clock.pos = max(0.0, float(pos))
+        clock.pos = _finite_nonneg(pos)
         if start is not None:
-            clock.start = max(0.0, float(start))
+            clock.start = _finite_nonneg(start)
         if end is not None:
-            clock.end = max(0.0, float(end))
+            clock.end = _finite_nonneg(end)
         if looping_inf is not None:
             clock.looping_inf = bool(looping_inf)
 
@@ -91,9 +99,13 @@ class LiveClocks:
         if clock is None or clock.cue_id != cue_id:
             clock = LayerClock(cue_id=cue_id, timed=False)
             store[layer] = clock
+        if store is self._layers:
+            waiting = self._waits.get(layer)
+            if waiting is not None and waiting.cue_id == cue_id:
+                self._waits.pop(layer, None)
         clock.phase = phase
-        clock.wait_elapsed = max(0.0, float(elapsed))
-        clock.wait_total = max(0.0, float(total))
+        clock.wait_elapsed = _finite_nonneg(elapsed)
+        clock.wait_total = _finite_nonneg(total)
 
     def clear(self, layer: int) -> None:
         self._layers.pop(layer, None)
@@ -131,7 +143,8 @@ class LiveClocks:
         elapsed = max(0.0, clock.pos - clock.start)
         if clock.end > clock.start:
             span = clock.end - clock.start
-            return CueTime(elapsed, max(0.0, clock.end - clock.pos),
+            remaining = max(0.0, clock.end - max(clock.pos, clock.start))
+            return CueTime(elapsed, remaining,
                            min(1.0, elapsed / span), clock.looping_inf, "")
         return CueTime(elapsed, None, -1.0, clock.looping_inf, "")
 
@@ -142,7 +155,10 @@ def fmt_clock(seconds: float) -> str:
     The same as the layer panels and the length column, so the operator never
     sees two different numbers for the same cue.
     """
-    whole = max(0, math.floor(seconds))
+    num = float(seconds)
+    if not math.isfinite(num):
+        return "00:00"
+    whole = max(0, math.floor(num))
     mins, secs = divmod(whole, 60)
     hrs, mins = divmod(mins, 60)
     if hrs:

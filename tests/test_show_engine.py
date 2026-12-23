@@ -33,21 +33,18 @@ APP_DIR = ROOT / "blindcue"
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
-import pytest  # noqa: E402
-
-from PySide6.QtCore import QCoreApplication  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
-
-from engine.envelope import (  # noqa: E402
+import pytest
+from engine.envelope import (
     SectionSequencer,
     apply_fade_curve,
     evaluate_cue_level,
     evaluate_points_envelope,
     normalize_sections,
 )
-from engine.show_scheduler import ShowScheduler  # noqa: E402
-from models.cue import Cue, CueSection, CueStatus, FollowMode, GroupMode, MediaType  # noqa: E402
-
+from engine.show_scheduler import ShowScheduler
+from models.cue import Cue, CueSection, CueStatus, FollowMode, GroupMode, MediaType
+from PySide6.QtCore import QCoreApplication
+from PySide6.QtWidgets import QApplication
 
 # ── Fixtures ───────────────────────────────────────────────────────────
 
@@ -400,6 +397,51 @@ def test_scheduler_cancel_all_on_panic_drops_every_window(qt_app):
     assert not sched.has_pending()
 
 
+def test_scheduler_new_window_does_not_inherit_stale_tick_lag(qt_app):
+    """Scheduling a window while the timer is already running must not charge prior lag to it."""
+    import time
+
+    sched = ShowScheduler()
+    c1 = _cue(1, "C1")
+    c2 = _cue(2, "C2")
+    finished: list[int] = []
+    sched.window_finished.connect(lambda w: finished.append(w.cue.cue_id))
+
+    sched.schedule("PRE", c1, 1, 1.0)
+    # Simulate a 150 ms main-thread stall since the last tick before scheduling c2 (0.10 s).
+    sched._last_tick = time.monotonic() - 0.15
+    sched.schedule("PRE", c2, 2, 0.10)
+    sched._advance_by_delta()
+
+    assert 2 not in finished, "una finestra appena creata non deve scattare sul lag precedente"
+    w2 = sched.pending_for_layer(2, "PRE")
+    assert w2 is not None and w2.elapsed_sec < 0.05
+    sched.cancel_all()
+
+
+def test_scheduler_reentrant_cancel_and_nonfinite_duration(qt_app):
+    sched = ShowScheduler()
+    c1 = _cue(1, "C1")
+    c2 = _cue(2, "C2")
+    ticked: list[int] = []
+
+    def _on_tick(win):
+        ticked.append(win.cue.cue_id)
+        if win.cue.cue_id == 1:
+            sched.cancel_layer(2)
+
+    sched.schedule("PRE", c1, 1, 1.0)
+    sched.schedule("PRE", c2, 2, 1.0)
+    sched.tick_updated.connect(_on_tick)
+    sched.step_for_test(0.1)
+    assert ticked == [1], "la finestra cancellata durante il tick non deve emettere tick"
+
+    # Non-finite duration must degrade safely to the 0.01s floor instead of stalling forever
+    w_inf = sched.schedule("POST", c1, 3, float("inf"))
+    assert w_inf.total_sec == pytest.approx(0.01)
+    sched.cancel_all()
+
+
 # ── 8. SectionSequencer ───────────────────────────────────────────────
 
 def _seq(*sections: CueSection, end: float = 10.0) -> SectionSequencer:
@@ -506,16 +548,16 @@ def test_fade_curves_are_monotonic_and_bounded(qt_app):
 
 
 def test_cue_level_respects_in_and_out_fade(qt_app):
-    kwargs = dict(
-        start_sec=0.0,
-        end_sec=10.0,
-        duration_sec=10.0,
-        fade_in=2.0,
-        fade_out=2.0,
-        fade_curve="linear",
-        points=[],
-        base_level=1.0,
-    )
+    kwargs = {
+        "start_sec": 0.0,
+        "end_sec": 10.0,
+        "duration_sec": 10.0,
+        "fade_in": 2.0,
+        "fade_out": 2.0,
+        "fade_curve": "linear",
+        "points": [],
+        "base_level": 1.0,
+    }
     assert evaluate_cue_level(0.0, **kwargs) == pytest.approx(0.0)
     assert evaluate_cue_level(5.0, **kwargs) == pytest.approx(1.0)
     assert evaluate_cue_level(10.0, **kwargs) == pytest.approx(0.0)

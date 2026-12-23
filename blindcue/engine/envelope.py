@@ -23,7 +23,10 @@ MIN_SECTION_SEC = 0.15
 
 def clamp01(val: float) -> float:
     """Clamp a level into the 0.0-1.0 range used by volume and opacity envelopes."""
-    return 0.0 if val <= 0.0 else (1.0 if val >= 1.0 else float(val))
+    num = float(val)
+    if math.isnan(num) or num <= 0.0:
+        return 0.0
+    return min(1.0, num)
 
 
 def clamp_loop_crossfade(crossfade_sec: float, span_sec: float) -> float:
@@ -95,7 +98,10 @@ def normalize_points(points: Sequence[Sequence[float]]) -> list[list[float]]:
     cleaned: list[list[float]] = []
     for p in points:
         if len(p) >= 2:
-            cleaned.append([round(max(0.0, float(p[0])), 3), round(clamp01(float(p[1])), 3)])
+            t_val = float(p[0])
+            v_val = float(p[1])
+            if math.isfinite(t_val) and math.isfinite(v_val):
+                cleaned.append([round(max(0.0, t_val), 3), round(clamp01(v_val), 3)])
     cleaned.sort(key=lambda item: item[0])
     return cleaned
 
@@ -127,10 +133,14 @@ def prepare_points_envelope(
         return points
     if not points:
         return _EMPTY_PREPARED_ENVELOPE
-    cleaned = sorted(
-        ((float(p[0]), float(p[1])) for p in points if len(p) >= 2),
-        key=lambda item: item[0],
-    )
+    raw: list[tuple[float, float]] = []
+    for p in points:
+        if len(p) >= 2:
+            t_val = float(p[0])
+            v_val = float(p[1])
+            if math.isfinite(t_val) and math.isfinite(v_val):
+                raw.append((t_val, v_val))
+    cleaned = sorted(raw, key=lambda item: item[0])
     if not cleaned:
         return _EMPTY_PREPARED_ENVELOPE
     return PreparedPointsEnvelope(
@@ -249,13 +259,22 @@ def add_or_update_point(
 ) -> tuple[list[list[float]], int]:
     """Insert or snap-update a keyframe point; returns (sorted_points, active_index)."""
     pts = normalize_points(points)
-    t_clean = round(max(0.0, float(t_sec)), 3)
+    t_raw = float(t_sec)
+    t_clean = round(max(0.0, t_raw if math.isfinite(t_raw) else 0.0), 3)
     v_clean = round(clamp01(float(val)), 3)
 
+    best_idx = -1
+    best_dist = merge_tol_sec
     for idx, pt in enumerate(pts):
-        if abs(pt[0] - t_clean) <= merge_tol_sec:
-            pts[idx] = [t_clean, v_clean]
-            return pts, idx
+        dist = abs(pt[0] - t_clean)
+        if dist <= best_dist:
+            best_dist = dist
+            best_idx = idx
+    if best_idx >= 0:
+        pts[best_idx] = [t_clean, v_clean]
+        pts.sort(key=lambda item: item[0])
+        new_idx = next(i for i, pt in enumerate(pts) if pt[0] == t_clean and pt[1] == v_clean)
+        return pts, new_idx
 
     pts.append([t_clean, v_clean])
     pts.sort(key=lambda item: item[0])
@@ -277,8 +296,7 @@ def move_point(
         return pts
     left_bound = (pts[index - 1][0] + 0.02) if index > 0 else t_min
     right_bound = (pts[index + 1][0] - 0.02) if index < len(pts) - 1 else t_max
-    if right_bound < left_bound:
-        right_bound = left_bound
+    right_bound = max(right_bound, left_bound)
     pts[index][0] = round(max(left_bound, min(right_bound, float(t_sec))), 3)
     pts[index][1] = round(clamp01(float(val)), 3)
     return pts
@@ -303,18 +321,27 @@ def normalize_sections(
     if not sections or eff_end <= cue_in + MIN_SECTION_SEC * 2:
         return []
 
-    raw = sorted(sections, key=lambda s: float(s.start))
+    raw = sorted(
+        sections,
+        key=lambda s: float(s.start) if math.isfinite(float(s.start)) else float(cue_in),
+    )
     # Collapse degenerate intervals safely
     bounds: list[tuple[float, int, bool]] = []  # (start, loops, skip)
     cursor = float(cue_in)
+    max_start = float(eff_end) - MIN_SECTION_SEC
     for sec in raw:
-        s_start = max(cursor, min(eff_end - MIN_SECTION_SEC, float(sec.start)))
+        raw_start = float(sec.start)
+        if not math.isfinite(raw_start):
+            raw_start = float(cue_in)
         if not bounds:
-            bounds.append((cue_in, int(sec.loops), bool(sec.skip)))
-            cursor = cue_in + MIN_SECTION_SEC
-        elif s_start >= cursor:
-            bounds.append((round(s_start, 3), int(sec.loops), bool(sec.skip)))
-            cursor = s_start + MIN_SECTION_SEC
+            bounds.append((float(cue_in), int(sec.loops), bool(sec.skip)))
+            cursor = float(cue_in) + MIN_SECTION_SEC
+            continue
+        if cursor > max_start + 1e-9:
+            break
+        s_start = max(cursor, min(max_start, raw_start))
+        bounds.append((round(s_start, 3), int(sec.loops), bool(sec.skip)))
+        cursor = s_start + MIN_SECTION_SEC
 
     if len(bounds) < 2:
         return []
@@ -403,7 +430,9 @@ def merge_section_at(
 ) -> list[CueSection]:
     """Remove section *idx*, merging its span cleanly into adjacent neighbor."""
     cur = normalize_sections(sections, cue_in, eff_end)
-    if len(cur) <= 2 or not (0 <= idx < len(cur)):
+    if not (0 <= idx < len(cur)):
+        return cur
+    if len(cur) <= 2:
         return []
     if idx == 0:
         cur[1].start = cur[0].start
@@ -465,8 +494,14 @@ class SectionSequencer:
         if not self.sections:
             self.current_index = 0
             self.iteration = 0
+            self.released_index = None
             return
+        prev_index = self.current_index
         self.current_index = min(self.current_index, len(self.sections) - 1)
+        if self.released_index is not None and (
+            self.released_index >= len(self.sections) or self.current_index != prev_index
+        ):
+            self.released_index = None
         cur = self.sections[self.current_index]
         if cur.skip:
             nxt = self._next_playable_index(self.current_index + 1)
@@ -477,9 +512,11 @@ class SectionSequencer:
                 # boundary logic closes the cue instead of looping forever.
                 self.current_index = len(self.sections) - 1
                 self.iteration = 0
+                self.released_index = None
                 return
             self.current_index = nxt
             self.iteration = 0
+            self.released_index = None
         elif cur.loops > 0:
             # Never keep an iteration counter beyond the current loop count.
             self.iteration = min(self.iteration, cur.loops - 1)
@@ -547,12 +584,13 @@ class SectionSequencer:
         if sec is None:
             return ("EOF", None, None, 0)
 
-        next_iter = self.iteration + 1
-        # Stay in current section if infinite (loops == 0) or iterations remain
-        # (loops >= 2), unless an action cue released this loop.
-        repeats = sec.loops == 0 or next_iter < sec.loops
-        if repeats and self.released_index != self.current_index:
-            return ("JUMP", self.current_index, sec.start, next_iter)
+        if not sec.skip:
+            next_iter = self.iteration + 1
+            # Stay in current section if infinite (loops == 0) or iterations remain
+            # (loops >= 2), unless an action cue released this loop.
+            repeats = sec.loops == 0 or next_iter < sec.loops
+            if repeats and self.released_index != self.current_index:
+                return ("JUMP", self.current_index, sec.start, next_iter)
 
         # Otherwise advance to next non-skipped section
         nxt = self._next_playable_index(self.current_index + 1)
@@ -591,10 +629,15 @@ class SectionSequencer:
     def release_current_loop(self) -> bool:
         """Let the current section finish its pass and then move on.
 
-        Returns False when the section does not repeat (nothing to release).
+        Returns False when the section does not repeat or was already released.
         """
         sec = self.current_section()
-        if sec is None or not (sec.loops == 0 or self.iteration + 1 < sec.loops):
+        if (
+            sec is None
+            or sec.skip
+            or self.released_index == self.current_index
+            or not (sec.loops == 0 or self.iteration + 1 < sec.loops)
+        ):
             return False
         self.released_index = self.current_index
         return True

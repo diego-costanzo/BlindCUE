@@ -77,9 +77,18 @@ class OscServer(QObject):
 
     def set_security(self, pin_required: bool = False, pin: str = "4821", allowed_ips: list[str] | None = None) -> None:
         """Configure OSC authentication and optional IP whitelist."""
-        self._pin_required = bool(pin_required)
-        self._pin = str(pin).strip()
-        self._allowed_ips = {ip.strip() for ip in allowed_ips if ip.strip()} if allowed_ips else set()
+        new_pin_required = bool(pin_required)
+        new_pin = str(pin).strip()
+        new_allowed_ips = {ip.strip() for ip in allowed_ips if ip.strip()} if allowed_ips else set()
+
+        if new_pin != self._pin or (new_pin_required and not self._pin_required):
+            self._authenticated_ips.clear()
+        elif new_allowed_ips:
+            self._authenticated_ips &= new_allowed_ips
+
+        self._pin_required = new_pin_required
+        self._pin = new_pin
+        self._allowed_ips = new_allowed_ips
 
     def clear_authenticated_clients(self) -> None:
         """Revoke all active client sessions."""
@@ -164,12 +173,6 @@ class OscServer(QObject):
                 for address, args in messages:
                     if not address:
                         continue
-                    self._packet_count += 1
-                    self._last_sender_ip = sender_addr
-                    self._last_command = f"{address} {args if args else ''}".strip()
-                    logger.debug("[OSC] Received '%s' %s from %s", address, args, sender_addr)
-
-                    self.command_received.emit(address, args, sender_addr)
                     self._dispatch_command(address, args, sender_addr)
             except Exception:
                 logger.debug("[OSC] Dropped malformed datagram", exc_info=True)
@@ -213,29 +216,55 @@ class OscServer(QObject):
             if _is_locked_out():
                 logger.warning("[OSC] Auth locked out for host %s", ip_key)
                 return
-            if hmac.compare_digest(str(args[0]).strip(), self._pin):
+            if self._pin and hmac.compare_digest(str(args[0]).strip(), self._pin):
                 self._failed_auth.pop(ip_key, None)
                 self._authenticated_ips.add(sender_addr)
+                self._packet_count += 1
+                self._last_sender_ip = sender_addr
+                self._last_command = f"{addr} [REDACTED]"
                 logger.info("[OSC] Host %s authenticated successfully with PIN", sender_addr)
             else:
                 _record_auth_fail()
                 logger.warning("[OSC] Authentication failed for host %s", sender_addr)
             return
 
-        # Check PIN requirement (match PIN case-sensitively on raw_addr)
+        # Check PIN requirement (constant-time comparison on path segment, never accept empty PIN)
         if self._pin_required and sender_addr not in self._authenticated_ips:
             if _is_locked_out():
-                logger.warning("[OSC] Locked out host %s attempted '%s'", ip_key, address)
+                logger.warning("[OSC] Locked out host %s attempted unauthorized command", ip_key)
                 return
-            pin_prefix = f"/{self._pin}/"
-            if raw_addr.startswith(pin_prefix):
-                addr = "/" + raw_addr[len(pin_prefix):].lower()
-            elif raw_addr[:10].lower() == "/blindcue/" and raw_addr[10:].startswith(f"{self._pin}/"):
-                addr = "/blindcue/" + raw_addr[10 + len(self._pin) + 1:].lower()
+            if not self._pin:
+                _record_auth_fail()
+                logger.warning("[OSC] Dropped command from %s: PIN required but empty", sender_addr)
+                return
+
+            matched_addr: str | None = None
+            if raw_addr[:10].lower() == "/blindcue/":
+                rest = raw_addr[10:]
+                if "/" in rest:
+                    cand_pin, remainder = rest.split("/", 1)
+                    if hmac.compare_digest(cand_pin, self._pin) and remainder:
+                        matched_addr = "/blindcue/" + remainder.lower()
+            elif raw_addr.startswith("/"):
+                rest = raw_addr[1:]
+                if "/" in rest:
+                    cand_pin, remainder = rest.split("/", 1)
+                    if hmac.compare_digest(cand_pin, self._pin) and remainder:
+                        matched_addr = "/" + remainder.lower()
+
+            if matched_addr is not None:
+                addr = matched_addr
             else:
                 _record_auth_fail()
-                logger.warning("[OSC] Dropped unauthorized command '%s' from %s (PIN required)", address, sender_addr)
+                logger.warning("[OSC] Dropped unauthorized command from %s (PIN required)", sender_addr)
                 return
+
+        # Record & emit only authorized commands using the PIN-stripped address
+        self._packet_count += 1
+        self._last_sender_ip = sender_addr
+        self._last_command = f"{addr} {args if args else ''}".strip()
+        logger.debug("[OSC] Received '%s' %s from %s", addr, args, sender_addr)
+        self.command_received.emit(addr, args, sender_addr)
 
         # 1. Transport GO
         if addr in ("/go", "/cue/go", "/blindcue/go"):

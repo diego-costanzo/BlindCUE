@@ -125,11 +125,20 @@ class TestWebServerSecurity:
             assert status_resp.status == 200
             http_conn.close()
 
-            # Exhaust remaining semaphore slots and verify 503 Service Unavailable
+            # Exhaust remaining semaphore slots and verify 503 Service Unavailable.
+            # Wait briefly for http_conn's worker thread to release its slot so
+            # only the open SSE stream holds a slot (MAX_CONCURRENT_REQUESTS - 1 free).
+            expected_free = _ThreadingHttpServer.MAX_CONCURRENT_REQUESTS - 1
             acquired = 0
-            while httpd._request_sem.acquire(blocking=False):
-                acquired += 1
+            deadline = time.monotonic() + 2.0
             try:
+                while acquired < expected_free and time.monotonic() < deadline:
+                    if httpd._request_sem.acquire(blocking=False):
+                        acquired += 1
+                    else:
+                        time.sleep(0.005)
+                assert acquired == expected_free
+
                 overflow_conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
                 overflow_conn.request("GET", "/api/status")
                 overflow_resp = overflow_conn.getresponse()
@@ -179,6 +188,17 @@ class TestOscPinSecurity:
         assert mgr.is_osc_pin_required() is True
         assert mgr.osc_server._pin_required is True
         assert mgr.osc_server._pin == "998877"
+
+        # Empty PIN with pin_required=True must always be rejected on Web server
+        mgr.web_server.set_pin_protection(True, "")
+        ok, _ = mgr.web_server.check_pin("", "127.0.0.1")
+        assert ok is False
+
+        # Changing PIN via set_pin_security revokes existing OSC sessions
+        mgr.set_pin_security(True, "112233")
+        mgr.osc_server._authenticated_ips.add("127.0.0.1")
+        mgr.set_pin_security(True, "445566")
+        assert "127.0.0.1" not in mgr.osc_server._authenticated_ips
 
     def test_remote_dialog_pin_settings_calls_set_osc_security(self, qapp):
         from ui.remote_control_dialog import RemoteControlDialog

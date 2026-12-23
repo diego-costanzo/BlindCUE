@@ -217,6 +217,7 @@ def test_countdown_dialog_catalog_and_config_ui(qapp):
         assert out_cfg.zero_sound == "chime_festive"
     finally:
         dlg.close()
+        dlg.deleteLater()
         ctrl.stop(clear_overlay=False)
 
 

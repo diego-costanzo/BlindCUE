@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from ui.main_window._common import *  # noqa: F403,F401,F405
+from ui.main_window._common import *
 from ui.main_window._common import (  # noqa: F401
-    _AutosaveWorker,
     _DEFAULT_TOP_RATIOS,
     _MEDIA_ICONS,
+    _AutosaveWorker,
     _demote_live_on_layer,
 )
 
@@ -81,6 +81,7 @@ class _CueManipMixin:
     def _on_add_text_cue(self) -> None:
         """Create a caption cue on Layer 3 with soft fades."""
         from engine.text_render import render_text_png, text_cue_name
+
         from ui.text_cue_dialog import TextCueDialog
 
         dlg = TextCueDialog(None, self)
@@ -102,6 +103,7 @@ class _CueManipMixin:
     def _on_edit_text_cue(self) -> None:
         """Re-open the caption editor for the selected text cue."""
         from engine.text_render import render_text_png, text_cue_name
+
         from ui.text_cue_dialog import TextCueDialog
 
         cue = self._selected_cue()
@@ -211,6 +213,10 @@ class _CueManipMixin:
         moving_cue = self._cues[row]
         target_cue = self._cues[target_row]
 
+        # Do not swap a group header down into its own child row.
+        if delta > 0 and moving_cue.media_type == MediaType.GROUP and target_cue.parent_id == moving_cue.cue_id:
+            return
+
         # Extract if moving past group boundaries
         if delta < 0 and moving_cue.parent_id == target_cue.cue_id:
             moving_cue.parent_id = None
@@ -261,6 +267,7 @@ class _CueManipMixin:
             had_phase = rem.cue_id in self._live_phase_tags
             if had_phase:
                 self._live_phase_tags.pop(rem.cue_id, None)
+            self._live_fractions.pop(rem.cue_id, None)
             if rem.media_type == MediaType.ACTION:
                 # No layer of its own: only its pending Pre-Delay / Auto-GO wait goes.
                 self.action_cancel_requested.emit(rem.cue_id)

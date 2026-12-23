@@ -15,7 +15,14 @@ and reused by non-GUI tooling (CLI preview, exporters, headless schedulers).
 
 from __future__ import annotations
 
-from models.cue import Cue, CueStatus, FollowMode, GroupMode, MediaType, resolve_output_target
+from models.cue import (
+    Cue,
+    CueStatus,
+    FollowMode,
+    GroupMode,
+    MediaType,
+    resolve_output_target,
+)
 
 
 def demote_live_on_layer(
@@ -67,12 +74,18 @@ def chain_indices(cues: list[Cue], start_idx: int) -> list[int]:
         indices.append(idx)
         if cues[idx].follow_mode != FollowMode.SIMULTANEOUS.value:
             break
-        idx += 1
+        if cues[idx].media_type == MediaType.GROUP:
+            # A chained GROUP fires its own children; continue after its block.
+            idx = block_end(cues, idx) + 1
+        else:
+            idx += 1
     return indices
 
 
 def block_end(cues: list[Cue], idx: int) -> int:
     """Last row of *idx* together with all its descendants (a group's children)."""
+    if not (0 <= idx < len(cues)):
+        return idx
     cue = cues[idx]
     if cue.media_type != MediaType.GROUP:
         return idx
@@ -171,11 +184,15 @@ class ShowEngine:
     def next_standby_index(cues: list[Cue], last_fired_idx: int) -> int:
         """Return the standby row after the last fired cue.
 
-        Falls back to the last fired cue when the chain reached the end of the
-        show, so the selection never lands past the final row.
+        Falls back to the last cue when the chain reached the end of the show,
+        so the selection never lands past the final row (or -1 on empty lists).
         """
+        if not cues:
+            return -1
+        if last_fired_idx < 0:
+            return 0
         nxt = last_fired_idx + 1
-        return nxt if nxt < len(cues) else last_fired_idx
+        return nxt if nxt < len(cues) else len(cues) - 1
 
     @staticmethod
     def promote_to_live(cues: list[Cue], cue: Cue, dual_active: bool = True) -> None:
@@ -283,5 +300,5 @@ class ShowEngine:
             )
             if idx < 0:
                 return -1
-        nxt = idx + 1
+        nxt = block_end(cues, idx) + 1
         return nxt if 0 <= nxt < len(cues) else -1

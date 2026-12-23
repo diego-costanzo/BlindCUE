@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from collections import deque
 
-from PySide6.QtCore import QObject, QTimer, Signal
-
 from models.cue import Cue
+from PySide6.QtCore import QObject, QTimer, Signal
 
 
 class UndoManager(QObject):

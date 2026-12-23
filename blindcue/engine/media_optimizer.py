@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import shutil
 import subprocess
@@ -156,6 +157,8 @@ def probe_video_metadata(file_path: str, timeout_sec: float = 10.0) -> tuple[int
         h = int(streams[0].get("height") or 0)
         raw_dur = (payload.get("format") or {}).get("duration")
         dur = float(raw_dur) if raw_dur not in (None, "", "N/A") else 0.0
+        if not math.isfinite(dur):
+            dur = 0.0
         if w <= 0 or h <= 0:
             return None
         return w, h, max(0.0, dur)
@@ -277,7 +280,11 @@ def optimize_image_file(
     has_alpha = img.hasAlphaChannel()
     out_ext = ".png" if has_alpha else ".jpg"
     fmt_bytes = b"png" if has_alpha else b"jpeg"
-    out_path = dest_dir / _target_filename(source_path, profile_key, out_ext)
+    try:
+        out_path = dest_dir / _target_filename(source_path, profile_key, out_ext)
+    except OSError as exc:
+        logger.warning("[MEDIA-OPT] Could not stat %s: %s", source_path, exc)
+        return None
     if out_path.is_file() and out_path.stat().st_size > 256:
         return str(out_path)
 
@@ -337,7 +344,11 @@ def optimize_video_file(
     tw, th = compute_target_dimensions(src_w, src_h, max_long, max_short, even_align=True)
 
     dest_dir.mkdir(parents=True, exist_ok=True)
-    out_path = dest_dir / _target_filename(source_path, profile_key, ".mp4")
+    try:
+        out_path = dest_dir / _target_filename(source_path, profile_key, ".mp4")
+    except OSError as exc:
+        logger.warning("[MEDIA-OPT] Could not stat %s: %s", source_path, exc)
+        return None
     if out_path.is_file() and out_path.stat().st_size > 1024:
         return str(out_path)
 
@@ -388,7 +399,8 @@ def optimize_video_file(
                 text=True,
                 **child_process_kwargs(),
             )
-            assert proc.stdout is not None
+            if proc.stdout is None:
+                return False
             for raw_line in proc.stdout:
                 if cancel_event is not None and cancel_event.is_set():
                     proc.terminate()

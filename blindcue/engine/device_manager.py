@@ -165,16 +165,22 @@ class DeviceManager(QObject):
     def register_test_player(self, player: Any | None) -> None:
         """Register test player to receive monitor/PFL audio device updates."""
         self._test_player = player
-        if self._test_player is not None and self._monitor_device is not None:
-            if hasattr(self._test_player, "set_audio_device"):
-                self._test_player.set_audio_device(self._monitor_device)
+        if (
+            self._test_player is not None
+            and self._monitor_device is not None
+            and hasattr(self._test_player, "set_audio_device")
+        ):
+            self._test_player.set_audio_device(self._monitor_device)
 
     def register_earcon_manager(self, earcon_mgr: Any | None) -> None:
         """Register the operator earcon manager so chimes route to the PFL monitor."""
         self._earcon_mgr = earcon_mgr
-        if self._earcon_mgr is not None and self._monitor_device is not None:
-            if hasattr(self._earcon_mgr, "set_audio_device"):
-                self._earcon_mgr.set_audio_device(self._monitor_device)
+        if (
+            self._earcon_mgr is not None
+            and self._monitor_device is not None
+            and hasattr(self._earcon_mgr, "set_audio_device")
+        ):
+            self._earcon_mgr.set_audio_device(self._monitor_device)
 
     def register_output_window(self, output_window: Any | None) -> None:
         """Register output window to receive screen routing updates."""
@@ -360,15 +366,18 @@ class DeviceManager(QObject):
             wanted = self.find_audio_device(choice, devs) if choice is not None else None
             if wanted is not None:
                 self._audio_missing.pop(role, None)
-                if current is None or bytes(current.id()) != bytes(wanted.id()):
+                if current is None or current.isNull() or bytes(current.id()) != bytes(wanted.id()):
                     logger.info("[DEVICE-MGR] Remembered %s audio '%s' is connected again", role,
                                 wanted.description())
                     setter(wanted)
                 continue
             if choice is not None:
                 self._audio_missing[role] = choice[1] or choice[0]
-            if current is not None and bytes(current.id()) not in dev_ids:
-                logger.warning("[DEVICE-MGR] %s audio device disconnected! Falling back to default.",
+            if (
+                (current is not None and not current.isNull() and bytes(current.id()) not in dev_ids)
+                or (devs and (current is None or current.isNull()))
+            ):
+                logger.warning("[DEVICE-MGR] %s audio device unavailable/changed! Falling back to default.",
                                role.capitalize())
                 setter(QMediaDevices.defaultAudioOutput())
 

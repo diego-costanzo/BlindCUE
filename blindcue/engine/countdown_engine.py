@@ -63,9 +63,12 @@ def _safe_color(val: Any, fallback: str) -> str:
 
 def _safe_int(val: Any, default: int, lo: int, hi: int) -> int:
     try:
-        return max(lo, min(hi, round(float(val))))
+        n = float(val)
     except (TypeError, ValueError):
         return default
+    if not math.isfinite(n):
+        return default
+    return max(lo, min(hi, round(n)))
 
 
 def _safe_float(val: Any, default: float, lo: float, hi: float) -> float:
@@ -151,7 +154,7 @@ class CountdownConfig:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> CountdownConfig:
-        d = data or {}
+        d = data if isinstance(data, dict) else {}
         mode = str(d.get("mode", "clock"))
         style = str(d.get("style", "ring"))
         raw_pos = str(d.get("position", "bottom_center"))
@@ -275,7 +278,11 @@ def compute_climax_alpha(remaining_sec: float, *, enabled: bool = True) -> float
 
 def format_countdown_text(remaining_sec: float, *, compact_under_10: bool = False) -> str:
     """Format *remaining_sec* cleanly as ``HH:MM:SS``, ``MM:SS``, or ``SS``."""
-    rem = max(0.0, float(remaining_sec))
+    try:
+        raw = float(remaining_sec)
+    except (TypeError, ValueError):
+        raw = 0.0
+    rem = max(0.0, raw) if math.isfinite(raw) else 0.0
     whole = math.ceil(rem) if rem > 0.0 else 0
     if compact_under_10 and 0 < whole <= 10:
         return str(whole)
@@ -408,8 +415,16 @@ def render_countdown_image(
         if cfg.banner_text.strip():
             _render_banner_text(p, cfg)
 
-        rem = max(0.0, float(remaining_sec))
-        tot = max(1.0, float(total_sec))
+        try:
+            raw_rem = float(remaining_sec)
+        except (TypeError, ValueError):
+            raw_rem = 0.0
+        rem = max(0.0, raw_rem) if math.isfinite(raw_rem) else 0.0
+        try:
+            raw_tot = float(total_sec)
+        except (TypeError, ValueError):
+            raw_tot = 1.0
+        tot = max(1.0, raw_tot) if math.isfinite(raw_tot) else 1.0
         frac = max(0.0, min(1.0, rem / tot))
 
         scale_mul, center_blend, pulse = compute_climax_transform(rem, enabled=cfg.climax_10s)

@@ -105,16 +105,19 @@ class SurfaceDefinition:
         default_corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
         if not self.corners or len(self.corners) != 4:
             self.sync_quad_from_rect()
-        elif self.mode == SurfaceMode.RECTANGLE.value and self.corners == default_corners:
-            if self.x != 0.0 or self.y != 0.0 or self.w != 1.0 or self.h != 1.0:
-                self.sync_quad_from_rect()
+        elif (
+            self.mode == SurfaceMode.RECTANGLE.value
+            and self.corners == default_corners
+            and (self.x != 0.0 or self.y != 0.0 or self.w != 1.0 or self.h != 1.0)
+        ):
+            self.sync_quad_from_rect()
 
     def sync_quad_from_rect(self) -> None:
         """Derive the 4 corners from the rectangle bounds."""
-        rx = max(0.0, min(1.0, float(self.x)))
-        ry = max(0.0, min(1.0, float(self.y)))
-        rw = max(0.01, min(1.0 - rx, float(self.w)))
-        rh = max(0.01, min(1.0 - ry, float(self.h)))
+        rx = _safe_float(self.x, 0.0, min_val=0.0, max_val=1.0)
+        ry = _safe_float(self.y, 0.0, min_val=0.0, max_val=1.0)
+        rw = _safe_float(self.w, 1.0, min_val=0.01, max_val=max(0.01, 1.0 - rx))
+        rh = _safe_float(self.h, 1.0, min_val=0.01, max_val=max(0.01, 1.0 - ry))
         self.corners = [
             [round(rx, 6), round(ry, 6)],
             [round(rx + rw, 6), round(ry, 6)],
@@ -190,6 +193,8 @@ class SurfaceDefinition:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SurfaceDefinition:
         """Deserialize surface definition from dictionary."""
+        if not isinstance(data, dict):
+            return create_default_surface()
         default_corners = [
             [0.0, 0.0],
             [1.0, 0.0],
@@ -232,7 +237,11 @@ class SurfaceDefinition:
             hole_y=_safe_float(data.get("hole_y", 0.25), 0.25, min_val=0.0, max_val=1.0),
             hole_w=_safe_float(data.get("hole_w", 0.50), 0.50, min_val=0.01, max_val=1.0),
             hole_h=_safe_float(data.get("hole_h", 0.50), 0.50, min_val=0.01, max_val=1.0),
-            mask_image_path=data.get("mask_image_path"),
+            mask_image_path=(
+                data.get("mask_image_path")
+                if isinstance(data.get("mask_image_path"), str) and data.get("mask_image_path").strip()
+                else None
+            ),
             mask_show_guide=bool(data.get("mask_show_guide", False)),
         )
 

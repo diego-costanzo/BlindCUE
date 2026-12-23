@@ -16,6 +16,7 @@ getting locked out.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import time
 import warnings
@@ -87,6 +88,28 @@ def _is_gl_viewport_requested() -> bool:
     """Return True only when the opt-in OpenGL viewport env var is explicitly enabled."""
     raw = os.environ.get(_GL_VIEWPORT_ENV, "").strip().lower()
     return raw in _GL_VIEWPORT_TRUTHY
+
+
+def _safe_duration(value: float) -> float:
+    """Return a finite non-negative duration in seconds (0.0 for NaN/Inf/<=0)."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(v) or v <= 0.0:
+        return 0.0
+    return v
+
+
+def _safe_opacity(value: float, default: float = 1.0) -> float:
+    """Return a finite opacity clamped to [0.0, 1.0]."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        v = default
+    if not math.isfinite(v):
+        v = default
+    return max(0.0, min(1.0, v))
 
 
 def _disconnect(signal) -> None:
@@ -208,6 +231,8 @@ class SurfaceCalibrationOverlayItem(QGraphicsItem):
         for s in surfaces:
             is_active = (s.surface_id == self._active_surface_id)
             base_col = QColor(s.color if s.color else "#00f0ff")
+            if not base_col.isValid():
+                base_col = QColor("#00f0ff")
             if is_active:
                 col = QColor(0, 240, 255) if base_col.name() != "#00f0ff" else QColor(245, 158, 11)
                 stroke_pen = QPen(col, 3, Qt.PenStyle.SolidLine)
@@ -217,7 +242,8 @@ class SurfaceCalibrationOverlayItem(QGraphicsItem):
                 stroke_pen = QPen(col, 2, Qt.PenStyle.DashLine)
                 fill_brush = QBrush(QColor(col.red(), col.green(), col.blue(), 15))
 
-            if s.mode == SurfaceMode.QUAD:
+            is_quad = s.mode == SurfaceMode.QUAD and len(s.corners) >= 4
+            if is_quad:
                 p0 = QPointF(w * s.corners[0][0], h * s.corners[0][1])
                 p1 = QPointF(w * s.corners[1][0], h * s.corners[1][1])
                 p2 = QPointF(w * s.corners[2][0], h * s.corners[2][1])
@@ -271,7 +297,7 @@ class SurfaceCalibrationOverlayItem(QGraphicsItem):
 
                 epath = QPainterPath()
                 epath.addEllipse(QRectF(0, 0, 1, 1))
-                if s.mode == SurfaceMode.QUAD:
+                if is_quad:
                     src_p = QPolygonF([QPointF(0, 0), QPointF(1, 0), QPointF(1, 1), QPointF(0, 1)])
                     dst_p = QPolygonF([p0, p1, p2, p3])
                     m_xf = QTransform()
@@ -294,7 +320,7 @@ class SurfaceCalibrationOverlayItem(QGraphicsItem):
 
                 hpath = QPainterPath()
                 hpath.addRect(QRectF(s.hole_x, s.hole_y, s.hole_w, s.hole_h))
-                if s.mode == SurfaceMode.QUAD:
+                if is_quad:
                     src_p = QPolygonF([QPointF(0, 0), QPointF(1, 0), QPointF(1, 1), QPointF(0, 1)])
                     dst_p = QPolygonF([p0, p1, p2, p3])
                     m_xf = QTransform()
@@ -444,6 +470,7 @@ class OutputWindow(QWidget):
         self._secondary_video_items: dict[int, QGraphicsVideoItem] = {}
         self._active_video_deck: dict[int, int] = {1: 0, 2: 0, 3: 0}
         self._deck_swap_timers: dict[int, QTimer] = {}
+        self._deck_dissolve_active: set[int] = set()
         self._video_layouts: dict[int, dict] = {}
         self._image_layouts: dict[int, dict] = {}
 
@@ -712,6 +739,18 @@ class OutputWindow(QWidget):
             _disconnect(getattr(old_timer, "timeout", None))
             old_timer.deleteLater()
 
+    def _stop_deck_swap(self, layer: int) -> None:
+        self._stop_timer_entry(self._deck_swap_timers, layer)
+        self._deck_dissolve_active.discard(layer)
+
+    @staticmethod
+    def _is_valid_screen(screen: QScreen | None) -> bool:
+        if screen is None:
+            return False
+        if isinstance(screen, QScreen):
+            return shiboken6.isValid(screen) and screen in QGuiApplication.screens()
+        return True
+
     def _cancel_fallback_timer(self) -> None:
         """Cancel any pending Layer 0 fallback transition so new media is never wiped."""
         self._fallback_gen += 1
@@ -859,7 +898,7 @@ class OutputWindow(QWidget):
         cw, ch = self._canvas_size()
         win_w, win_h = float(cw), float(ch)
 
-        if surf.mode == SurfaceMode.QUAD:
+        if surf.mode == SurfaceMode.QUAD and len(surf.corners) >= 4:
             p0 = QPointF(win_w * surf.corners[0][0], win_h * surf.corners[0][1])
             p1 = QPointF(win_w * surf.corners[1][0], win_h * surf.corners[1][1])
             p2 = QPointF(win_w * surf.corners[2][0], win_h * surf.corners[2][1])
@@ -1256,7 +1295,8 @@ class OutputWindow(QWidget):
         """
         target = layer if layer in self._video_containers else 1
         self._end_crossfade(target)
-        if duration_sec <= 0:
+        dur = _safe_duration(duration_sec)
+        if dur <= 0.0:
             return
         vc = self._video_containers[target]
         ic = self._image_containers[target]
@@ -1288,7 +1328,7 @@ class OutputWindow(QWidget):
         ghost.setZValue(target * 10 + 5)
         self._xfade_ghosts[target] = ghost
 
-        steps = max(1, int(duration_sec * 30))
+        steps = max(1, int(dur * 30))
         cur = 0
         timer = QTimer(self)
         self._xfade_timers[target] = timer
@@ -1302,7 +1342,7 @@ class OutputWindow(QWidget):
 
         timer.timeout.connect(_step)
         timer.start(int(1000 / 30))
-        logger.info("[OUTPUT] Crossfade on Layer %d over %.2fs", target, duration_sec)
+        logger.info("[OUTPUT] Crossfade on Layer %d over %.2fs", target, dur)
 
     def _end_crossfade(self, layer: int) -> None:
         """Stop and remove the crossfade snapshot on *layer* (if any)."""
@@ -1358,9 +1398,11 @@ class OutputWindow(QWidget):
         if layer not in self._video_containers:
             return
         self._stop_timer_entry(self._master_fade_timers, layer)
+        self._master_fade_clocks.pop(layer, None)
         start = self.layer_master_opacity(layer)
-        end = max(0.0, min(1.0, float(target)))
-        if duration_sec <= 0 or abs(end - start) < 1e-3:
+        end = _safe_opacity(target)
+        dur = _safe_duration(duration_sec)
+        if dur <= 0.0 or abs(end - start) < 1e-3:
             self._set_layer_master(layer, end)
             return
         # [start time, paused at]: Pause All holds the fades running when it
@@ -1374,10 +1416,11 @@ class OutputWindow(QWidget):
         def _step() -> None:
             if clock[1] is not None:
                 return
-            progress = min(1.0, (time.monotonic() - clock[0]) / duration_sec)
+            progress = min(1.0, (time.monotonic() - clock[0]) / dur)
             self._set_layer_master(layer, ramp_value(start, end, progress, curve))
             if progress >= 1.0:
                 self._stop_timer_entry(self._master_fade_timers, layer)
+                self._master_fade_clocks.pop(layer, None)
 
         timer.timeout.connect(_step)
         timer.start(15)
@@ -1428,30 +1471,42 @@ class OutputWindow(QWidget):
         """Bring deck 0 or 1 cleanly to front without black flash during jumps or loops."""
         target_layer = layer if layer in self._video_containers else 1
         deck = 1 if (deck_idx == 1 and target_layer in self._secondary_video_items) else 0
-        self._stop_timer_entry(self._deck_swap_timers, target_layer)
+        xfade = _safe_duration(crossfade_sec)
+        self._stop_deck_swap(target_layer)
 
         primary = self._video_items[target_layer]
         secondary = self._secondary_video_items.get(target_layer)
         if secondary is None:
             primary.setZValue(2)
-            primary.show()
+            if self._video_containers[target_layer].isVisible():
+                primary.show()
             self._active_video_deck[target_layer] = 0
             return
 
         new_item = secondary if deck == 1 else primary
         old_item = primary if deck == 1 else secondary
-        op = max(0.0, min(1.0, float(self._video_layouts.get(target_layer, {}).get("opacity", old_item.opacity()))))
+        if not self._video_containers[target_layer].isVisible() and not old_item.isVisible():
+            self._active_video_deck[target_layer] = deck
+            new_item.setZValue(2)
+            old_item.setZValue(1)
+            new_item.hide()
+            old_item.hide()
+            return
 
-        if old_item.isVisible() and crossfade_sec > 0.0:
+        op = _safe_opacity(self._video_layouts.get(target_layer, {}).get("opacity", old_item.opacity()))
+
+        if old_item.isVisible() and xfade > 0.0:
             old_item.setOpacity(op)
             new_item.setOpacity(0.0)
             new_item.setZValue(2)
             old_item.setZValue(1)
             new_item.show()
             self._active_video_deck[target_layer] = deck
+            self._deck_dissolve_active.add(target_layer)
+            self._reapply_video_layout(target_layer)
 
             start_t = time.monotonic()
-            dur = max(0.05, float(crossfade_sec))
+            dur = max(0.05, xfade)
             t = QTimer(self)
             self._deck_swap_timers[target_layer] = t
 
@@ -1464,33 +1519,40 @@ class OutputWindow(QWidget):
                 d_sec=dur,
             ) -> None:
                 if self._active_video_deck.get(l_idx) != act_deck:
-                    self._stop_timer_entry(self._deck_swap_timers, l_idx)
+                    self._stop_deck_swap(l_idx)
                     return
                 u = min(1.0, (time.monotonic() - t0) / d_sec)
                 _, w_in = scurve_dissolve(u)
-                cur_op = max(0.0, min(1.0, float(self._video_layouts.get(l_idx, {}).get("opacity", op))))
+                cur_op = _safe_opacity(self._video_layouts.get(l_idx, {}).get("opacity", op))
                 old_ref.setOpacity(cur_op)
                 new_ref.setOpacity(cur_op * w_in)
                 if u >= 1.0:
-                    self._stop_timer_entry(self._deck_swap_timers, l_idx)
+                    self._stop_deck_swap(l_idx)
                     old_ref.hide()
 
             t.timeout.connect(_step_dissolve)
             t.start(33)
             return
 
-        new_item.setOpacity(op)
+        if target_layer not in self._video_fade_timers:
+            new_item.setOpacity(op)
+        else:
+            new_item.setOpacity(old_item.opacity())
         new_item.setZValue(2)
         old_item.setZValue(1)
         new_item.show()
         self._active_video_deck[target_layer] = deck
+        self._reapply_video_layout(target_layer)
 
         if old_item.isVisible():
             t = QTimer(self)
             t.setSingleShot(True)
             self._deck_swap_timers[target_layer] = t
 
-            def _hide_old(item_ref=old_item, act_deck=deck, l_idx=target_layer) -> None:
+            def _hide_old(item_ref=old_item, act_deck=deck, l_idx=target_layer, t_ref=t) -> None:
+                if self._deck_swap_timers.get(l_idx) is t_ref:
+                    self._deck_swap_timers.pop(l_idx, None)
+                t_ref.deleteLater()
                 if self._active_video_deck.get(l_idx) == act_deck:
                     item_ref.hide()
 
@@ -1499,7 +1561,7 @@ class OutputWindow(QWidget):
 
     def set_layer_opacity(self, layer: int, opacity: float) -> None:
         """Set live visual opacity (0.0-1.0) on active image or video item on *layer*."""
-        op = max(0.0, min(1.0, float(opacity)))
+        op = _safe_opacity(opacity)
         if layer in self._image_containers and self._image_containers[layer].isVisible():
             if layer in self._image_layouts:
                 self._image_layouts[layer]["opacity"] = op
@@ -1510,7 +1572,13 @@ class OutputWindow(QWidget):
             if layer in self._video_layouts:
                 self._video_layouts[layer]["opacity"] = op
             if self._video_containers[layer].isVisible():
-                self._active_video_item(layer).setOpacity(op)
+                if layer in self._deck_dissolve_active:
+                    old_deck = 0 if self._active_video_deck.get(layer, 0) == 1 else 1
+                    old_item = self._secondary_video_items.get(layer) if old_deck == 1 else self._video_items.get(layer)
+                    if old_item is not None:
+                        old_item.setOpacity(op)
+                else:
+                    self._active_video_item(layer).setOpacity(op)
 
     def show_video_widget(self, scale: float = 1.0, crop: dict | None = None,
                           pos_x: float = 0.0, pos_y: float = 0.0,
@@ -1522,7 +1590,7 @@ class OutputWindow(QWidget):
         self._cancel_fallback_timer()
         target_layer = layer if layer in self._video_containers else 1
         self._stop_timer_entry(self._video_fade_timers, target_layer)
-        self._stop_timer_entry(self._deck_swap_timers, target_layer)
+        self._stop_deck_swap(target_layer)
         self._active_video_deck[target_layer] = 0
         self._video_items[target_layer].setZValue(2)
         self._video_items[target_layer].show()
@@ -1543,7 +1611,9 @@ class OutputWindow(QWidget):
                             opacity: float = 1.0, layer: int = 1,
                             aspect_ratio: str | None = None,
                             surface_id: str | None = None,
-                            rotation: float = 0.0) -> None:
+                            rotation: float = 0.0,
+                            *,
+                            _preserve_active_opacity: bool = False) -> None:
         """Update geometry, scaling, position, opacity, crop mask, aspect ratio and rotation for *layer* video."""
         try:
             target_layer = layer if layer in self._video_containers else 1
@@ -1551,6 +1621,7 @@ class OutputWindow(QWidget):
             self._layer_surfaces[target_layer] = surf_id
             surf = self.get_surface(surf_id)
 
+            op = _safe_opacity(opacity)
             self._last_scale = scale
             self._last_crop = crop
             self._video_layouts[target_layer] = {
@@ -1558,7 +1629,7 @@ class OutputWindow(QWidget):
                 "crop": crop,
                 "pos_x": pos_x,
                 "pos_y": pos_y,
-                "opacity": opacity,
+                "opacity": op,
                 "aspect_ratio": aspect_ratio,
                 "surface_id": surf_id,
                 "rotation": rotation,
@@ -1568,9 +1639,11 @@ class OutputWindow(QWidget):
             container = self._video_containers[target_layer]
             v_item = self._video_items[target_layer]
             v_sec = self._secondary_video_items.get(target_layer)
-            nat = v_item.nativeSize()
-            if (not nat.isValid() or nat.width() <= 0) and v_sec is not None:
-                nat = v_sec.nativeSize()
+            active_item = self._active_video_item(target_layer)
+            fallback_item = v_item if active_item is v_sec else v_sec
+            nat = active_item.nativeSize()
+            if (not nat.isValid() or nat.width() <= 0 or nat.height() <= 0) and fallback_item is not None:
+                nat = fallback_item.nativeSize()
             nat_w = nat.width() if (nat.isValid() and nat.width() > 0) else float(win_w)
             nat_h = nat.height() if (nat.isValid() and nat.height() > 0) else float(win_h)
 
@@ -1584,8 +1657,11 @@ class OutputWindow(QWidget):
                 if parse_aspect_ratio(aspect_ratio) is None
                 else Qt.AspectRatioMode.IgnoreAspectRatio
             )
-            op = max(0.0, min(1.0, opacity))
             items_to_update = [v_item] if v_sec is None else [v_item, v_sec]
+            skip_opacity = (
+                target_layer in self._deck_dissolve_active
+                or (_preserve_active_opacity and target_layer in self._video_fade_timers)
+            )
             # Origin = centre of the *visible* slice (crop-aware), in item
             # coordinates: the item is positioned at (-cut_x, -cut_y), so the
             # visible rectangle starts at (cut_x, cut_y) inside the item.
@@ -1596,7 +1672,8 @@ class OutputWindow(QWidget):
                 item.setPos(-geom.cut_x, -geom.cut_y)
                 item.setTransformOriginPoint(origin)
                 item.setRotation(float(rotation))
-                item.setOpacity(op)
+                if not skip_opacity:
+                    item.setOpacity(op)
         except Exception as exc:
             logger.error("[OUTPUT] update_video_layout (layer %d) failed: %s", layer, exc)
 
@@ -1605,15 +1682,16 @@ class OutputWindow(QWidget):
         if container is not None and container.isVisible() and layer in self._video_layouts:
             cfg = self._video_layouts[layer]
             self.update_video_layout(
-                scale=cfg["scale"],
-                crop=cfg["crop"],
-                pos_x=cfg["pos_x"],
-                pos_y=cfg["pos_y"],
-                opacity=cfg["opacity"],
+                scale=cfg.get("scale", 1.0),
+                crop=cfg.get("crop"),
+                pos_x=cfg.get("pos_x", 0.0),
+                pos_y=cfg.get("pos_y", 0.0),
+                opacity=cfg.get("opacity", 1.0),
                 layer=layer,
                 aspect_ratio=cfg.get("aspect_ratio"),
                 surface_id=cfg.get("surface_id"),
                 rotation=cfg.get("rotation", 0.0),
+                _preserve_active_opacity=True,
             )
 
     def _reapply_image_layout(self, layer: int) -> None:
@@ -1703,7 +1781,7 @@ class OutputWindow(QWidget):
             primary = app.primaryScreen() if app is not None else None
             screens = [s for s in (app.screens() if app is not None else []) if s != primary]
 
-        targets = [s for s in screens if s is not None]
+        targets = [s for s in screens if self._is_valid_screen(s)]
         if not targets:
             logger.warning("[OUTPUT] Span richiesto ma nessuno schermo esterno disponibile")
             return False
@@ -1720,6 +1798,7 @@ class OutputWindow(QWidget):
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Window
         )
+        self._bind_to_screen(targets[0])
         # Leave fullscreen before setting an explicit geometry: while a window is
         # fullscreen the compositor ignores setGeometry().
         if self.isFullScreen():
@@ -1728,6 +1807,10 @@ class OutputWindow(QWidget):
         self.setCursor(QCursor(Qt.CursorShape.BlankCursor))
         self.show()
         self._fit_layer0()
+        for layer in (1, 2, 3):
+            self._reapply_video_layout(layer)
+            self._reapply_image_layout(layer)
+        self._update_tappo_visibility()
         logger.info(
             "[OUTPUT] Superficie unica su %d display: %s",
             len(targets), combined_geo,
@@ -1740,15 +1823,16 @@ class OutputWindow(QWidget):
 
     def spanned_screens(self) -> list[QScreen]:
         """Return the screens covered by the current span (empty if none)."""
-        return list(self._span_screens)
+        return [s for s in self._span_screens if self._is_valid_screen(s)]
 
     def get_output_resolution(self) -> tuple[int, int]:
         """Return the effective resolution (w, h) in pixels of the projector output."""
         if self.width() > 100 and self.height() > 100:
             return self._canvas_size()
-        if self._span_screens:
-            geo = self._span_screens[0].geometry()
-            for s in self._span_screens[1:]:
+        valid_span = self.spanned_screens()
+        if valid_span:
+            geo = valid_span[0].geometry()
+            for s in valid_span[1:]:
                 geo = geo.united(s.geometry())
             return geo.width(), geo.height()
         scr = self.current_target_screen()
@@ -1761,8 +1845,9 @@ class OutputWindow(QWidget):
         """Hide the video item on *layer* and check if Layer 0 should reappear."""
         target_layer = layer if layer in self._video_containers else 1
         self._stop_timer_entry(self._video_fade_timers, target_layer)
-        self._stop_timer_entry(self._deck_swap_timers, target_layer)
+        self._stop_deck_swap(target_layer)
         self._video_containers[target_layer].hide()
+        self._video_layouts.pop(target_layer, None)
         self._active_video_deck[target_layer] = 0
         self._video_items[target_layer].setOpacity(1.0)
         if target_layer in self._secondary_video_items:
@@ -1780,14 +1865,15 @@ class OutputWindow(QWidget):
 
         container = self._video_containers[target_layer]
         v_item = self._active_video_item(target_layer)
-        if not container.isVisible() or duration_sec <= 0:
+        dur = _safe_duration(duration_sec)
+        if not container.isVisible() or dur <= 0.0:
             self.hide_video_widget(layer=target_layer)
             if callback:
                 callback()
             return
 
         start_op = v_item.opacity()
-        steps = max(1, int(duration_sec * 30))
+        steps = max(1, int(dur * 30))
         interval = int(1000 / 30)
         decrement = start_op / steps
         cur = 0
@@ -1815,14 +1901,15 @@ class OutputWindow(QWidget):
         self._stop_timer_entry(self._layer_fade_timers, layer)
 
         item = self._layer_pixmaps.get(layer)
-        if item is None or duration_sec <= 0:
+        dur = _safe_duration(duration_sec)
+        if item is None or dur <= 0.0:
             self.clear_pixmap_layer(layer)
             if callback:
                 callback()
             return
 
         start_op = item.opacity()
-        steps = max(1, int(duration_sec * 30))
+        steps = max(1, int(dur * 30))
         interval = int(1000 / 30)
         decrement = start_op / steps
         cur = 0
@@ -1851,13 +1938,16 @@ class OutputWindow(QWidget):
         self._stop_timer_entry(self._video_fade_timers, target_layer)
 
         v_item = self._active_video_item(target_layer)
-        target_op = max(0.0, min(1.0, target_opacity))
-        if duration_sec <= 0:
+        target_op = _safe_opacity(target_opacity)
+        dur = _safe_duration(duration_sec)
+        if dur <= 0.0:
             v_item.setOpacity(target_op)
+            if target_layer in self._video_layouts:
+                self._video_layouts[target_layer]["opacity"] = target_op
             return
 
         v_item.setOpacity(0.0)
-        steps = max(1, int(duration_sec * 30))
+        steps = max(1, int(dur * 30))
         interval = int(1000 / 30)
         increment = target_op / steps
         cur = 0
@@ -1873,6 +1963,8 @@ class OutputWindow(QWidget):
             if cur >= steps or op >= target_op - 0.01:
                 self._stop_timer_entry(self._video_fade_timers, target_layer)
                 self._active_video_item(target_layer).setOpacity(target_op)
+                if target_layer in self._video_layouts:
+                    self._video_layouts[target_layer]["opacity"] = target_op
 
         fade_timer.timeout.connect(_step)
         fade_timer.start(interval)
@@ -1881,14 +1973,17 @@ class OutputWindow(QWidget):
         """Smoothly fade in image layer from 0.0 to target_opacity over duration_sec."""
         self._stop_timer_entry(self._layer_fade_timers, layer)
         item = self._layer_pixmaps.get(layer)
-        target_op = max(0.0, min(1.0, target_opacity))
-        if item is None or duration_sec <= 0:
+        target_op = _safe_opacity(target_opacity)
+        dur = _safe_duration(duration_sec)
+        if item is None or dur <= 0.0:
             if item is not None:
                 item.setOpacity(target_op)
+            if layer in self._image_layouts:
+                self._image_layouts[layer]["opacity"] = target_op
             return
 
         item.setOpacity(0.0)
-        steps = max(1, int(duration_sec * 30))
+        steps = max(1, int(dur * 30))
         interval = int(1000 / 30)
         increment = target_op / steps
         cur = 0
@@ -1904,6 +1999,8 @@ class OutputWindow(QWidget):
             if cur >= steps or op >= target_op - 0.01:
                 self._stop_timer_entry(self._layer_fade_timers, layer)
                 item.setOpacity(target_op)
+                if layer in self._image_layouts:
+                    self._image_layouts[layer]["opacity"] = target_op
 
         fade_timer.timeout.connect(_step)
         fade_timer.start(interval)
@@ -1914,9 +2011,10 @@ class OutputWindow(QWidget):
         All live media across Layers 1-3 is removed and the logo is displayed."""
         self._cancel_fallback_timer()
         self._panic_black = False
+        dur = _safe_duration(fade_duration_sec)
         visible_videos = [l for l, c in self._video_containers.items() if c.isVisible()]
         has_media = bool(visible_videos) or self._has_active_media()
-        if not has_media or fade_duration_sec <= 0:
+        if not has_media or dur <= 0.0:
             self.clear_all_layers()
             if self._logo_item is not None:
                 self._logo_item.setVisible(True)
@@ -1942,16 +2040,16 @@ class OutputWindow(QWidget):
             self.clear_all_layers()
             if self._logo_item is not None:
                 self._logo_item.setVisible(True)
-            logger.info("[OUTPUT] Fallback (Layer 0 Tappo) restored after %.2fs fade", fade_duration_sec)
+            logger.info("[OUTPUT] Fallback (Layer 0 Tappo) restored after %.2fs fade", dur)
             if callback:
                 callback()
 
         for l in visible_videos:
-            self.fade_out_video(duration_sec=fade_duration_sec, layer=l)
+            self.fade_out_video(duration_sec=dur, layer=l)
         for l in list(self._layer_pixmaps.keys()):
-            self.fade_out_layer(l, duration_sec=fade_duration_sec)
+            self.fade_out_layer(l, duration_sec=dur)
         timer.timeout.connect(_finish)
-        timer.start(int(fade_duration_sec * 1000) + 15)
+        timer.start(int(dur * 1000) + 15)
 
     def panic_blackout(self) -> None:
         """0ms hard stop across all visual layers: pure Black if L0 is default grid, else Custom Tappo."""
@@ -1959,7 +2057,8 @@ class OutputWindow(QWidget):
         for layer in (1, 2, 3):
             self._stop_timer_entry(self._video_fade_timers, layer)
             self._stop_timer_entry(self._layer_fade_timers, layer)
-            self._stop_timer_entry(self._deck_swap_timers, layer)
+            self._stop_deck_swap(layer)
+        self._master_fade_clocks.clear()
         self.clear_all_layers()
         self.clear_countdown_overlay()
         self._panic_black = is_default_tappo_path(self._layer0_path)
@@ -1971,7 +2070,7 @@ class OutputWindow(QWidget):
 
     def _bind_to_screen(self, screen: QScreen | None) -> None:
         """Bind both the QWidget and its native QWindow handle to *screen* (Wayland & X11)."""
-        if screen is None:
+        if not self._is_valid_screen(screen):
             return
         self.setScreen(screen)
         self.create()
@@ -1993,14 +2092,21 @@ class OutputWindow(QWidget):
         meanwhile (HDMI flapping) or the window was re-targeted by that change,
         the newer configuration wins and this one stops here.
         """
+        if not self._is_valid_screen(screen):
+            return
         geo = screen.geometry()
         self.setGeometry(geo)
         self.show()
         QCoreApplication.processEvents()
-        if self._target_screen is not screen or not shiboken6.isValid(screen) \
-                or screen not in QGuiApplication.screens():
+        if (
+            self._force_close_allowed
+            or not shiboken6.isValid(self)
+            or self._target_screen is not screen
+            or not self._is_valid_screen(screen)
+        ):
             logger.info("[OUTPUT] Screen changed while going full screen - keeping the newer setup")
             return
+        geo = screen.geometry()
         handle = self.windowHandle()
         if handle is not None:
             handle.setScreen(screen)
@@ -2010,8 +2116,9 @@ class OutputWindow(QWidget):
     def configure_screen(self, screen: QScreen, is_external: bool = True) -> None:
         """Attach to *screen*. If is_external=True (multi-monitor), goes fullscreen borderless.
         If is_external=False (single monitor test), opens as a clean preview window on screen."""
+        valid_screen = screen if self._is_valid_screen(screen) else None
         self._is_external = is_external
-        self._target_screen = screen
+        self._target_screen = valid_screen
         self._span_screens = []
 
         if is_external:
@@ -2020,11 +2127,14 @@ class OutputWindow(QWidget):
                 | Qt.WindowType.WindowStaysOnTopHint
                 | Qt.WindowType.Window
             )
-            self._bind_to_screen(screen)
+            self._bind_to_screen(valid_screen)
             self.setWindowTitle("BlindCue – Live Output")
             self.setCursor(QCursor(Qt.CursorShape.BlankCursor))
-            self._show_fullscreen_on(screen)
-            logger.info("[OUTPUT] Attached to external screen '%s' (Fullscreen borderless)", screen.name())
+            if valid_screen is not None:
+                self._show_fullscreen_on(valid_screen)
+                logger.info("[OUTPUT] Attached to external screen '%s' (Fullscreen borderless)", valid_screen.name())
+            else:
+                self.showFullScreen()
         else:
             self.setWindowFlags(
                 Qt.WindowType.Window
@@ -2032,15 +2142,17 @@ class OutputWindow(QWidget):
                 | Qt.WindowType.WindowCloseButtonHint
                 | Qt.WindowType.WindowMinMaxButtonsHint
             )
-            self._bind_to_screen(screen)
+            self._bind_to_screen(valid_screen)
             self.setWindowTitle("BlindCue – Live Output [Monitor Simulato]")
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
-            geo = screen.availableGeometry()
-            w = min(800, int(geo.width() * 0.45))
-            h = int(w * 9 / 16)
-            self.setGeometry(geo.x() + geo.width() - w - 30, geo.y() + geo.height() - h - 60, w, h)
+            if valid_screen is not None:
+                geo = valid_screen.availableGeometry()
+                if geo.width() > 0 and geo.height() > 0:
+                    w = max(min(320, geo.width()), min(800, int(geo.width() * 0.45)))
+                    h = max(1, round(w * 9 / 16))
+                    self.setGeometry(geo.x() + geo.width() - w - 30, geo.y() + geo.height() - h - 60, w, h)
+                    logger.info("[OUTPUT] Single monitor preview window (%dx%d)", w, h)
             self.showNormal()
-            logger.info("[OUTPUT] Single monitor preview window (%dx%d)", w, h)
 
         self._fit_layer0()
         for layer in (1, 2, 3):
@@ -2058,6 +2170,8 @@ class OutputWindow(QWidget):
 
     def current_target_screen(self) -> QScreen | None:
         """Return currently attached QScreen."""
+        if not self._is_valid_screen(self._target_screen):
+            return None
         return self._target_screen
 
     def ensure_on_target_screen(self) -> None:
@@ -2071,7 +2185,7 @@ class OutputWindow(QWidget):
         target = self._target_screen
         if target is None or self._span_screens or not self.isVisible():
             return
-        if not shiboken6.isValid(target) or target not in QGuiApplication.screens():
+        if not self._is_valid_screen(target):
             return
         if target.geometry().contains(self.frameGeometry().center()):
             return
@@ -2085,18 +2199,24 @@ class OutputWindow(QWidget):
         (Windows "Second screen only", or the laptop lid closed): the output
         must then turn into the preview window, or it covers the director.
         """
-        if screen is None:
+        if not self._is_valid_screen(screen):
             return
         from PySide6.QtWidgets import QApplication
         primary = QApplication.primaryScreen()
         is_external = (screen != primary)
-        if screen == self._target_screen and is_external == self._is_external:
+        if (
+            not self._span_screens
+            and self._is_valid_screen(self._target_screen)
+            and screen == self._target_screen
+            and is_external == self._is_external
+        ):
             return
         logger.info("[OUTPUT] Re-binding output to screen '%s' (is_external=%s)", screen.name(), is_external)
         self.configure_screen(screen, is_external=is_external)
 
     def toggle_fullscreen(self) -> None:
         """Toggle fullscreen mode on the current screen."""
+        target = self.current_target_screen()
         if self.isFullScreen():
             self.setWindowFlags(
                 Qt.WindowType.Window
@@ -2104,7 +2224,7 @@ class OutputWindow(QWidget):
                 | Qt.WindowType.WindowCloseButtonHint
                 | Qt.WindowType.WindowMinMaxButtonsHint
             )
-            self._bind_to_screen(self._target_screen)
+            self._bind_to_screen(target)
             self.setWindowTitle("BlindCue – Live Output [Monitor Simulato]")
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
             self.showNormal()
@@ -2114,18 +2234,23 @@ class OutputWindow(QWidget):
                 | Qt.WindowType.WindowStaysOnTopHint
                 | Qt.WindowType.Window
             )
-            self._bind_to_screen(self._target_screen)
+            self._bind_to_screen(target)
+            self.setWindowTitle("BlindCue – Live Output")
             self.setCursor(QCursor(Qt.CursorShape.BlankCursor))
-            if self._target_screen is not None:
-                self._show_fullscreen_on(self._target_screen)
+            if target is not None:
+                self._show_fullscreen_on(target)
             else:
                 self.showFullScreen()
         self._fit_layer0()
+        for layer in (1, 2, 3):
+            self._reapply_video_layout(layer)
+            self._reapply_image_layout(layer)
 
     def force_close(self) -> None:
         """Close the output reliably during shutdown, bypassing hide logic."""
         self._force_close_allowed = True
         self._cancel_fallback_timer()
+        self._deck_dissolve_active.clear()
         for timer_map in (
             self._video_fade_timers,
             self._layer_fade_timers,
@@ -2142,8 +2267,14 @@ class OutputWindow(QWidget):
                 _disconnect(getattr(t, "timeout", None))
                 t.deleteLater()
             timer_map.clear()
+        self._master_fade_clocks.clear()
+        self._video_layouts.clear()
+        self._image_layouts.clear()
         self._surface_mask_cache.clear()
         self._image_pixmap_cache.clear()
+        self._original_logo_pixmap = None
+        self._layer0_pattern_cache = None
+        self.clear_countdown_overlay()
         for v_item in list(self._video_items.values()) + list(self._secondary_video_items.values()):
             _disconnect(getattr(v_item, "nativeSizeChanged", None))
         self.close()

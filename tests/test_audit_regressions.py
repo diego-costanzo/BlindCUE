@@ -705,3 +705,321 @@ def test_engine_has_no_ui_imports_and_hardware_profile_caches():
     h2 = get_hardware_details()
     assert h1["cpu_model"] == h2["cpu_model"]
     assert h1["gpu_desc"] == h2["gpu_desc"]
+
+
+# ── Audit Lotto 4B: OutputWindow, SurfaceMappingDialog, ImageMaskDialog ───────
+
+
+def test_mask_dialog_cropped_pixmap_handles_nan_crop(qapp):
+    from PySide6.QtGui import QPixmap
+    from ui.mask_dialog import _cropped_pixmap
+
+    pm = QPixmap(64, 36)
+    pm.fill(Qt.GlobalColor.white)
+    cropped = _cropped_pixmap(
+        pm,
+        {"x": float("nan"), "y": float("inf"), "w": float("nan"), "h": -1.0},
+    )
+    assert not cropped.isNull()
+    assert cropped.width() >= 1 and cropped.height() >= 1
+
+
+def test_surface_mapping_dialog_lotto4b_fixes(qapp):
+    from models.surface import SurfaceDefinition, SurfaceMode
+
+    out = OutputWindow()
+    quad_corners = [[0.10, 0.12], [0.85, 0.18], [0.90, 0.88], [0.08, 0.82]]
+    s_quad = SurfaceDefinition(
+        surface_id="s_quad",
+        name="Quad",
+        mode=SurfaceMode.QUAD.value,
+        corners=[list(p) for p in quad_corners],
+        mask_show_guide=True,
+    )
+    s_quad.sync_rect_from_quad()
+    dlg = SurfaceMappingDialog(out, surfaces=[create_default_surface(), s_quad])
+    try:
+        # Clicking / emitting a different surface on canvas updates active_id and left controls
+        dlg._on_canvas_surface_modified(s_quad)
+        assert dlg._active_id == "s_quad"
+        assert dlg.edit_name.text() == "Quad"
+
+        # Duplicating a QUAD surface preserves perspective (corners shifted, not flattened to rect)
+        dlg._duplicate_surface()
+        dup = dlg._get_active_surface()
+        assert dup.surface_id != "s_quad"
+        assert dup.mode == SurfaceMode.QUAD.value
+        for orig_pt, dup_pt in zip(quad_corners, dup.corners, strict=True):
+            assert dup_pt[0] == pytest.approx(orig_pt[0] + 0.05, abs=1e-4)
+            assert dup_pt[1] == pytest.approx(orig_pt[1] + 0.05, abs=1e-4)
+
+        # Accepting dialog clears temporary mask_show_guide flags on output
+        assert any(s.mask_show_guide for s in dlg._surfaces)
+        dlg.done(1)
+        assert not any(s.mask_show_guide for s in dlg._surfaces)
+        assert not any(s.mask_show_guide for s in out.get_surfaces())
+    finally:
+        dlg.close()
+        out.force_close()
+        dlg.deleteLater()
+        out.deleteLater()
+        QCoreApplication.processEvents()
+
+
+def test_output_window_lotto4b_robustness(qapp):
+    from PySide6.QtGui import QGuiApplication, QImage, QPainter
+    from models.surface import SurfaceDefinition, SurfaceMode
+
+    out = OutputWindow()
+    try:
+        out.resize(1280, 720)
+        # NaN/Inf durations must degrade safely to instant transitions
+        out.show_video_widget(layer=1)
+        out.fade_in_video(duration_sec=float("nan"), target_opacity=0.6, layer=1)
+        assert out._video_items[1].opacity() == pytest.approx(0.6)
+        out.fade_layer_master(1, target=0.4, duration_sec=float("nan"))
+        assert out.layer_master_opacity(1) == pytest.approx(0.4)
+        out.begin_crossfade(1, duration_sec=float("nan"))
+        assert 1 not in out._xfade_ghosts
+
+        # Panic blackout clears master fade clocks
+        out._master_fade_clocks[1] = [0.0, None]
+        out.panic_blackout()
+        assert out._master_fade_clocks == {}
+
+        # Malformed QUAD surface (< 4 corners) and invalid color must not crash calibration paint
+        bad_quad = SurfaceDefinition(
+            surface_id="bad_quad",
+            name="Bad",
+            mode=SurfaceMode.QUAD.value,
+            corners=[[0.1, 0.1], [0.9, 0.1]],
+            color="not-a-color",
+        )
+        out.set_surfaces([bad_quad])
+        out.set_calibration_guides_visible(True)
+        canvas = QImage(320, 180, QImage.Format.Format_ARGB32_Premultiplied)
+        canvas.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(canvas)
+        try:
+            out._calibration_item.paint(painter, None, None)
+        finally:
+            painter.end()
+
+        # Hidden layer activate_video_deck must not leave deck item visible
+        out.hide_video_widget(layer=1)
+        out.get_secondary_video_item(1)
+        out.activate_video_deck(1, 1)
+        assert out._secondary_video_items[1].isVisible() is False
+
+        # Dual-deck dissolve preserves incoming opacity on set_layer_opacity
+        out.show_video_widget(layer=1, opacity=1.0)
+        out.activate_video_deck(1, 1, crossfade_sec=0.3)
+        assert out._secondary_video_items[1].opacity() == pytest.approx(0.0, abs=1e-4)
+        out.set_layer_opacity(1, 0.7)
+        assert out._video_items[1].opacity() == pytest.approx(0.7, abs=1e-4)
+        assert out._secondary_video_items[1].opacity() < 0.2
+
+        # Span mode exit via set_target_screen works even if target matches spanned[0]
+        screen = qapp.primaryScreen()
+        assert screen is not None
+        assert out.enter_span_mode([screen]) is True
+        assert out.is_spanning() is True
+        orig_primary = QGuiApplication.primaryScreen
+        try:
+            QGuiApplication.primaryScreen = staticmethod(lambda: None)  # type: ignore[method-assign]
+            out.set_target_screen(screen)
+        finally:
+            QGuiApplication.primaryScreen = orig_primary  # type: ignore[method-assign]
+        assert out.is_spanning() is False
+    finally:
+        out.force_close()
+        out.deleteLater()
+        QCoreApplication.processEvents()
+
+
+# ── Audit Lotto 1: Modelli dati e persistenza ────────────────────────────────
+
+
+def test_lotto1_models_and_persistence_resilience(qapp, tmp_path):
+    # Cue.from_dict: missing cue_id/file_path/status, corrupt text_spec/original_file_path
+    cue = Cue.from_dict({
+        "name": "Legacy",
+        "media_type": "GROUP",
+        "text_spec": "not-a-dict",
+        "original_file_path": 123,
+    })
+    assert cue.cue_id >= 1
+    assert cue.file_path == ""
+    assert cue.status == CueStatus.OFFLINE
+    assert cue.text_spec == {}
+    assert cue.original_file_path is None
+    with pytest.raises(ValueError):
+        Cue.from_dict({
+            "name": "BadStatus",
+            "media_type": "GROUP",
+            "status": "UNKNOWN_FUTURE_STATUS",
+        })
+
+    # resolve_media_path must not turn empty file_path into project_root
+    empty_cue = Cue(name="Empty", media_type=MediaType.VIDEO, file_path="")
+    assert empty_cue.resolve_media_path(tmp_path) == ""
+
+    # SurfaceDefinition.from_dict handles non-dict & non-str mask_image_path + NaN rect
+    assert SurfaceDefinition.from_dict("bad").surface_id == "default"  # type: ignore[arg-type]
+    s = SurfaceDefinition.from_dict({"surface_id": "s2", "mask_image_path": 999})
+    assert s.mask_image_path is None
+    s.x, s.y, s.w, s.h = float("nan"), float("inf"), float("nan"), -2.0
+    s.sync_quad_from_rect()
+    assert s.corners == [[0.0, 0.0], [1.0, 0.0], [1.0, 0.01], [0.0, 0.01]]
+
+    # ProjectManager handles non-dict autosave root and non-list cues safely
+    pm = ProjectManager(autosave_dir=tmp_path / "pm_bad")
+    pm.autosave_file.write_text("[]", encoding="utf-8")
+    pm.mark_clean_exit()
+    assert pm.check_crash_recovery() is None
+    pm.autosave_file.write_text('{"clean_exit": false, "cues": "bad"}', encoding="utf-8")
+    assert pm.check_crash_recovery() is None
+
+    # _open_project_file keeps valid surfaces when another surface entry is malformed
+    show = tmp_path / "mixed_surfaces.blindcue"
+    show.write_text(json.dumps({
+        "app": "BlindCue",
+        "schema_version": "1.0",
+        "cues": [],
+        "settings": {
+            "surfaces": [
+                "corrupt-entry",
+                {"surface_id": "wall_ok", "name": "Ok", "x": 0.0, "y": 0.0, "w": 0.5, "h": 1.0},
+            ]
+        },
+    }), encoding="utf-8")
+    win, out = _make_window(qapp, tmp_path)
+    try:
+        win._open_project_file(str(show))
+        assert [surf.surface_id for surf in win._surfaces] == ["wall_ok"]
+    finally:
+        _cleanup_window(win, out)
+
+
+# ── Audit Lotto 6A: Trasporto & Live ─────────────────────────────────────────
+
+
+def test_lotto6a_transport_and_mirror_fixes(qapp, tmp_path):
+    from PySide6.QtCore import QSettings
+    from ui.main_window._transport import FADE_ALL_DEFAULT_SEC, FADE_ALL_SETTINGS_KEY, read_fade_all_sec
+
+    settings = QSettings("BlindCue", "BlindCue")
+    prev = settings.value(FADE_ALL_SETTINGS_KEY, None)
+    try:
+        for bad in ("nan", "inf", "-inf", "not-a-number"):
+            settings.setValue(FADE_ALL_SETTINGS_KEY, bad)
+            assert read_fade_all_sec() == FADE_ALL_DEFAULT_SEC
+    finally:
+        if prev is None:
+            settings.remove(FADE_ALL_SETTINGS_KEY)
+        else:
+            settings.setValue(FADE_ALL_SETTINGS_KEY, prev)
+
+    # _mirror_active_cue_to_live must restore a live IMAGE on layer 1 even if a live AUDIO on layer 1 precedes it
+    win, out = _make_window(qapp, tmp_path)
+    try:
+        img_path = tmp_path / "bg.png"
+        img_path.write_bytes(b"")
+        audio_live = Cue(
+            cue_id=9101,
+            name="Bg Audio",
+            media_type=MediaType.AUDIO,
+            file_path=str(tmp_path / "bg.wav"),
+            layer=1,
+            status=CueStatus.LIVE,
+        )
+        img_live = Cue(
+            cue_id=9102,
+            name="Bg Image",
+            media_type=MediaType.IMAGE,
+            file_path=str(img_path),
+            layer=1,
+            status=CueStatus.LIVE,
+        )
+        other_l2 = Cue(
+            cue_id=9103,
+            name="Other L2",
+            media_type=MediaType.IMAGE,
+            file_path=str(img_path),
+            layer=2,
+            status=CueStatus.OFFLINE,
+        )
+        win._cues = [audio_live, img_live, other_l2]
+        win._refresh_cue_list(keep_selection=False)
+        win._live_mirror_active = True
+        win._last_mirrored_layer = (out, 1, "A")
+
+        pushed_ids: list[int] = []
+        win._push_cue_to_output = lambda c: pushed_ids.append(c.cue_id)
+        win._cue_list.setCurrentRow(2)
+        win._mirror_active_cue_to_live()
+        assert 9102 in pushed_ids
+        assert 9101 not in pushed_ids
+    finally:
+        _cleanup_window(win, out)
+
+
+# ── Audit Lotto 6B: Tabella, Gruppi & Undo ───────────────────────────────────
+
+
+def test_lotto6b_groups_move_and_undo_fixes(qapp, tmp_path):
+    win, out = _make_window(qapp, tmp_path)
+    try:
+        grp = Cue(cue_id=9201, name="Grp", media_type=MediaType.GROUP, file_path="")
+        c1 = Cue(cue_id=9202, name="C1", media_type=MediaType.IMAGE, file_path="a.png", parent_id=9201)
+        c2 = Cue(cue_id=9203, name="C2", media_type=MediaType.IMAGE, file_path="b.png", parent_id=9201)
+        win._cues = [grp, c1, c2]
+        win._refresh_cue_list(keep_selection=False)
+        win._reset_undo_history()
+
+        # Cannot swap a group header down into its own child
+        win._cue_list.setCurrentRow(0)
+        win._move_selected_cue(1)
+        assert [c.cue_id for c in win._cues] == [9201, 9202, 9203]
+
+        # Batch extraction of 2 children creates a single undo step
+        win._cue_list.selectRow(1)
+        win._cue_list.setCurrentRow(1)
+        sel_model = win._cue_list.selectionModel()
+        from PySide6.QtCore import QItemSelectionModel
+
+        sel_model.select(
+            win._cue_list.model().index(2, 0),
+            QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+        )
+        win._extract_selected_from_group()
+        assert all(c.parent_id is None for c in win._cues)
+        assert len(win._undo._undo_stack) == 1
+
+        # Group mutations are ignored in LIVE mode
+        win.set_live_mode(True)
+        win._set_group_mode("SIMULTANEOUS")
+        assert grp.group_mode != "SIMULTANEOUS"
+        win._on_ctrl_shift_g()
+        assert any(c.cue_id == 9201 for c in win._cues)
+        win.set_live_mode(False)
+
+        # Undo then edit with active debounce: Redo must commit the new edit instead of clobbering it
+        win._on_undo()
+        assert all(c.parent_id == 9201 for c in win._cues if c.cue_id in {9202, 9203})
+        win._cues[1].name = "C1-edited"
+        win._schedule_undo_point()
+        assert win._undo.is_debounce_active()
+        win._on_redo()
+        assert win._cues[1].name == "C1-edited"
+        assert not win._undo.can_redo
+
+        # Deleting a cue clears stale _live_fractions entry
+        win._live_fractions[9202] = (0.5, False)
+        win._cue_list.clearSelection()
+        win._cue_list.selectRow(1)
+        win._cue_list.setCurrentRow(1)
+        win._on_delete_cue()
+        assert 9202 not in win._live_fractions
+    finally:
+        _cleanup_window(win, out)

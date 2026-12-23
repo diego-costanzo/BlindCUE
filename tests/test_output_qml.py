@@ -1343,3 +1343,271 @@ def create_default_surface_for_test() -> SurfaceDefinition:
     from models.surface import create_default_surface
 
     return create_default_surface()
+
+
+# ── Audit Lotto 4A: Regression tests (thread-safety, dual-deck, NaN, leaks, hotplug) ──
+
+
+def test_qml_image_provider_thread_safety(qapp):
+    import threading
+
+    provider = BlindCueImageProvider()
+    img_a = QImage(32, 32, QImage.Format.Format_ARGB32_Premultiplied)
+    img_a.fill(QColor(255, 0, 0, 255))
+    img_b = QImage(64, 32, QImage.Format.Format_ARGB32_Premultiplied)
+    img_b.fill(QColor(0, 255, 0, 255))
+    errors: list[Exception] = []
+
+    def _writer() -> None:
+        try:
+            for i in range(120):
+                provider.set_image("slot", img_a if i % 2 == 0 else img_b)
+                if i % 7 == 0:
+                    provider.clear_slot("slot")
+        except (RuntimeError, AssertionError, ValueError, TypeError, KeyError) as exc:
+            errors.append(exc)
+
+    def _reader() -> None:
+        try:
+            for i in range(120):
+                out_sz = QSize()
+                res = provider.requestImage(f"slot?rev={i}", out_sz, QSize(-1, -1))
+                assert not res.isNull()
+                assert out_sz.width() >= 1 and out_sz.height() >= 1
+        except (RuntimeError, AssertionError, ValueError, TypeError, KeyError) as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_writer)] + [threading.Thread(target=_reader) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+    assert errors == []
+
+
+def test_qml_bridge_sanitizes_nan_inf_and_invalid_quad_paint(qapp):
+    import math
+
+    win = QmlOutputWindow()
+    try:
+        sb = win._bridge
+        lb = win._layer_bridges[1]
+
+        sb.set_canvas_width(1280)
+        sb.set_canvas_height(720)
+        sb.set_canvas_width(float("nan"))  # type: ignore[arg-type]
+        sb.set_canvas_height(float("inf"))  # type: ignore[arg-type]
+        assert sb.canvasWidth == 1280
+        assert sb.canvasHeight == 720
+
+        sb.set_countdown_opacity(0.6)
+        sb.set_countdown_opacity(float("nan"))
+        assert sb.countdownOpacity == pytest.approx(0.6)
+
+        lb.set_slice_x(12.0)
+        lb.set_slice_w(640.0)
+        lb.set_rotation_deg(15.0)
+        lb.set_master_opacity(0.75)
+
+        emitted: list[str] = []
+        lb.sliceXChanged.connect(lambda: emitted.append("sliceX"))
+        lb.set_slice_x(float("nan"))
+        lb.set_slice_x(float("inf"))
+        lb.set_slice_w(float("nan"))
+        lb.set_rotation_deg(float("-inf"))
+        lb.set_master_opacity(float("nan"))
+        assert emitted == []
+        assert math.isfinite(lb.sliceX) and lb.sliceX == pytest.approx(12.0)
+        assert math.isfinite(lb.sliceW) and lb.sliceW == pytest.approx(640.0)
+        assert math.isfinite(lb.rotationDeg) and lb.rotationDeg == pytest.approx(15.0)
+        assert math.isfinite(lb.masterOpacity) and lb.masterOpacity == pytest.approx(0.75)
+
+        # Malformed QUAD (< 4 corners) and invalid color must not crash CalibrationOverlay.paint()
+        bad_quad = SurfaceDefinition(
+            surface_id="bad_quad",
+            name="Bad Quad",
+            mode=SurfaceMode.QUAD.value,
+            corners=[[0.1, 0.1], [0.9, 0.1]],
+            color="not-a-color",
+        )
+        win.set_surfaces([bad_quad])
+        win.set_calibration_guides_visible(True)
+        canvas = QImage(320, 180, QImage.Format.Format_ARGB32_Premultiplied)
+        canvas.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(canvas)
+        try:
+            assert win._calib_overlay is not None
+            win._calib_overlay.setWidth(320.0)
+            win._calib_overlay.setHeight(180.0)
+            win._calib_overlay.paint(painter)
+        finally:
+            painter.end()
+        # Surface mapping also safely falls back without raising
+        win.show_video_widget(layer=1, surface_id="bad_quad")
+        assert lb.homographyMatrix == QMatrix4x4()
+    finally:
+        win.force_close()
+        win.deleteLater()
+
+
+def test_qml_active_deck_video_size_and_warm_swap_geometry(qapp):
+    win = QmlOutputWindow()
+    try:
+        win.resize(1280, 720)
+        # Deck 0 has 4:3 (640x480); Deck 1 has 1:1 square (500x500)
+        win.get_video_widget(1).setVideoFrame(_make_video_frame(640, 480))
+        win.get_secondary_video_item(1).setVideoFrame(_make_video_frame(500, 500))
+        QTest.qWait(15)
+
+        win.show_video_widget(layer=1)
+        lb = win._layer_bridges[1]
+        # Active deck 0 -> 4:3 fit in 1280x720 = 960x720
+        assert lb.mediaW == pytest.approx(960.0, abs=1e-2)
+        assert lb.mediaH == pytest.approx(720.0, abs=1e-2)
+
+        # Swap to deck 1: layout must immediately use active deck 1's 1:1 (720x720), not stale deck 0
+        win.activate_video_deck(1, 1)
+        assert lb.mediaW == pytest.approx(720.0, abs=1e-2)
+        assert lb.mediaH == pytest.approx(720.0, abs=1e-2)
+    finally:
+        win.force_close()
+        win.deleteLater()
+
+
+def test_qml_dissolve_and_fade_in_opacity_preserved_on_resize_and_set_opacity(qapp):
+    win = QmlOutputWindow()
+    try:
+        win.resize(1280, 720)
+        win.show_video_widget(opacity=1.0, layer=1)
+        lb1 = win._layer_bridges[1]
+
+        # Start dual-deck dissolve 0 -> 1 over 0.25s: deck 1 starts at 0.0
+        win.activate_video_deck(1, 1, crossfade_sec=0.25)
+        assert lb1.deck1Opacity == pytest.approx(0.0, abs=1e-4)
+
+        # Layout reapply (e.g. videoSizeChanged / resize) and set_layer_opacity must NOT snap deck1 to full opacity
+        win._reapply_video_layout(1)
+        assert lb1.deck1Opacity < 0.2
+        win.set_layer_opacity(1, 0.8)
+        assert lb1.deck0Opacity == pytest.approx(0.8, abs=1e-4)
+        assert lb1.deck1Opacity < 0.2
+
+        QTest.qWait(320)
+        assert lb1.deck1Visible is True
+        assert lb1.deck0Visible is False
+        assert lb1.deck1Opacity == pytest.approx(0.8, abs=0.05)
+
+        # Fade-in video on Layer 2: mid-fade videoSizeChanged must not flash opacity to 1.0
+        win.show_video_widget(opacity=1.0, layer=2)
+        lb2 = win._layer_bridges[2]
+        win.fade_in_video(duration_sec=0.25, target_opacity=1.0, layer=2)
+        assert lb2.deck0Opacity == pytest.approx(0.0, abs=1e-4)
+        win.get_video_widget(2).setVideoFrame(_make_video_frame(640, 480))
+        QTest.qWait(25)
+        assert lb2.deck0Opacity < 0.5
+        QTest.qWait(300)
+        assert lb2.deck0Opacity == pytest.approx(1.0, abs=0.05)
+    finally:
+        win.force_close()
+        win.deleteLater()
+
+
+def test_qml_activate_deck_when_hidden_and_sink_cleanup(qapp):
+    win = QmlOutputWindow()
+    try:
+        win.get_video_widget(1).setVideoFrame(_make_video_frame(320, 180))
+        win.get_secondary_video_item(1).setVideoFrame(_make_video_frame(320, 180))
+        win.show_video_widget(layer=1)
+        assert win.get_video_widget(1).videoFrame().isValid() is True
+
+        # Hiding video releases held QVideoFrames from both sinks
+        win.hide_video_widget(layer=1)
+        assert win.get_video_widget(1).videoFrame().isValid() is False
+        assert win.get_secondary_video_item(1).videoFrame().isValid() is False
+
+        # Calling activate_video_deck while hidden (e.g. LivePlayer.stop) must not leave deckVisible=True
+        win.activate_video_deck(1, 0)
+        lb1 = win._layer_bridges[1]
+        assert lb1.deck0Visible is False
+        assert lb1.deck1Visible is False
+    finally:
+        win.force_close()
+        win.deleteLater()
+
+
+def test_qml_update_image_layout_rejects_fast_path_when_removing_mask_polygon(qapp, tmp_path):
+    win = QmlOutputWindow()
+    try:
+        img_path = _make_solid_png(tmp_path / "masked.png", 200, 100, QColor(120, 200, 60, 255))
+        diamond = [[0.5, 0.1], [0.9, 0.5], [0.5, 0.9], [0.1, 0.5]]
+        win.show_image(layer=1, file_path=img_path, mask_polygon=diamond)
+
+        # Removing mask_polygon must return False so caller re-uploads unmasked image via show_image
+        assert win.update_image_layout(1, file_path=img_path, mask_polygon=None) is False
+
+        # After show_image without mask_polygon, fast-path works normally
+        win.show_image(layer=1, file_path=img_path, mask_polygon=None)
+        assert win.update_image_layout(1, file_path=img_path, opacity=0.5, pos_x=0.1) is True
+        assert win._layer_bridges[1].imageOpacity == pytest.approx(0.5)
+    finally:
+        win.force_close()
+        win.deleteLater()
+
+
+def test_qml_nan_durations_and_span_mode_exit_via_set_target_screen(qapp, monkeypatch):
+    screen = qapp.primaryScreen()
+    assert screen is not None
+    win = QmlOutputWindow()
+    try:
+        win.show_video_widget(layer=1)
+        # NaN / Inf durations must degrade safely to instant transitions without raising
+        win.fade_in_video(duration_sec=float("nan"), target_opacity=0.7, layer=1)
+        assert win._layer_bridges[1].deck0Opacity == pytest.approx(0.7)
+        win.fade_layer_master(1, target=0.5, duration_sec=float("nan"))
+        assert win.layer_master_opacity(1) == pytest.approx(0.5)
+        win.begin_crossfade(1, duration_sec=float("nan"))
+        assert win._layer_bridges[1].xfadeVisible is False
+        done: list[bool] = []
+        win.show_fallback(fade_duration_sec=float("nan"), callback=lambda: done.append(True))
+        assert done == [True]
+        assert win._bridge.layer0Visible is True
+
+        # Entering span mode then calling set_target_screen on targets[0] (even when external) exits span mode
+        assert win.enter_span_mode([screen]) is True
+        assert win.is_spanning() is True
+        monkeypatch.setattr(QGuiApplication, "primaryScreen", staticmethod(lambda: None))
+        win.set_target_screen(screen)
+        assert win.is_spanning() is False
+        assert win.spanned_screens() == []
+    finally:
+        win.force_close()
+        win.deleteLater()
+
+
+def test_qml_reapply_image_and_layer0_upscales_on_window_growth(qapp, tmp_path):
+    from PySide6.QtGui import QResizeEvent
+
+    win = QmlOutputWindow()
+    try:
+        # 4K-class source (3200x1800): capped at 2560px on small preview, reloaded full-res on 4K output
+        uhd_img = _make_solid_png(tmp_path / "uhd_bg.png", 3200, 1800, QColor(40, 80, 160, 255))
+        uhd_l0 = _make_solid_png(tmp_path / "uhd_l0.png", 3200, 1800, QColor(90, 40, 120, 255))
+
+        win.resize(800, 450)
+        assert win.set_layer0_image(uhd_l0) is True
+        small_l0_w = win._provider.get_image("layer0").width()
+        win.show_image(layer=1, file_path=uhd_img)
+        small_img_w = win._provider.get_image("img_L1").width()
+        assert small_l0_w == 2560
+        assert small_img_w == 2560
+
+        # Grow window to 3200x1800 (e.g. 4K projector hot-plug): both Layer 0 and Layer 1 reload crisply
+        win.resize(3200, 1800)
+        win.resizeEvent(QResizeEvent(QSize(3200, 1800), QSize(800, 450)))
+        big_l0_w = win._provider.get_image("layer0").width()
+        big_img_w = win._provider.get_image("img_L1").width()
+        assert big_l0_w == 3200
+        assert big_img_w == 3200
+    finally:
+        win.force_close()
+        win.deleteLater()

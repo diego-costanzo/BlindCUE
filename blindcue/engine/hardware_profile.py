@@ -59,10 +59,17 @@ def get_memory_details() -> dict:
 
     elif sys.platform == "darwin":
         try:
-            res = subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, timeout=2)
-            total_b = int(res.stdout.strip())
-            total_mb = total_b // (1024 * 1024)
-            avail_mb = max(1024, total_mb // 2)
+            res = subprocess.run(
+                ["sysctl", "-n", "hw.memsize"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                total_b = int(res.stdout.strip())
+                total_mb = total_b // (1024 * 1024)
+                avail_mb = max(1024, total_mb // 2)
         except Exception as exc:
             logger.debug("[HW-INFO] macOS sysctl hw.memsize failed: %s", exc)
 
@@ -108,6 +115,7 @@ def _probe_linux_vaapi(is_software_gl: bool) -> bool:
         try:
             res = subprocess.run(
                 [vainfo],
+                check=False,
                 capture_output=True,
                 text=True,
                 timeout=2,
@@ -121,8 +129,11 @@ def _probe_linux_vaapi(is_software_gl: bool) -> bool:
         except Exception as exc:
             logger.debug("[HW-INFO] vainfo probe failed: %s", exc)
 
-    # Fallback when vainfo CLI is not installed: require a DRM render node
-    return os.path.exists("/dev/dri/renderD128")
+    # Fallback when vainfo CLI is not installed: require any DRM render node (renderD128, renderD129, ...)
+    try:
+        return any(name.startswith("renderD") for name in os.listdir("/dev/dri"))
+    except OSError:
+        return False
 
 
 def _probe_static_hardware() -> dict[str, object]:
@@ -161,19 +172,23 @@ def _probe_static_hardware() -> dict[str, object]:
             if ctx.create():
                 surface = QOffscreenSurface()
                 surface.create()
-                if ctx.makeCurrent(surface):
-                    funcs = ctx.functions()
-                    raw_vendor = funcs.glGetString(0x1F00)
-                    raw_renderer = funcs.glGetString(0x1F01)
-                    if raw_vendor:
-                        gpu_vendor = str(raw_vendor).strip()
-                    if raw_renderer:
-                        gpu_renderer = str(raw_renderer).strip()
-                    renderer_lc = f"{gpu_vendor} {gpu_renderer}".lower()
-                    is_software_gl = any(m in renderer_lc for m in _SW_RENDERER_MARKERS)
-                    has_hw_gl = bool(gpu_renderer or gpu_vendor) and not is_software_gl
-                    ctx.doneCurrent()
-                surface.destroy()
+                try:
+                    if ctx.makeCurrent(surface):
+                        try:
+                            funcs = ctx.functions()
+                            raw_vendor = funcs.glGetString(0x1F00)
+                            raw_renderer = funcs.glGetString(0x1F01)
+                            if raw_vendor:
+                                gpu_vendor = str(raw_vendor).strip()
+                            if raw_renderer:
+                                gpu_renderer = str(raw_renderer).strip()
+                            renderer_lc = f"{gpu_vendor} {gpu_renderer}".lower()
+                            is_software_gl = any(m in renderer_lc for m in _SW_RENDERER_MARKERS)
+                            has_hw_gl = bool(gpu_renderer or gpu_vendor) and not is_software_gl
+                        finally:
+                            ctx.doneCurrent()
+                finally:
+                    surface.destroy()
     except Exception as exc:
         logger.debug("[HW-INFO] OpenGL hardware query failed: %s", exc)
 

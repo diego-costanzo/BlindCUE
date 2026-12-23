@@ -2729,7 +2729,7 @@ class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
         try:
             raw_body = self.rfile.read(min(length, MAX_BODY_SIZE))
             data = json.loads(raw_body.decode("utf-8"))
-        except Exception as exc:
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
             self.send_error(400, f"Malformed JSON: {exc}")
             return
         if not isinstance(data, dict):
@@ -2821,7 +2821,7 @@ class WebRemoteServer:
         """
         if not self._pin_required:
             return True, ""
-        now = time.time()
+        now = time.monotonic()
         with self._auth_lock:
             if len(self._failed_attempts) > 256:
                 self._failed_attempts = {
@@ -2836,7 +2836,7 @@ class WebRemoteServer:
                 # Lockout period elapsed: reset strike counter cleanly
                 fails = 0
 
-            if hmac.compare_digest(str(candidate).strip(), self._pin):
+            if self._pin and hmac.compare_digest(str(candidate).strip(), self._pin):
                 self._failed_attempts.pop(client_ip, None)
                 return True, ""
             else:

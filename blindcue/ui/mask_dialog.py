@@ -53,22 +53,30 @@ _HANDLE_RADIUS = 9.0
 _MAX_ZOOM = 8.0
 
 
+def _safe_crop_float(value: object, default: float) -> float:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return default
+    return v if math.isfinite(v) else default
+
+
 def _cropped_pixmap(pixmap: QPixmap, crop: dict | None) -> QPixmap:
     """Return *pixmap* restricted to the cue crop rectangle (visible frame)."""
     if pixmap.isNull():
         return pixmap
     c = crop or {}
-    cx = max(0.0, min(0.99, float(c.get("x", 0.0))))
-    cy = max(0.0, min(0.99, float(c.get("y", 0.0))))
-    cw = max(0.01, min(1.0 - cx, float(c.get("w", 1.0))))
-    ch = max(0.01, min(1.0 - cy, float(c.get("h", 1.0))))
+    cx = max(0.0, min(0.99, _safe_crop_float(c.get("x", 0.0), 0.0)))
+    cy = max(0.0, min(0.99, _safe_crop_float(c.get("y", 0.0), 0.0)))
+    cw = max(0.01, min(1.0 - cx, _safe_crop_float(c.get("w", 1.0), 1.0)))
+    ch = max(0.01, min(1.0 - cy, _safe_crop_float(c.get("h", 1.0), 1.0)))
     if cx <= 0.0001 and cy <= 0.0001 and cw >= 0.9999 and ch >= 0.9999:
         return pixmap
-    px = round(pixmap.width() * cx)
-    py = round(pixmap.height() * cy)
-    pw = max(1, round(pixmap.width() * cw))
-    ph = max(1, round(pixmap.height() * ch))
-    return pixmap.copy(px, py, min(pw, pixmap.width() - px), min(ph, pixmap.height() - py))
+    px = max(0, min(pixmap.width() - 1, round(pixmap.width() * cx)))
+    py = max(0, min(pixmap.height() - 1, round(pixmap.height() * cy)))
+    pw = max(1, min(pixmap.width() - px, round(pixmap.width() * cw)))
+    ph = max(1, min(pixmap.height() - py, round(pixmap.height() * ch)))
+    return pixmap.copy(px, py, pw, ph)
 
 
 class _MaskCanvas(QWidget):

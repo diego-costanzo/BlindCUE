@@ -42,7 +42,7 @@ class _ZoomStepButton(QPushButton):
         self.setFixedSize(22, 22)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
-    def paintEvent(self, event) -> None:  # noqa: N802
+    def paintEvent(self, event) -> None:
         """Draw the cached +/- glyph instead of relying on OS font symbols."""
         super().paintEvent(event)
         painter = QPainter(self)
@@ -68,6 +68,7 @@ from engine.envelope import (
     resize_section_divider,
 )
 from models.cue import CueSection, MediaType
+
 from ui.section_bar import SECTION_PALETTE, SectionControlBar
 from ui.theme import CLR_ACCENT, CLR_LIVE, CLR_PANEL, get_active_theme
 
@@ -82,7 +83,10 @@ _ENV_BOT_PAD = 12.0
 
 def _format_playhead_time(seconds: float) -> str:
     """Format seconds as MM:SS.cc with centisecond precision."""
-    sec = max(0.0, float(seconds))
+    raw = float(seconds)
+    if not math.isfinite(raw):
+        return "--:--.--"
+    sec = max(0.0, raw)
     mins = int(sec // 60)
     rem = sec - mins * 60
     return f"{mins:02d}:{rem:05.2f}"
@@ -152,7 +156,7 @@ class WaveformWidget(QWidget):
         self._peaks_cache = None
         self._peaks_cache_key = None
 
-    def resizeEvent(self, event) -> None:  # noqa: N802
+    def resizeEvent(self, event) -> None:
         self._invalidate_peaks_cache()
         super().resizeEvent(event)
 
@@ -211,8 +215,10 @@ class WaveformWidget(QWidget):
         The curve is only used to shape the visual ramp: the actual audio
         envelope is applied by the player, the widget just mirrors it.
         """
-        self._fade_in_sec = max(0.0, float(fade_in))
-        self._fade_out_sec = max(0.0, float(fade_out))
+        fi = float(fade_in)
+        fo = float(fade_out)
+        self._fade_in_sec = max(0.0, fi) if math.isfinite(fi) else 0.0
+        self._fade_out_sec = max(0.0, fo) if math.isfinite(fo) else 0.0
         self._fade_curve = fade_curve if fade_curve in FADE_CURVE_LABELS else "log"
         self.update()
 
@@ -267,9 +273,9 @@ class WaveformWidget(QWidget):
 
         A ``None`` or zero out point means "end of media".
         """
-        self._in_sec = max(0.0, in_sec)
-        self._out_sec = out_sec
-        self._duration_sec = max(0.001, duration_sec) if duration_sec > 0 else 0.0
+        self._in_sec = max(0.0, float(in_sec)) if math.isfinite(in_sec) else 0.0
+        self._out_sec = float(out_sec) if (out_sec is not None and math.isfinite(out_sec)) else None
+        self._duration_sec = max(0.001, float(duration_sec)) if (math.isfinite(duration_sec) and duration_sec > 0) else 0.0
 
         if self._duration_sec > 0:
             self._in_point = min(1.0, max(0.0, self._in_sec / self._duration_sec))
@@ -294,7 +300,10 @@ class WaveformWidget(QWidget):
                 self._playhead_sec = None
                 self.update()
             return
-        clamped = min(1.0, max(0.0, float(norm_pos)))
+        raw_norm = float(norm_pos)
+        if not math.isfinite(raw_norm):
+            return
+        clamped = min(1.0, max(0.0, raw_norm))
         sec = clamped * self._duration_sec if self._duration_sec > 0 else None
         prev_sec = self._playhead_sec
         sec_changed = (
@@ -375,7 +384,10 @@ class WaveformWidget(QWidget):
 
     def set_zoom(self, factor: float, anchor_sec: float | None = None) -> None:
         """Zoom horizontally [1.0..32.0], keeping *anchor_sec* anchored in place."""
-        new_zoom = max(1.0, min(32.0, float(factor)))
+        raw_factor = float(factor)
+        if not math.isfinite(raw_factor):
+            return
+        new_zoom = max(1.0, min(32.0, raw_factor))
         if new_zoom <= 1.02:
             new_zoom = 1.0
         if self._duration_sec <= 0:
@@ -542,7 +554,7 @@ class WaveformWidget(QWidget):
 
         return ("PLAYHEAD", -1)
 
-    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+    def mousePressEvent(self, event: QMouseEvent) -> None:
         """Create/remove envelope points, seek, or open the context menu."""
         if self._duration_sec <= 0:
             return
@@ -584,7 +596,7 @@ class WaveformWidget(QWidget):
             self._apply_drag(pos.x(), pos.y())
         self.update()
 
-    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         """Add or move an envelope point at the cursor position."""
         if event.button() != Qt.MouseButton.LeftButton or self._duration_sec <= 0:
             return
@@ -599,7 +611,7 @@ class WaveformWidget(QWidget):
         self._dragging_kind, self._dragging_idx = "POINT", new_idx
         self.update()
 
-    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
         """Pan the view, drag an envelope element, or update the hover cursor."""
         pos = event.position()
         if self._pan_drag_last_x is not None:
@@ -633,7 +645,7 @@ class WaveformWidget(QWidget):
         else:
             self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
 
-    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         """Finish the active drag and emit the final seek."""
         if self._pan_drag_last_x is not None:
             self._pan_drag_last_x = None
@@ -652,7 +664,7 @@ class WaveformWidget(QWidget):
         self._dragging_idx = -1
         self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
 
-    def wheelEvent(self, event: QWheelEvent) -> None:  # noqa: N802
+    def wheelEvent(self, event: QWheelEvent) -> None:
         """Zoom centered at cursor timestamp, or pan horizontally with Shift/trackpad X."""
         if self._duration_sec <= 0:
             super().wheelEvent(event)
@@ -676,7 +688,7 @@ class WaveformWidget(QWidget):
         self.set_zoom(self._zoom * factor, anchor_sec=anchor)
         event.accept()
 
-    def leaveEvent(self, _event) -> None:  # noqa: N802
+    def leaveEvent(self, _event) -> None:
         """Clear hover feedback when the pointer leaves the waveform."""
         self._hover_kind, self._hover_idx = None, -1
         if not self._dragging_kind and self._pan_drag_last_x is None:
@@ -783,7 +795,7 @@ class WaveformWidget(QWidget):
 
     # ── Custom Painter ────────────────────────────────────────────────
 
-    def paintEvent(self, _event) -> None:  # noqa: N802
+    def paintEvent(self, _event) -> None:
         """Paint peaks, envelopes, in/out markers, sections and the playhead."""
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -829,8 +841,8 @@ class WaveformWidget(QWidget):
 
         in_x_raw = self._sec_to_x(self._in_sec)
         out_x_raw = self._sec_to_x(self._effective_end_sec()) if self._duration_sec > 0 else float(w - 1)
-        in_x = int(round(in_x_raw))
-        out_x = min(w - 1, int(round(out_x_raw))) if (self._zoom <= 1.001 and self._out_sec is None) else int(round(out_x_raw))
+        in_x = round(in_x_raw)
+        out_x = min(w - 1, round(out_x_raw)) if (self._zoom <= 1.001 and self._out_sec is None) else round(out_x_raw)
 
         # 3. Trimmed-out dim scrim (Audio/Video)
         if not is_image:
@@ -866,7 +878,7 @@ class WaveformWidget(QWidget):
         if ph_sec is not None and self._duration_sec > 0:
             px_raw = self._sec_to_x(ph_sec)
             if -6 <= px_raw <= w + 6:
-                px = max(1, min(w - 2, int(round(px_raw)))) if self._zoom <= 1.001 else int(round(px_raw))
+                px = max(1, min(w - 2, round(px_raw))) if self._zoom <= 1.001 else round(px_raw)
                 painter.setPen(QPen(QColor("#0a0f16"), 4))
                 painter.drawLine(px, 0, px, h)
                 painter.setPen(QPen(QColor(_CLR_PLAYHEAD), 2))
@@ -1012,15 +1024,16 @@ class WaveformWidget(QWidget):
         painter.drawPixmap(0, 0, self._peaks_cache)
 
     def _paint_waveform_peaks(self, painter: QPainter, w: int, h: int) -> None:
-        assert self._peaks is not None
+        if self._peaks is None:
+            return
         n = len(self._peaks)
         dur = self._duration_sec if self._duration_sec > 0 else 1.0
         span = self._view_span_sec() if self._duration_sec > 0 else dur
         start_frac = max(0.0, min(1.0, self._view_start_sec / dur))
         end_frac = max(start_frac, min(1.0, (self._view_start_sec + span) / dur))
 
-        i0 = max(0, int(math.floor(start_frac * n)))
-        i1 = min(n, max(i0 + 1, int(math.ceil(end_frac * n))))
+        i0 = max(0, math.floor(start_frac * n))
+        i1 = min(n, max(i0 + 1, math.ceil(end_frac * n)))
         visible_count = max(1, i1 - i0)
 
         # Render smoothly into pixel columns (either 1 bar per sample or max-pool per pixel)
@@ -1078,7 +1091,7 @@ class WaveformWidget(QWidget):
         painter.setFont(QFont("monospace", 7))
         t = t_first
         while t <= t_end + 1e-6:
-            tx = int(round(self._sec_to_x(t)))
+            tx = round(self._sec_to_x(t))
             if 12 <= tx <= w - 38:
                 painter.setPen(QPen(QColor("#243244"), 1))
                 painter.drawLine(tx, _ENV_TOP_Y, tx, h)
@@ -1214,7 +1227,7 @@ class WaveformWidget(QWidget):
             painter.setBrush(QColor("#ffffff") if is_hot else env_clr)
             painter.drawEllipse(QPointF(px, py), r, r)
             if is_hot:
-                tag = f"{int(round(pt_v * 100))}% @ {pt_t:.2f}s"
+                tag = f"{round(pt_v * 100)}% @ {pt_t:.2f}s"
                 tx = max(4, min(w - 92, int(px) + 8))
                 ty = max(14, int(py) - 6)
                 painter.setPen(QColor("#ffffff"))
@@ -1297,6 +1310,7 @@ class WaveformPanel(QGroupBox):
         strip_top = QHBoxLayout()
         strip_top.setContentsMargins(0, 0, 0, 0)
         strip_top.setSpacing(5)
+        layout.addLayout(strip_top)
 
         self.btn_snap_in = QPushButton("↦ IN Testina")
         self.btn_snap_in.setFixedHeight(22)
@@ -1412,12 +1426,12 @@ class WaveformPanel(QGroupBox):
         self.combo_img_horizon.setCurrentIndex(1)
         self.combo_img_horizon.setVisible(False)
         strip_top.addWidget(self.combo_img_horizon)
-        layout.addLayout(strip_top)
 
         # ── Strip 2: Fade Curve, Keyframe Reset, and Virtual Sections ─
         strip_env = QHBoxLayout()
         strip_env.setContentsMargins(0, 0, 0, 0)
         strip_env.setSpacing(5)
+        layout.addLayout(strip_env)
 
         self.combo_fade_curve = QComboBox()
         self.combo_fade_curve.setFixedHeight(21)
@@ -1500,7 +1514,6 @@ class WaveformPanel(QGroupBox):
         strip_env.addWidget(self.btn_zoom_out)
         strip_env.addWidget(self.btn_zoom_label)
         strip_env.addWidget(self.btn_zoom_in)
-        layout.addLayout(strip_env)
 
         self.waveform = WaveformWidget()
         layout.addWidget(self.waveform, stretch=1)
@@ -1531,26 +1544,20 @@ class WaveformPanel(QGroupBox):
         self.waveform.sections_changed.connect(self.sections_changed)
         self.waveform.view_changed.connect(self._on_waveform_view_changed)
         self.zoom_scroll.valueChanged.connect(self._on_zoom_scroll_changed)
-        self.btn_zoom_out.clicked.connect(
-            lambda: self.waveform.set_zoom(self.waveform.zoom_factor() / 1.6)
-        )
-        self.btn_zoom_in.clicked.connect(
-            lambda: self.waveform.set_zoom(self.waveform.zoom_factor() * 1.6)
-        )
+        self.btn_zoom_out.clicked.connect(self._on_zoom_out_clicked)
+        self.btn_zoom_in.clicked.connect(self._on_zoom_in_clicked)
         self.btn_zoom_label.clicked.connect(self.reset_zoom)
 
         # Top toolbar signals
         self.btn_snap_in.clicked.connect(self.snap_in_requested)
         self.btn_snap_out.clicked.connect(self.snap_out_requested)
         self.btn_reset_io.clicked.connect(self.reset_in_out_requested)
-        self.btn_mode_vol.clicked.connect(lambda: self._on_mode_pill_clicked("volume"))
-        self.btn_mode_op.clicked.connect(lambda: self._on_mode_pill_clicked("opacity"))
+        self.btn_mode_vol.clicked.connect(self._on_mode_vol_clicked)
+        self.btn_mode_op.clicked.connect(self._on_mode_op_clicked)
         self.combo_img_horizon.currentIndexChanged.connect(self._on_img_horizon_changed)
 
         self.combo_fade_curve.currentIndexChanged.connect(self._on_curve_combo_changed)
-        self.btn_reset_points.clicked.connect(
-            lambda: self.reset_envelope_points_requested.emit(self.waveform._envelope_mode)
-        )
+        self.btn_reset_points.clicked.connect(self._on_reset_points_clicked)
         self.btn_split_section.clicked.connect(self.split_section_requested)
         self.btn_break_loop.clicked.connect(self.break_loop_requested)
         self.btn_reset_sections.clicked.connect(self.reset_sections_requested)
@@ -1571,6 +1578,21 @@ class WaveformPanel(QGroupBox):
         self.btn_mode_op.setStyleSheet(
             base + "QPushButton:checked { background-color: #2b1642; color: #c084fc; border-color: #c084fc; }"
         )
+
+    def _on_zoom_out_clicked(self) -> None:
+        self.waveform.set_zoom(self.waveform.zoom_factor() / 1.6)
+
+    def _on_zoom_in_clicked(self) -> None:
+        self.waveform.set_zoom(self.waveform.zoom_factor() * 1.6)
+
+    def _on_mode_vol_clicked(self) -> None:
+        self._on_mode_pill_clicked("volume")
+
+    def _on_mode_op_clicked(self) -> None:
+        self._on_mode_pill_clicked("opacity")
+
+    def _on_reset_points_clicked(self) -> None:
+        self.reset_envelope_points_requested.emit(self.waveform._envelope_mode)
 
     def _on_mode_pill_clicked(self, mode: str) -> None:
         self.set_envelope_mode(mode, emit=True)
@@ -1697,12 +1719,12 @@ class WaveformPanel(QGroupBox):
         self.zoom_scroll.blockSignals(True)
         try:
             if zoomed:
-                max_val = max(1, int(round(max_start * 100.0)))
-                page_step = max(1, int(round(view_span * 100.0)))
+                max_val = max(1, round(max_start * 100.0))
+                page_step = max(1, round(view_span * 100.0))
                 self.zoom_scroll.setRange(0, max_val)
                 self.zoom_scroll.setPageStep(page_step)
                 self.zoom_scroll.setSingleStep(max(1, page_step // 8))
-                self.zoom_scroll.setValue(int(round(view_start * 100.0)))
+                self.zoom_scroll.setValue(round(view_start * 100.0))
             else:
                 self.zoom_scroll.setRange(0, 0)
                 self.zoom_scroll.setValue(0)

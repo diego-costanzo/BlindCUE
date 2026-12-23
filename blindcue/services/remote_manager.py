@@ -231,13 +231,20 @@ class RemoteManager(QObject):
 
     def set_pin_security(self, enabled: bool, pin: str, qr_includes_pin: bool = True) -> None:
         """Enable/disable PIN protection and push the new policy to both servers."""
-        self._pin_enabled = bool(enabled)
-        self._pin = str(pin).strip()
+        new_enabled = bool(enabled)
+        new_pin = str(pin).strip()
+        should_revoke = (new_pin != self._pin) or (new_enabled and not self._pin_enabled)
+
+        self._pin_enabled = new_enabled
+        self._pin = new_pin
         self._qr_includes_pin = bool(qr_includes_pin)
         self._osc_pin_required = self._pin_enabled
         self.web_server.set_pin_protection(self._pin_enabled, self._pin)
         self.osc_server.set_security(self._osc_pin_required, self._pin, self._osc_allowed_ips)
-        self.activity_updated.emit()
+        if should_revoke:
+            self.revoke_all_sessions()
+        else:
+            self.activity_updated.emit()
 
     def set_osc_security(self, pin_required: bool, allowed_ips: list[str] | None = None) -> None:
         """Enable/disable OSC PIN protection and set the allow-list of IPs."""

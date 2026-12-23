@@ -179,3 +179,33 @@ def test_osc_server_dispatches_bundle_and_enforces_pin_security(qt_app):
             assert not _pump_until(lambda: "127.0.0.1" in srv._authenticated_ips, timeout=0.25)
     finally:
         srv.stop()
+
+
+def test_osc_pin_never_leaks_and_revokes_on_change(qt_app):
+    """PIN non deve mai comparire in chiaro in get_last_command_info/command_received e il cambio PIN revoca le sessioni."""
+    srv = OscServer()
+    srv.set_security(pin_required=True, pin="739152", allowed_ips=["127.0.0.1"])
+
+    received: list[tuple[str, list, str]] = []
+    srv.command_received.connect(lambda a, args, ip: received.append((a, args, ip)))
+
+    # Prefixed PIN command: PIN must be stripped from status & signal
+    srv._dispatch_command("/739152/go", [], "127.0.0.1")
+    assert received == [("/go", [], "127.0.0.1")]
+    assert "739152" not in srv.get_last_command_info()
+
+    # /auth <PIN>: PIN must be redacted and host authenticated
+    srv._dispatch_command("/auth", ["739152"], "127.0.0.1")
+    assert "127.0.0.1" in srv._authenticated_ips
+    assert "739152" not in srv.get_last_command_info()
+
+    # Changing PIN must immediately revoke existing authenticated IPs
+    srv.set_security(pin_required=True, pin="998877", allowed_ips=["127.0.0.1"])
+    assert "127.0.0.1" not in srv._authenticated_ips
+
+    # Empty PIN with pin_required=True must always reject authentication
+    srv.set_security(pin_required=True, pin="", allowed_ips=["127.0.0.1"])
+    srv._dispatch_command("/auth", [""], "127.0.0.1")
+    assert "127.0.0.1" not in srv._authenticated_ips
+    srv._dispatch_command("//go", [], "127.0.0.1")
+    assert len(received) == 1

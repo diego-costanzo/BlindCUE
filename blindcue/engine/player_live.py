@@ -32,6 +32,12 @@ logger = logging.getLogger(__name__)
 _RELEASE_MARGIN_MS = 40
 
 
+def _media_status_of(player: QMediaPlayer) -> QMediaPlayer.MediaStatus | None:
+    """Safely read ``mediaStatus()`` (tolerating minimal test doubles)."""
+    getter = getattr(player, "mediaStatus", None)
+    return getter() if callable(getter) else None
+
+
 def _pause_unless_at_end(player: QMediaPlayer) -> None:
     """Pause *player*, except when it has already reached the end of the file.
 
@@ -41,7 +47,7 @@ def _pause_unless_at_end(player: QMediaPlayer) -> None:
     GIL-holding main thread on that worker while the worker waits for the GIL
     to tear down a PySide-wrapped object: a permanent freeze.
     """
-    if player.mediaStatus() != QMediaPlayer.MediaStatus.EndOfMedia:
+    if _media_status_of(player) != QMediaPlayer.MediaStatus.EndOfMedia:
         player.pause()
 
 
@@ -462,16 +468,30 @@ class LivePlayer(_BaseCuePlayer):
         self._standby_target_ms = target_ms
 
         want_url = QUrl.fromLocalFile(self._file_path)
-        if idle_player.source() != want_url:
+        cur_status = _media_status_of(idle_player)
+        if idle_player.source() != want_url or cur_status in (
+            QMediaPlayer.MediaStatus.EndOfMedia,
+            QMediaPlayer.MediaStatus.InvalidMedia,
+            QMediaPlayer.MediaStatus.NoMedia,
+        ):
             self._standby_ready = False
             self._standby_seek_pending = True
+            if idle_player.source() == want_url:
+                idle_player.setSource(QUrl())
             idle_player.setSource(want_url)
             idle_player.pause()
-        else:
+        elif cur_status is None or cur_status in (
+            QMediaPlayer.MediaStatus.LoadedMedia,
+            QMediaPlayer.MediaStatus.BufferedMedia,
+        ):
             self._standby_ready = True
             self._standby_seek_pending = False
-            idle_player.pause()
+            _pause_unless_at_end(idle_player)
             idle_player.setPosition(target_ms)
+        else:
+            self._standby_ready = False
+            self._standby_seek_pending = True
+            _pause_unless_at_end(idle_player)
 
     def _execute_jump_ms(self, target_ms: int) -> None:
         """Switch to pre-cued idle deck when parked on target, otherwise fast direct seek."""
@@ -496,7 +516,7 @@ class LivePlayer(_BaseCuePlayer):
                 self._deck_switch_cb(idle_idx)
             idle_p.play()
             active_a.setVolume(0.0)
-            active_p.pause()
+            _pause_unless_at_end(active_p)
             self._active_deck = idle_idx
             self._standby_target_ms = None
             self._apply_envelope_at(target_ms / 1000.0)
@@ -535,7 +555,14 @@ class LivePlayer(_BaseCuePlayer):
         in_idx = self._idle_deck_idx()
         in_p, in_a = self._deck_pair(in_idx)
         want_url = QUrl.fromLocalFile(self._file_path)
-        if in_p.source() != want_url:
+        in_status = _media_status_of(in_p)
+        if in_p.source() != want_url or in_status in (
+            QMediaPlayer.MediaStatus.EndOfMedia,
+            QMediaPlayer.MediaStatus.InvalidMedia,
+            QMediaPlayer.MediaStatus.NoMedia,
+        ):
+            if in_p.source() == want_url:
+                in_p.setSource(QUrl())
             in_p.setSource(want_url)
         in_p.setPosition(self._start_ms)
         in_a.setVolume(0.0)
@@ -587,8 +614,9 @@ class LivePlayer(_BaseCuePlayer):
         self._loop_xfade_active = False
         self._loop_xfade_paused_at = None
         out_a.setVolume(0.0)
-        out_p.pause()
-        out_p.setPosition(self._start_ms)
+        _pause_unless_at_end(out_p)
+        if _media_status_of(out_p) != QMediaPlayer.MediaStatus.EndOfMedia:
+            out_p.setPosition(self._start_ms)
         self._active_deck = in_idx
         self._current_loop_iteration += 1
         self._last_loop_pos_ms = self._start_ms
@@ -604,8 +632,9 @@ class LivePlayer(_BaseCuePlayer):
         self._loop_xfade_paused_at = None
         in_p, in_a = self._deck_pair(self._loop_xfade_in_deck)
         in_a.setVolume(0.0)
-        in_p.pause()
-        in_p.setPosition(self._start_ms)
+        _pause_unless_at_end(in_p)
+        if _media_status_of(in_p) != QMediaPlayer.MediaStatus.EndOfMedia:
+            in_p.setPosition(self._start_ms)
 
     def _compute_audio_gain(self, pos_sec: float) -> float:
         allow_fi, allow_fo, loop_fi, loop_fo = self._loop_fade_terms()
@@ -952,6 +981,8 @@ class LivePlayer(_BaseCuePlayer):
             self._warm_is_video = False
             self._warm_duration_sec = 0.0
             if self._standby_player is not None:
+                if self._standby_audio is not None:
+                    self._standby_audio.setVolume(0.0)
                 self._standby_player.stop()
                 self._standby_target_ms = None
                 self._standby_ready = False
@@ -962,8 +993,9 @@ class LivePlayer(_BaseCuePlayer):
                 self._standby_seek_pending = False
 
             self._cancel_loop_crossfade()
+            prev_deck = self._active_deck
             self._active_deck = 0
-            if self._deck_switch_cb is not None and self._is_video_cue:
+            if self._deck_switch_cb is not None and (self._is_video_cue or prev_deck != 0):
                 self._deck_switch_cb(0)
 
             self._file_path = file_path
@@ -1209,6 +1241,8 @@ class LivePlayer(_BaseCuePlayer):
             self._warm_duration_sec = 0.0
             self._player.stop()
             if self._standby_player is not None:
+                if self._standby_audio is not None:
+                    self._standby_audio.setVolume(0.0)
                 self._standby_player.stop()
                 self._standby_target_ms = None
                 self._standby_ready = False
@@ -1217,7 +1251,10 @@ class LivePlayer(_BaseCuePlayer):
                 self._standby_target_ms = None
                 self._standby_ready = False
                 self._standby_seek_pending = False
+            prev_deck = self._active_deck
             self._active_deck = 0
+            if self._deck_switch_cb is not None and prev_deck != 0:
+                self._deck_switch_cb(0)
             self._sections_cfg.clear()
             self._sequencer.configure([], 0.0, 0.0)
             logger.debug("[LIVE] stop()")
@@ -1344,6 +1381,8 @@ class LivePlayer(_BaseCuePlayer):
 
             def _tick() -> None:
                 nonlocal current_step
+                if self._fade_timer is not timer:
+                    return
                 current_step += 1
                 new_vol = min(target_norm, current_step * step_increment)
                 self._deck_pair()[1].setVolume(new_vol)
@@ -1384,6 +1423,8 @@ class LivePlayer(_BaseCuePlayer):
             self._fade_timer = timer
 
             def _tick() -> None:
+                if self._fade_timer is not timer:
+                    return
                 progress = min(1.0, (time.monotonic() - started) / duration_sec)
                 self._deck_pair()[1].setVolume(max(0.0, start_norm * (1.0 - progress)))
                 if progress >= 1.0:
@@ -1417,6 +1458,7 @@ class LivePlayer(_BaseCuePlayer):
             old.stop()
             old.deleteLater()
         self._level_trim = 1.0
+        self._level_ramp_clock = [0.0, None]
 
     def _apply_current_level(self) -> None:
         """Push the envelope × trim to the active deck right now.

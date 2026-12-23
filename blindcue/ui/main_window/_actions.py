@@ -7,16 +7,16 @@ operator note zone and the status line.
 
 from __future__ import annotations
 
-from ui.main_window._common import *  # noqa: F403,F401,F405
+from engine.action_cues import default_action_name, default_action_spec, describe_action
+from models.cue import ACTION_CHECKLIST, action_needs_target
+
+from ui.main_window._common import *
 from ui.main_window._common import (  # noqa: F401
-    _AutosaveWorker,
     _DEFAULT_TOP_RATIOS,
     _MEDIA_ICONS,
     ShowEngine,
+    _AutosaveWorker,
 )
-
-from engine.action_cues import default_action_name, default_action_spec, describe_action
-from models.cue import ACTION_CHECKLIST, action_needs_target
 
 
 class _ActionsMixin:

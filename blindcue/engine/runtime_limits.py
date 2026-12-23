@@ -32,7 +32,7 @@ def cpu_count() -> int:
     """Physical/logical CPU count, never below 1."""
     try:
         return max(1, os.cpu_count() or 1)
-    except Exception:
+    except OSError:
         return 1
 
 
@@ -52,7 +52,7 @@ def worker_thread_limit(profile: str | None = None, cores: int | None = None) ->
     if profile == "eco":
         return 1
     if profile == "performance":
-        return max(2, min(usable, 6))
+        return max(1, min(usable, 6))
     return max(1, min(usable, 4))
 
 

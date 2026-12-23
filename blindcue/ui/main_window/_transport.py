@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 
 from i18n import tr
@@ -45,6 +46,8 @@ def read_fade_all_sec() -> float:
     try:
         value = float(QSettings("BlindCue", "BlindCue").value(FADE_ALL_SETTINGS_KEY, FADE_ALL_DEFAULT_SEC))
     except (TypeError, ValueError):
+        value = FADE_ALL_DEFAULT_SEC
+    if not math.isfinite(value):
         value = FADE_ALL_DEFAULT_SEC
     return max(0.1, min(value, 10.0))
 
@@ -579,6 +582,7 @@ class _TransportMixin:
             sp.reset_all_layers()
         self.set_global_paused(False, silent=True)
         self.blackout_requested.emit()
+        self._live_fast_standby_row = None
         self._sync_live_view()
         self._status_label.setText("BLACKOUT — Output ripristinato a Layer 0 (Tappo)")
         logger.info("[BLACKOUT] Activated")
@@ -627,6 +631,7 @@ class _TransportMixin:
         self.set_global_paused(False, silent=True)
         self.fade_all_requested.emit(seconds)
         self._standby_on_first_stopped(first_stopped)
+        self._live_fast_standby_row = None
         self._sync_live_view()
         self._status_label.setText(f"Dissolvenza totale in {seconds:.1f} s")
         logger.info("[FADE ALL] %.2fs", seconds)
@@ -646,6 +651,7 @@ class _TransportMixin:
         if getattr(self, "_output_b", None) is not None:
             self._output_b.panic_blackout()
         self._standby_on_first_stopped(first_stopped)
+        self._live_fast_standby_row = None
         self._sync_live_view()
         self._status_label.setText("🚨 PANIC (0ms) — STOP TOTALE ESEGUITO")
         logger.warning("[PANIC] Executed hard stop all layers")

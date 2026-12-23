@@ -796,6 +796,7 @@ class LiveStatusPanel(QGroupBox):
             row.setContentsMargins(0, 0, 0, 0)
             row.setSpacing(6)
             row.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+            target_layout.addLayout(row)
             bar = _LiveLayerBar(layer, label=layer_desc)
             bar.seek_requested.connect(self.layer_seek_requested.emit)
             bar.play_pause_requested.connect(self.layer_play_pause_clicked.emit)
@@ -857,7 +858,6 @@ class LiveStatusPanel(QGroupBox):
             row.addWidget(btn_back10)
             row.addWidget(btn_pp)
             row.addWidget(btn)
-            target_layout.addLayout(row)
             self._layer_labels[layer] = bar
             self._jump_back_buttons[layer] = btn_back10
             self._play_pause_buttons[layer] = btn_pp
@@ -868,7 +868,7 @@ class LiveStatusPanel(QGroupBox):
             _build_layer_row(layout, layer, layer)
 
         # Output B: runtime layers 4-6, shown only in "two independent outputs" mode
-        self._dual_container = QWidget()
+        self._dual_container = QWidget(self)
         dual_layout = QVBoxLayout(self._dual_container)
         dual_layout.setContentsMargins(0, 4, 0, 0)
         dual_layout.setSpacing(6)

@@ -131,6 +131,30 @@ def test_fmt_clock():
     assert fmt_clock(59.9) == "00:59"
     assert fmt_clock(600.0) == "10:00"
     assert fmt_clock(3725.0) == "1:02:05"
+    assert fmt_clock(float("nan")) == "00:00"
+    assert fmt_clock(float("inf")) == "00:00"
+
+
+def test_clocks_guard_nonfinite_and_pre_seek_position():
+    clocks = LiveClocks()
+    clocks.start(1, 10, timed=True, duration=float("inf"))
+    clocks.progress(1, 0.0, start=10.0, end=20.0)
+    t = clocks.cue_time(10)
+    assert t is not None
+    assert t.elapsed == 0.0
+    assert t.remaining == 10.0  # bounded by cue span even while pos < in_point
+
+    clocks.progress(1, float("nan"), start=float("nan"), end=float("inf"))
+    t2 = clocks.cue_time(10)
+    assert t2 is not None and short_time_text(t2) == "00:00"
+
+    # Promoting a waiting cue into _layers must drop its stale entry from _waits
+    clocks.start(2, 20, timed=True)
+    clocks.phase(2, 21, PHASE_PRE, 0.5, 2.0)
+    clocks._layers.pop(2, None)
+    clocks.phase(2, 21, PHASE_PRE, 1.0, 2.0)
+    assert 2 not in clocks._waits
+    assert clocks.cue_time(21) is not None and clocks.cue_time(21).remaining == 1.0
 
 
 # ── Director window ──────────────────────────────────────────────────
@@ -219,6 +243,7 @@ def test_no_warning_when_a_cascade_group_goes_on_by_itself(window):
     grp = Cue(name="g", media_type=MediaType.GROUP, file_path="", cue_id=8100)
     grp.group_mode = GroupMode.SEQUENCE.value
     window._cues[0].parent_id = 8100
+    window._cues[1].parent_id = 8100
     window._cues.insert(0, grp)
     window._refresh_cue_list(keep_selection=False)
     _on_air(window, 1, 57.0, 60.0)                # the child ends in 3 s, the group goes on

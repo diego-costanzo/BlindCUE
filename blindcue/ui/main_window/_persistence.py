@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 from models.output_config import OutputConfig
 
 from ui.main_window._common import *
@@ -119,7 +121,11 @@ class _PersistenceMixin:
                     self._cues.append(cue)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("[RECOVERY] Error recovering cue: %s", exc)
-            self._current_index = recovery.get("current_cue_index", -1)
+            raw_idx = recovery.get("current_cue_index", -1)
+            try:
+                self._current_index = int(raw_idx)
+            except (TypeError, ValueError):
+                self._current_index = -1
             self._live_resume_id = None
             self._played_ids.clear()
             self._released_groups.clear()  # cue ids repeat between shows
@@ -135,12 +141,16 @@ class _PersistenceMixin:
             else:
                 self._on_reset_layer0()
             surfaces_raw = rec_settings.get("surfaces") if isinstance(rec_settings, dict) else None
-            if surfaces_raw:
-                try:
-                    self._surfaces = [SurfaceDefinition.from_dict(d) for d in surfaces_raw]
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("[RECOVERY] Error restoring surfaces: %s", exc)
-                    self._surfaces = [create_default_surface()]
+            if isinstance(surfaces_raw, list) and surfaces_raw:
+                parsed_surfaces: list[SurfaceDefinition] = []
+                for d in surfaces_raw:
+                    if not isinstance(d, dict):
+                        continue
+                    try:
+                        parsed_surfaces.append(SurfaceDefinition.from_dict(d))
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("[RECOVERY] Error restoring surface: %s", exc)
+                self._surfaces = parsed_surfaces or [create_default_surface()]
             else:
                 self._surfaces = [create_default_surface()]
             self._output.set_surfaces(self._surfaces)
@@ -342,8 +352,16 @@ class _PersistenceMixin:
                 self._on_reset_layer0()
 
             surfaces_raw = settings.get("surfaces") if isinstance(settings, dict) else None
-            if surfaces_raw:
-                self._surfaces = [SurfaceDefinition.from_dict(d) for d in surfaces_raw]
+            if isinstance(surfaces_raw, list) and surfaces_raw:
+                parsed_surfaces: list[SurfaceDefinition] = []
+                for d in surfaces_raw:
+                    if not isinstance(d, dict):
+                        continue
+                    try:
+                        parsed_surfaces.append(SurfaceDefinition.from_dict(d))
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("[PROJECT] Error restoring surface: %s", exc)
+                self._surfaces = parsed_surfaces or [create_default_surface()]
             else:
                 self._surfaces = [create_default_surface()]
             self._output.set_surfaces(self._surfaces)
@@ -363,7 +381,7 @@ class _PersistenceMixin:
             self._status_label.setText(f"Caricato: {Path(file_path).name} ({len(cues)} cue)")
             missing = [
                 c.name for c in cues
-                if c.media_type != MediaType.GROUP
+                if c.media_type.has_file
                 and c.file_path
                 and not os.path.isfile(c.file_path)
             ]
@@ -627,12 +645,17 @@ class _PersistenceMixin:
                 event.ignore()
                 return
 
+        cancel_analyzers = getattr(self, "_cancel_active_analyzers", None)
+        if callable(cancel_analyzers):
+            cancel_analyzers()
         app = QApplication.instance()
         if app is not None:
             app.removeEventFilter(self)
             for sig in (app.focusWindowChanged, app.applicationStateChanged):
                 try:
-                    sig.disconnect(self._schedule_focus_check)
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", RuntimeWarning)
+                        sig.disconnect(self._schedule_focus_check)
                 except (RuntimeError, TypeError):
                     pass
         # Stop the periodic autosave, flush any debounced GO autosave, and wait

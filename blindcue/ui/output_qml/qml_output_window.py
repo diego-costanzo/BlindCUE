@@ -12,6 +12,7 @@ zero-copy ``QMediaPlayer`` integration.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import time
 from collections import OrderedDict
@@ -93,6 +94,28 @@ def _ensure_qml_types_registered() -> None:
         _QML_TYPES_REGISTERED = True
 
 
+def _safe_duration(value: float) -> float:
+    """Return a finite non-negative duration in seconds (0.0 for NaN/Inf/<=0)."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(v) or v <= 0.0:
+        return 0.0
+    return v
+
+
+def _safe_opacity(value: float, default: float = 1.0) -> float:
+    """Return a finite opacity clamped to [0.0, 1.0]."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        v = default
+    if not math.isfinite(v):
+        v = default
+    return max(0.0, min(1.0, v))
+
+
 class QmlOutputWindow(QQuickView):
     """GPU Zero-Copy Qt Quick output window, drop-in compatible with OutputWindow."""
 
@@ -110,6 +133,7 @@ class QmlOutputWindow(QQuickView):
 
         self._layer0_path: str = fallback_image or str(_DEFAULT_LOGO)
         self._layer0_custom_image: QImage | None = None
+        self._layer0_loaded_max_edge: int = 0
         self._layer0_pattern_cache: tuple[int, int, float, str, QImage] | None = None
         self._panic_black: bool = False
 
@@ -132,6 +156,7 @@ class QmlOutputWindow(QQuickView):
         self._video_fade_timers: dict[int, QTimer] = {}
         self._layer_fade_timers: dict[int, QTimer] = {}
         self._deck_swap_timers: dict[int, QTimer] = {}
+        self._deck_dissolve_active: set[int] = set()
         self._xfade_timers: dict[int, QTimer] = {}
         self._master_fade_timers: dict[int, QTimer] = {}
         self._master_fade_clocks: dict[int, list[float | None]] = {}
@@ -156,7 +181,7 @@ class QmlOutputWindow(QQuickView):
         for layer, lbridge in self._layer_bridges.items():
             ctx.setContextProperty(f"layer{layer}Bridge", lbridge)
 
-        self.sceneGraphInitialized.connect(
+        self._rhi_conn = self.sceneGraphInitialized.connect(
             self._update_rhi_flag,
             Qt.ConnectionType.QueuedConnection,
         )
@@ -234,6 +259,28 @@ class QmlOutputWindow(QQuickView):
             except (RuntimeError, TypeError):
                 pass
             old_timer.deleteLater()
+
+    def _stop_deck_swap(self, layer: int) -> None:
+        self._stop_timer_entry(self._deck_swap_timers, layer)
+        self._deck_dissolve_active.discard(layer)
+
+    def _clear_video_sinks(self, layer: int) -> None:
+        """Release any GPU/DMA-BUF QVideoFrame held by the layer's video sinks."""
+        for sink_map in (self._video_sinks, self._secondary_video_sinks):
+            sink = sink_map.get(layer)
+            if sink is not None:
+                try:
+                    sink.setVideoFrame(QVideoFrame())
+                except RuntimeError:
+                    pass
+
+    @staticmethod
+    def _is_valid_screen(screen: QScreen | None) -> bool:
+        if screen is None:
+            return False
+        if isinstance(screen, QScreen):
+            return shiboken6.isValid(screen) and screen in QGuiApplication.screens()
+        return True
 
     def _cancel_fallback_timer(self) -> None:
         """Cancel any pending Layer 0 fallback transition so new media is never wiped."""
@@ -320,25 +367,26 @@ class QmlOutputWindow(QQuickView):
         if is_default_tappo_path(target_path):
             self._layer0_path = str(_DEFAULT_LOGO)
             self._layer0_custom_image = None
+            self._layer0_loaded_max_edge = 0
             return True
 
         if not os.path.isfile(target_path):
             logger.warning("[OUTPUT-QML] Layer 0 image not found: %s – using black", target_path)
             self._layer0_custom_image = None
+            self._layer0_loaded_max_edge = 0
             self._bridge.set_layer0_url("")
             return False
 
         cw, ch = self._canvas_size()
-        img = load_scaled_qimage(
-            target_path,
-            stage_image_max_edge(cw, ch, dpr=self.devicePixelRatioF()),
-        )
+        max_edge = stage_image_max_edge(cw, ch, dpr=self.devicePixelRatioF())
+        img = load_scaled_qimage(target_path, max_edge)
         if img.isNull():
             logger.warning("[OUTPUT-QML] Layer 0 image could not be loaded: %s", target_path)
             return False
 
         self._layer0_path = target_path
         self._layer0_custom_image = img
+        self._layer0_loaded_max_edge = max_edge
         return True
 
     def _fit_layer0(self) -> None:
@@ -358,6 +406,12 @@ class QmlOutputWindow(QQuickView):
             self._bridge.set_layer0_fill_mode(IMAGE_FILL_STRETCH)
             self._bridge.set_layer0_url(url)
         elif self._layer0_custom_image is not None and not self._layer0_custom_image.isNull():
+            needed_edge = stage_image_max_edge(w, h, dpr=self.devicePixelRatioF())
+            if needed_edge > self._layer0_loaded_max_edge and os.path.isfile(self._layer0_path):
+                hi_img = load_scaled_qimage(self._layer0_path, needed_edge)
+                if not hi_img.isNull():
+                    self._layer0_custom_image = hi_img
+                    self._layer0_loaded_max_edge = needed_edge
             url = self._provider.set_image("layer0", self._layer0_custom_image)
             self._bridge.set_layer0_fill_mode(IMAGE_FILL_PRESERVE_ASPECT_FIT)
             self._bridge.set_layer0_url(url)
@@ -400,10 +454,11 @@ class QmlOutputWindow(QQuickView):
         """Restore Layer 0 (Tappo) with optional micro-fade, guarded against races."""
         self._cancel_fallback_timer()
         self._panic_black = False
+        dur = _safe_duration(fade_duration_sec)
         visible_videos = [layer for layer, vis in self._video_visible.items() if vis]
         visible_images = [layer for layer, vis in self._image_visible.items() if vis]
         has_media = bool(visible_videos) or bool(visible_images)
-        if not has_media or fade_duration_sec <= 0:
+        if not has_media or dur <= 0.0:
             self.clear_all_layers()
             self._bridge.set_layer0_visible(True)
             logger.info("[OUTPUT-QML] Fallback (Layer 0 Tappo) restored immediately")
@@ -424,16 +479,16 @@ class QmlOutputWindow(QQuickView):
                 return
             self.clear_all_layers()
             self._bridge.set_layer0_visible(True)
-            logger.info("[OUTPUT-QML] Fallback (Layer 0 Tappo) restored after %.2fs fade", fade_duration_sec)
+            logger.info("[OUTPUT-QML] Fallback (Layer 0 Tappo) restored after %.2fs fade", dur)
             if callback:
                 callback()
 
         for layer in visible_videos:
-            self.fade_out_video(duration_sec=fade_duration_sec, layer=layer)
+            self.fade_out_video(duration_sec=dur, layer=layer)
         for layer in visible_images:
-            self.fade_out_layer(layer, duration_sec=fade_duration_sec)
+            self.fade_out_layer(layer, duration_sec=dur)
         timer.timeout.connect(_finish)
-        timer.start(int(fade_duration_sec * 1000) + 15)
+        timer.start(int(dur * 1000) + 15)
 
     def panic_blackout(self) -> None:
         """0ms hard stop across all visual layers: pure Black if L0 is default grid, else Custom Tappo."""
@@ -441,7 +496,7 @@ class QmlOutputWindow(QQuickView):
         for layer in (1, 2, 3):
             self._stop_timer_entry(self._video_fade_timers, layer)
             self._stop_timer_entry(self._layer_fade_timers, layer)
-            self._stop_timer_entry(self._deck_swap_timers, layer)
+            self._stop_deck_swap(layer)
             self._stop_timer_entry(self._xfade_timers, layer)
             self._stop_timer_entry(self._master_fade_timers, layer)
         self._master_fade_clocks.clear()
@@ -488,7 +543,7 @@ class QmlOutputWindow(QQuickView):
         target = self._normalize_layer(layer)
         self._panic_black = False
         self._stop_timer_entry(self._video_fade_timers, target)
-        self._stop_timer_entry(self._deck_swap_timers, target)
+        self._stop_deck_swap(target)
         self._active_video_deck[target] = 0
         self._video_visible[target] = True
         self._clear_image_state(target)
@@ -517,8 +572,9 @@ class QmlOutputWindow(QQuickView):
         """Hide video decks on *layer*, reset master if empty, and restore Layer 0 if idle."""
         target = self._normalize_layer(layer)
         self._stop_timer_entry(self._video_fade_timers, target)
-        self._stop_timer_entry(self._deck_swap_timers, target)
+        self._stop_deck_swap(target)
         self._video_visible[target] = False
+        self._video_layouts.pop(target, None)
         self._active_video_deck[target] = 0
 
         lbridge = self._layer_bridges[target]
@@ -529,6 +585,7 @@ class QmlOutputWindow(QQuickView):
         lbridge.set_deck1_z(1)
         lbridge.set_deck0_opacity(1.0)
         lbridge.set_deck1_opacity(1.0)
+        self._clear_video_sinks(target)
 
         self._reset_master_if_empty(target)
         self._update_tappo_visibility()
@@ -579,6 +636,8 @@ class QmlOutputWindow(QQuickView):
         aspect_ratio: str | None = None,
         surface_id: str | None = None,
         rotation: float = 0.0,
+        *,
+        _preserve_active_opacity: bool = False,
     ) -> None:
         """Compute full frame/crop/rotation geometry via ``compute_media_frame_geometry`` and update bridge."""
         target = self._normalize_layer(layer)
@@ -586,7 +645,7 @@ class QmlOutputWindow(QQuickView):
         self._layer_surfaces[target] = surf_id
         surf = self.get_surface(surf_id)
 
-        op = max(0.0, min(1.0, float(opacity)))
+        op = _safe_opacity(opacity)
         self._video_layouts[target] = {
             "scale": scale,
             "crop": crop,
@@ -599,9 +658,12 @@ class QmlOutputWindow(QQuickView):
         }
 
         win_w, win_h = self._canvas_size()
-        nat = self._video_sinks[target].videoSize()
+        active_deck = self._active_video_deck.get(target, 0)
+        primary_sink = self._secondary_video_sinks[target] if active_deck == 1 else self._video_sinks[target]
+        fallback_sink = self._video_sinks[target] if active_deck == 1 else self._secondary_video_sinks[target]
+        nat = primary_sink.videoSize()
         if not nat.isValid() or nat.width() <= 0 or nat.height() <= 0:
-            nat = self._secondary_video_sinks[target].videoSize()
+            nat = fallback_sink.videoSize()
         nat_w = float(nat.width()) if (nat.isValid() and nat.width() > 0) else float(win_w)
         nat_h = float(nat.height()) if (nat.isValid() and nat.height() > 0) else float(win_h)
 
@@ -633,6 +695,10 @@ class QmlOutputWindow(QQuickView):
         lbridge.set_homography_matrix(homography)
         self._apply_surface_mask(target, surf, geom.vis_w, geom.vis_h)
         lbridge.set_video_stretch(parse_aspect_ratio(aspect_ratio) is not None)
+        if target in self._deck_dissolve_active:
+            return
+        if _preserve_active_opacity and target in self._video_fade_timers:
+            return
         lbridge.set_deck0_opacity(op)
         lbridge.set_deck1_opacity(op)
 
@@ -641,15 +707,16 @@ class QmlOutputWindow(QQuickView):
         if self._video_visible.get(target, False) and target in self._video_layouts:
             cfg = self._video_layouts[target]
             self.update_video_layout(
-                scale=cfg["scale"],
-                crop=cfg["crop"],
-                pos_x=cfg["pos_x"],
-                pos_y=cfg["pos_y"],
-                opacity=cfg["opacity"],
+                scale=cfg.get("scale", 1.0),
+                crop=cfg.get("crop"),
+                pos_x=cfg.get("pos_x", 0.0),
+                pos_y=cfg.get("pos_y", 0.0),
+                opacity=cfg.get("opacity", 1.0),
                 layer=target,
                 aspect_ratio=cfg.get("aspect_ratio"),
                 surface_id=cfg.get("surface_id"),
                 rotation=cfg.get("rotation", 0.0),
+                _preserve_active_opacity=True,
             )
 
     def activate_video_deck(self, layer: int, deck_idx: int, crossfade_sec: float = 0.0) -> None:
@@ -663,28 +730,34 @@ class QmlOutputWindow(QQuickView):
         target = self._normalize_layer(layer)
         deck = 1 if deck_idx == 1 else 0
         old_deck = 0 if deck == 1 else 1
-        self._stop_timer_entry(self._deck_swap_timers, target)
+        xfade = _safe_duration(crossfade_sec)
+        self._stop_deck_swap(target)
 
         lbridge = self._layer_bridges[target]
         old_was_visible = lbridge.is_deck_visible(old_deck)
-        op = max(
-            0.0,
-            min(
-                1.0,
-                float(self._video_layouts.get(target, {}).get("opacity", lbridge.get_deck_opacity(old_deck))),
-            ),
+        if not self._video_visible.get(target, False) and not old_was_visible:
+            self._active_video_deck[target] = deck
+            lbridge.set_deck_z(deck, 2)
+            lbridge.set_deck_z(old_deck, 1)
+            lbridge.set_deck0_visible(False)
+            lbridge.set_deck1_visible(False)
+            return
+        op = _safe_opacity(
+            self._video_layouts.get(target, {}).get("opacity", lbridge.get_deck_opacity(old_deck)),
         )
 
-        if old_was_visible and crossfade_sec > 0.0:
+        if old_was_visible and xfade > 0.0:
             lbridge.set_deck_opacity(old_deck, op)
             lbridge.set_deck_opacity(deck, 0.0)
             lbridge.set_deck_z(deck, 2)
             lbridge.set_deck_z(old_deck, 1)
             lbridge.set_deck_visible(deck, True)
             self._active_video_deck[target] = deck
+            self._deck_dissolve_active.add(target)
+            self._reapply_video_layout(target)
 
             start_t = time.monotonic()
-            dur = max(0.05, float(crossfade_sec))
+            dur = max(0.05, xfade)
             timer = QTimer(self)
             self._deck_swap_timers[target] = timer
 
@@ -696,33 +769,33 @@ class QmlOutputWindow(QQuickView):
                 d_sec: float = dur,
             ) -> None:
                 if self._active_video_deck.get(l_idx) != act_d:
-                    self._stop_timer_entry(self._deck_swap_timers, l_idx)
+                    self._stop_deck_swap(l_idx)
                     return
                 u = min(1.0, (time.monotonic() - t0) / d_sec)
                 _, w_in = scurve_dissolve(u)
-                cur_op = max(
-                    0.0,
-                    min(
-                        1.0,
-                        float(self._video_layouts.get(l_idx, {}).get("opacity", op)),
-                    ),
+                cur_op = _safe_opacity(
+                    self._video_layouts.get(l_idx, {}).get("opacity", op),
                 )
                 lb = self._layer_bridges[l_idx]
                 lb.set_deck_opacity(old_d, cur_op)
                 lb.set_deck_opacity(act_d, cur_op * w_in)
                 if u >= 1.0:
-                    self._stop_timer_entry(self._deck_swap_timers, l_idx)
+                    self._stop_deck_swap(l_idx)
                     lb.set_deck_visible(old_d, False)
 
             timer.timeout.connect(_step_dissolve)
             timer.start(33)
             return
 
-        lbridge.set_deck_opacity(deck, op)
+        if target not in self._video_fade_timers:
+            lbridge.set_deck_opacity(deck, op)
+        else:
+            lbridge.set_deck_opacity(deck, lbridge.get_deck_opacity(old_deck))
         lbridge.set_deck_z(deck, 2)
         lbridge.set_deck_z(old_deck, 1)
         lbridge.set_deck_visible(deck, True)
         self._active_video_deck[target] = deck
+        self._reapply_video_layout(target)
 
         if old_was_visible:
             timer = QTimer(self)
@@ -733,8 +806,11 @@ class QmlOutputWindow(QQuickView):
                 old_d: int = old_deck,
                 act_d: int = deck,
                 l_idx: int = target,
+                t_ref: QTimer = timer,
             ) -> None:
-                self._deck_swap_timers.pop(l_idx, None)
+                if self._deck_swap_timers.get(l_idx) is t_ref:
+                    self._deck_swap_timers.pop(l_idx, None)
+                t_ref.deleteLater()
                 if self._active_video_deck.get(l_idx) == act_d:
                     self._layer_bridges[l_idx].set_deck_visible(old_d, False)
 
@@ -746,7 +822,7 @@ class QmlOutputWindow(QQuickView):
     def set_layer_opacity(self, layer: int, opacity: float) -> None:
         """Set live visual cue opacity (0.0–1.0) on active image or video item for *layer*."""
         target = self._normalize_layer(layer)
-        op = max(0.0, min(1.0, float(opacity)))
+        op = _safe_opacity(opacity)
         if self._image_visible.get(target, False):
             if target in self._image_layouts:
                 self._image_layouts[target]["opacity"] = op
@@ -755,7 +831,11 @@ class QmlOutputWindow(QQuickView):
             self._video_layouts[target]["opacity"] = op
         if self._video_visible.get(target, False):
             active_deck = self._active_video_deck.get(target, 0)
-            self._layer_bridges[target].set_deck_opacity(active_deck, op)
+            if target in self._deck_dissolve_active:
+                old_deck = 0 if active_deck == 1 else 1
+                self._layer_bridges[target].set_deck_opacity(old_deck, op)
+            else:
+                self._layer_bridges[target].set_deck_opacity(active_deck, op)
 
     def fade_in_video(
         self,
@@ -767,9 +847,10 @@ class QmlOutputWindow(QQuickView):
         target = self._normalize_layer(layer)
         self._stop_timer_entry(self._video_fade_timers, target)
 
-        target_op = max(0.0, min(1.0, float(target_opacity)))
+        dur = _safe_duration(duration_sec)
+        target_op = _safe_opacity(target_opacity)
         lbridge = self._layer_bridges[target]
-        if duration_sec <= 0:
+        if dur <= 0.0:
             active_deck = self._active_video_deck.get(target, 0)
             lbridge.set_deck_opacity(active_deck, target_op)
             if target in self._video_layouts:
@@ -783,7 +864,7 @@ class QmlOutputWindow(QQuickView):
         self._video_fade_timers[target] = timer
 
         def _step() -> None:
-            progress = min(1.0, (time.monotonic() - start_t) / duration_sec)
+            progress = min(1.0, (time.monotonic() - start_t) / dur)
             op = ramp_value(0.0, target_op, progress, "linear")
             active_deck = self._active_video_deck.get(target, 0)
             lbridge.set_deck_opacity(active_deck, op)
@@ -806,7 +887,8 @@ class QmlOutputWindow(QQuickView):
         target = self._normalize_layer(layer)
         self._stop_timer_entry(self._video_fade_timers, target)
 
-        if not self._video_visible.get(target, False) or duration_sec <= 0:
+        dur = _safe_duration(duration_sec)
+        if not self._video_visible.get(target, False) or dur <= 0.0:
             self.hide_video_widget(layer=target)
             if callback:
                 callback()
@@ -820,7 +902,7 @@ class QmlOutputWindow(QQuickView):
         self._video_fade_timers[target] = timer
 
         def _step() -> None:
-            progress = min(1.0, (time.monotonic() - start_t) / duration_sec)
+            progress = min(1.0, (time.monotonic() - start_t) / dur)
             op = ramp_value(start_op, 0.0, progress, "linear")
             active_deck = self._active_video_deck.get(target, 0)
             lbridge.set_deck_opacity(active_deck, op)
@@ -841,7 +923,7 @@ class QmlOutputWindow(QQuickView):
         return lbridge.masterOpacity if lbridge is not None else 1.0
 
     def _set_layer_master(self, layer: int, opacity: float) -> None:
-        op = max(0.0, min(1.0, float(opacity)))
+        op = _safe_opacity(opacity)
         if layer in self._layer_bridges:
             self._layer_master[layer] = op
             self._layer_bridges[layer].set_master_opacity(op)
@@ -870,8 +952,9 @@ class QmlOutputWindow(QQuickView):
         self._stop_timer_entry(self._master_fade_timers, layer)
         self._master_fade_clocks.pop(layer, None)
         start = self.layer_master_opacity(layer)
-        end = max(0.0, min(1.0, float(target)))
-        if duration_sec <= 0 or abs(end - start) < 1e-3:
+        end = _safe_opacity(target)
+        dur = _safe_duration(duration_sec)
+        if dur <= 0.0 or abs(end - start) < 1e-3:
             self._set_layer_master(layer, end)
             return
 
@@ -888,7 +971,7 @@ class QmlOutputWindow(QQuickView):
             start_t = clock[0]
             if start_t is None:
                 return
-            progress = min(1.0, (time.monotonic() - start_t) / duration_sec)
+            progress = min(1.0, (time.monotonic() - start_t) / dur)
             self._set_layer_master(layer, ramp_value(start, end, progress, curve))
             if progress >= 1.0:
                 self._stop_timer_entry(self._master_fade_timers, layer)
@@ -944,6 +1027,7 @@ class QmlOutputWindow(QQuickView):
         rotation: float = 0.0,
         mask_polygon: list[list[float]] | None = None,
         mask_feather: float = 0.0,
+        loaded_max_edge: int = 0,
     ) -> None:
         """Composite *image* onto *layer* via BlindCueImageProvider with GPU crop/scale/rotation."""
         self._cancel_fallback_timer()
@@ -953,10 +1037,11 @@ class QmlOutputWindow(QQuickView):
         self._layer_surfaces[target] = surf_id
         surf = self.get_surface(surf_id)
 
-        clamped_op = max(0.0, min(1.0, float(opacity)))
+        clamped_op = _safe_opacity(opacity)
         self._image_layouts[target] = {
             "image": image,
             "file_path": file_path,
+            "loaded_max_edge": loaded_max_edge,
             "opacity": clamped_op,
             "crop": crop,
             "scale": scale,
@@ -988,10 +1073,10 @@ class QmlOutputWindow(QQuickView):
                 or crop.get("x", 0.0) > 0.0001
                 or crop.get("y", 0.0) > 0.0001
             ):
-                cw = max(1, round(image.width() * crop.get("w", 1.0)))
-                ch = max(1, round(image.height() * crop.get("h", 1.0)))
                 cx = max(0, min(image.width() - 1, round(image.width() * crop.get("x", 0.0))))
                 cy = max(0, min(image.height() - 1, round(image.height() * crop.get("y", 0.0))))
+                cw = max(1, min(round(image.width() * crop.get("w", 1.0)), image.width() - cx))
+                ch = max(1, min(round(image.height() * crop.get("h", 1.0)), image.height() - cy))
                 eff_img = image.copy(cx, cy, cw, ch)
 
             vis_iw = max(1, round(geom.vis_w))
@@ -1045,13 +1130,22 @@ class QmlOutputWindow(QQuickView):
 
         self._stop_timer_entry(self._layer_fade_timers, target)
         self._stop_timer_entry(self._video_fade_timers, target)
-        self._stop_timer_entry(self._deck_swap_timers, target)
+        self._stop_deck_swap(target)
+        was_video = self._video_visible.get(target, False)
         self._video_visible[target] = False
+        self._video_layouts.pop(target, None)
+        self._active_video_deck[target] = 0
 
         lbridge = self._layer_bridges[target]
         lbridge.set_video_visible(False)
         lbridge.set_deck0_visible(False)
         lbridge.set_deck1_visible(False)
+        lbridge.set_deck0_z(2)
+        lbridge.set_deck1_z(1)
+        lbridge.set_deck0_opacity(1.0)
+        lbridge.set_deck1_opacity(1.0)
+        if was_video:
+            self._clear_video_sinks(target)
 
         url = self._provider.set_image(f"img_L{target}", display_img)
         lbridge.apply_geometry(
@@ -1075,16 +1169,52 @@ class QmlOutputWindow(QQuickView):
         self._image_visible[target] = True
         self._update_tappo_visibility()
 
+    def _load_cached_image(self, file_path: str, max_edge: int) -> QImage:
+        """Load *file_path* scaled to *max_edge* using the bounded 16-entry LRU cache."""
+        try:
+            st = os.stat(file_path)
+            img_key = (file_path, st.st_mtime_ns, st.st_size, max_edge)
+        except OSError:
+            img_key = (file_path, 0, 0, max_edge)
+
+        img = self._image_cache.get(img_key)
+        if img is not None and not img.isNull():
+            self._image_cache.move_to_end(img_key)
+            return img
+
+        img = load_scaled_qimage(file_path, max_edge)
+        if not img.isNull():
+            self._image_cache[img_key] = img
+            while len(self._image_cache) > 16:
+                self._image_cache.popitem(last=False)
+        return img
+
     def _reapply_image_layout(self, layer: int) -> None:
         target = self._normalize_layer(layer)
         if self._image_visible.get(target, False) and target in self._image_layouts:
             cfg = self._image_layouts[target]
             img = cfg.get("image")
+            file_path = cfg.get("file_path")
+            loaded_max_edge = int(cfg.get("loaded_max_edge", 0) or 0)
+            if file_path and os.path.isfile(file_path):
+                cw, ch = self._canvas_size()
+                needed_edge = stage_image_max_edge(
+                    cw,
+                    ch,
+                    scale=cfg["scale"],
+                    crop=cfg["crop"],
+                    dpr=self.devicePixelRatioF(),
+                )
+                if needed_edge > loaded_max_edge:
+                    hi_img = self._load_cached_image(file_path, needed_edge)
+                    if not hi_img.isNull():
+                        img = hi_img
+                        loaded_max_edge = needed_edge
             if isinstance(img, QImage) and not img.isNull():
                 self._apply_image_to_layer(
                     target,
                     img,
-                    file_path=cfg.get("file_path"),
+                    file_path=file_path,
                     opacity=cfg["opacity"],
                     crop=cfg["crop"],
                     scale=cfg["scale"],
@@ -1095,6 +1225,7 @@ class QmlOutputWindow(QQuickView):
                     rotation=cfg.get("rotation", 0.0),
                     mask_polygon=cfg.get("mask_polygon"),
                     mask_feather=cfg.get("mask_feather", 0.0),
+                    loaded_max_edge=loaded_max_edge,
                 )
 
     def update_image_layout(
@@ -1131,17 +1262,20 @@ class QmlOutputWindow(QQuickView):
             return False
         if file_path is not None and cfg.get("file_path") != file_path:
             return False
-        if mask_polygon and len(mask_polygon) >= 3:
+        if (mask_polygon and len(mask_polygon) >= 3) or (
+            cfg.get("mask_polygon") and len(cfg["mask_polygon"]) >= 3
+        ):
             return False
 
         surf_id = surface_id or self._layer_surfaces.get(target, DEFAULT_SURFACE_ID)
         self._layer_surfaces[target] = surf_id
         surf = self.get_surface(surf_id)
-        clamped_op = max(0.0, min(1.0, float(opacity)))
+        clamped_op = _safe_opacity(opacity)
 
         self._image_layouts[target] = {
             "image": img,
             "file_path": cfg.get("file_path"),
+            "loaded_max_edge": cfg.get("loaded_max_edge", 0),
             "opacity": clamped_op,
             "crop": crop,
             "scale": scale,
@@ -1213,23 +1347,10 @@ class QmlOutputWindow(QQuickView):
                 crop=crop,
                 dpr=self.devicePixelRatioF(),
             )
-            try:
-                st = os.stat(file_path)
-                img_key = (file_path, st.st_mtime_ns, st.st_size, max_edge)
-            except OSError:
-                img_key = (file_path, 0, 0, max_edge)
-
-            img = self._image_cache.get(img_key)
-            if img is not None and not img.isNull():
-                self._image_cache.move_to_end(img_key)
-            else:
-                img = load_scaled_qimage(file_path, max_edge)
-                if img.isNull():
-                    logger.warning("[OUTPUT-QML] Failed to decode image: %s", file_path)
-                    return
-                self._image_cache[img_key] = img
-                while len(self._image_cache) > 16:
-                    self._image_cache.popitem(last=False)
+            img = self._load_cached_image(file_path, max_edge)
+            if img.isNull():
+                logger.warning("[OUTPUT-QML] Failed to decode image: %s", file_path)
+                return
 
             self._apply_image_to_layer(
                 layer,
@@ -1245,6 +1366,7 @@ class QmlOutputWindow(QQuickView):
                 rotation=rotation,
                 mask_polygon=mask_polygon,
                 mask_feather=mask_feather,
+                loaded_max_edge=max_edge,
             )
             logger.info(
                 "[OUTPUT-QML] Displayed image on Layer %d: %s (surf=%s, scale=%.2f, op=%.2f, rot=%.1f, mask=%d)",
@@ -1296,7 +1418,7 @@ class QmlOutputWindow(QQuickView):
         try:
             if frame_image is None or frame_image.isNull():
                 return
-            clamped_op = max(0.0, min(1.0, float(opacity)))
+            clamped_op = _safe_opacity(opacity)
             url = self._provider.set_image("countdown", frame_image)
             self._bridge.set_countdown_opacity(clamped_op)
             self._bridge.set_countdown_url(url)
@@ -1320,9 +1442,10 @@ class QmlOutputWindow(QQuickView):
         """Smoothly fade in static image on *layer* from 0.0 to *target_opacity*."""
         target = self._normalize_layer(layer)
         self._stop_timer_entry(self._layer_fade_timers, target)
-        target_op = max(0.0, min(1.0, float(target_opacity)))
+        dur = _safe_duration(duration_sec)
+        target_op = _safe_opacity(target_opacity)
         lbridge = self._layer_bridges[target]
-        if not self._image_visible.get(target, False) or duration_sec <= 0:
+        if not self._image_visible.get(target, False) or dur <= 0.0:
             if self._image_visible.get(target, False):
                 lbridge.set_image_opacity(target_op)
                 if target in self._image_layouts:
@@ -1336,7 +1459,7 @@ class QmlOutputWindow(QQuickView):
         self._layer_fade_timers[target] = timer
 
         def _step() -> None:
-            progress = min(1.0, (time.monotonic() - start_t) / duration_sec)
+            progress = min(1.0, (time.monotonic() - start_t) / dur)
             op = ramp_value(0.0, target_op, progress, "linear")
             lbridge.set_image_opacity(op)
             if progress >= 1.0:
@@ -1358,7 +1481,8 @@ class QmlOutputWindow(QQuickView):
         target = self._normalize_layer(layer)
         self._stop_timer_entry(self._layer_fade_timers, target)
 
-        if not self._image_visible.get(target, False) or duration_sec <= 0:
+        dur = _safe_duration(duration_sec)
+        if not self._image_visible.get(target, False) or dur <= 0.0:
             self.clear_pixmap_layer(target)
             if callback:
                 callback()
@@ -1372,7 +1496,7 @@ class QmlOutputWindow(QQuickView):
         self._layer_fade_timers[target] = timer
 
         def _step() -> None:
-            progress = min(1.0, (time.monotonic() - start_t) / duration_sec)
+            progress = min(1.0, (time.monotonic() - start_t) / dur)
             op = ramp_value(start_op, 0.0, progress, "linear")
             lbridge.set_image_opacity(op)
             if progress >= 1.0:
@@ -1390,7 +1514,8 @@ class QmlOutputWindow(QQuickView):
         """Synchronously freeze current layer content into its ghost (z=layer*10+5) and dissolve."""
         target = self._normalize_layer(layer)
         self._end_crossfade(target)
-        if duration_sec <= 0:
+        dur = _safe_duration(duration_sec)
+        if dur <= 0.0:
             return
 
         lbridge = self._layer_bridges[target]
@@ -1441,14 +1566,14 @@ class QmlOutputWindow(QQuickView):
         self._xfade_timers[target] = timer
 
         def _step() -> None:
-            progress = min(1.0, (time.monotonic() - start_t) / duration_sec)
+            progress = min(1.0, (time.monotonic() - start_t) / dur)
             lbridge.set_xfade_opacity(max(0.0, 1.0 - progress))
             if progress >= 1.0:
                 self._end_crossfade(target)
 
         timer.timeout.connect(_step)
         timer.start(33)
-        logger.info("[OUTPUT-QML] Crossfade on Layer %d over %.2fs (video=%s)", target, duration_sec, is_video)
+        logger.info("[OUTPUT-QML] Crossfade on Layer %d over %.2fs (video=%s)", target, dur, is_video)
 
     def _end_crossfade(self, layer: int) -> None:
         """Stop crossfade ghost on *layer* and immediately release video/image buffers."""
@@ -1526,7 +1651,7 @@ class QmlOutputWindow(QQuickView):
             aspect_ratio=aspect_ratio,
         )
 
-        if surf.mode == SurfaceMode.QUAD.value:
+        if surf.mode == SurfaceMode.QUAD.value and len(surf.corners) == 4:
             src_poly = QPolygonF(
                 [
                     QPointF(0.0, 0.0),
@@ -1753,7 +1878,7 @@ class QmlOutputWindow(QQuickView):
 
     def _bind_to_screen(self, screen: QScreen | None) -> None:
         """Bind the native QQuickView window to *screen* (Wayland, X11, Windows, macOS)."""
-        if screen is None:
+        if not self._is_valid_screen(screen):
             return
         self.setScreen(screen)
         self.create()
@@ -1765,17 +1890,21 @@ class QmlOutputWindow(QQuickView):
         events, verifies the target screen is still valid and unchanged, then
         switches to fullscreen on that monitor.
         """
+        if not self._is_valid_screen(screen):
+            return
         geo = screen.geometry()
         self.setGeometry(geo)
         self.show()
         QCoreApplication.processEvents()
         if (
-            self._target_screen is not screen
-            or not shiboken6.isValid(screen)
-            or screen not in QGuiApplication.screens()
+            self._force_close_allowed
+            or not shiboken6.isValid(self)
+            or self._target_screen is not screen
+            or not self._is_valid_screen(screen)
         ):
             logger.info("[OUTPUT-QML] Screen changed while going full screen - keeping the newer setup")
             return
+        geo = screen.geometry()
         self.setScreen(screen)
         self.setGeometry(geo)
         self.showFullScreen()
@@ -1783,8 +1912,9 @@ class QmlOutputWindow(QQuickView):
     def configure_screen(self, screen: QScreen, is_external: bool = True) -> None:
         """Attach to *screen*. If is_external=True (multi-monitor), goes fullscreen borderless.
         If is_external=False (single monitor test), opens as a clean 16:9 preview window."""
+        valid_screen = screen if self._is_valid_screen(screen) else None
         self._is_external = is_external
-        self._target_screen = screen
+        self._target_screen = valid_screen
         self._span_screens = []
 
         if is_external:
@@ -1793,14 +1923,14 @@ class QmlOutputWindow(QQuickView):
                 | Qt.WindowType.WindowStaysOnTopHint
                 | Qt.WindowType.Window
             )
-            self._bind_to_screen(screen)
+            self._bind_to_screen(valid_screen)
             self.setTitle("BlindCue – Live Output")
             self.setCursor(QCursor(Qt.CursorShape.BlankCursor))
-            if screen is not None:
-                self._show_fullscreen_on(screen)
+            if valid_screen is not None:
+                self._show_fullscreen_on(valid_screen)
                 logger.info(
                     "[OUTPUT-QML] Attached to external screen '%s' (Fullscreen borderless)",
-                    screen.name(),
+                    valid_screen.name(),
                 )
             else:
                 self.showFullScreen()
@@ -1811,20 +1941,21 @@ class QmlOutputWindow(QQuickView):
                 | Qt.WindowType.WindowCloseButtonHint
                 | Qt.WindowType.WindowMinMaxButtonsHint
             )
-            self._bind_to_screen(screen)
+            self._bind_to_screen(valid_screen)
             self.setTitle("BlindCue – Live Output [Monitor Simulato]")
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
-            if screen is not None:
-                geo = screen.availableGeometry()
-                w = min(800, int(geo.width() * 0.45))
-                h = int(w * 9 / 16)
-                self.setGeometry(
-                    geo.x() + geo.width() - w - 30,
-                    geo.y() + geo.height() - h - 60,
-                    w,
-                    h,
-                )
-                logger.info("[OUTPUT-QML] Single monitor preview window (%dx%d)", w, h)
+            if valid_screen is not None:
+                geo = valid_screen.availableGeometry()
+                if geo.width() > 0 and geo.height() > 0:
+                    w = max(min(320, geo.width()), min(800, int(geo.width() * 0.45)))
+                    h = max(1, round(w * 9 / 16))
+                    self.setGeometry(
+                        geo.x() + geo.width() - w - 30,
+                        geo.y() + geo.height() - h - 60,
+                        w,
+                        h,
+                    )
+                    logger.info("[OUTPUT-QML] Single monitor preview window (%dx%d)", w, h)
             self.showNormal()
 
         self._fit_layer0()
@@ -1839,6 +1970,8 @@ class QmlOutputWindow(QQuickView):
 
     def current_target_screen(self) -> QScreen | None:
         """Return currently attached QScreen."""
+        if not self._is_valid_screen(self._target_screen):
+            return None
         return self._target_screen
 
     def ensure_on_target_screen(self) -> None:
@@ -1846,7 +1979,7 @@ class QmlOutputWindow(QQuickView):
         target = self._target_screen
         if target is None or self._span_screens or not self.isVisible():
             return
-        if not shiboken6.isValid(target) or target not in QGuiApplication.screens():
+        if not self._is_valid_screen(target):
             return
         if target.geometry().contains(self.frameGeometry().center()):
             return
@@ -1858,11 +1991,16 @@ class QmlOutputWindow(QQuickView):
 
     def set_target_screen(self, screen: QScreen) -> None:
         """Switch output window to *screen* dynamically at runtime."""
-        if screen is None:
+        if not self._is_valid_screen(screen):
             return
         primary = QGuiApplication.primaryScreen()
         is_external = screen != primary
-        if screen == self._target_screen and is_external == self._is_external:
+        if (
+            not self._span_screens
+            and self._is_valid_screen(self._target_screen)
+            and screen == self._target_screen
+            and is_external == self._is_external
+        ):
             return
         logger.info(
             "[OUTPUT-QML] Re-binding output to screen '%s' (is_external=%s)",
@@ -1881,7 +2019,7 @@ class QmlOutputWindow(QQuickView):
             primary = QGuiApplication.primaryScreen()
             screens = [s for s in QGuiApplication.screens() if s != primary]
 
-        targets = [s for s in screens if s is not None]
+        targets = [s for s in screens if self._is_valid_screen(s)]
         if not targets:
             logger.warning("[OUTPUT-QML] Span richiesto ma nessuno schermo esterno disponibile")
             return False
@@ -1898,6 +2036,7 @@ class QmlOutputWindow(QQuickView):
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Window
         )
+        self._bind_to_screen(targets[0])
         # Leave fullscreen before setting an explicit geometry: while fullscreen,
         # the compositor ignores setGeometry().
         if self.isFullScreen():
@@ -1923,15 +2062,16 @@ class QmlOutputWindow(QQuickView):
 
     def spanned_screens(self) -> list[QScreen]:
         """Return the screens covered by the current span (empty if none)."""
-        return list(self._span_screens)
+        return [s for s in self._span_screens if self._is_valid_screen(s)]
 
     def get_output_resolution(self) -> tuple[int, int]:
         """Return the effective resolution (w, h) in pixels of the projector output."""
         if self.width() > 100 and self.height() > 100:
             return self._canvas_size()
-        if self._span_screens:
-            geo = self._span_screens[0].geometry()
-            for s in self._span_screens[1:]:
+        valid_span = self.spanned_screens()
+        if valid_span:
+            geo = valid_span[0].geometry()
+            for s in valid_span[1:]:
                 geo = geo.united(s.geometry())
             return geo.width(), geo.height()
         scr = self.current_target_screen()
@@ -1942,6 +2082,7 @@ class QmlOutputWindow(QQuickView):
 
     def toggle_fullscreen(self) -> None:
         """Toggle fullscreen mode on the current screen."""
+        target = self.current_target_screen()
         if self.isFullScreen():
             self.setFlags(
                 Qt.WindowType.Window
@@ -1949,7 +2090,7 @@ class QmlOutputWindow(QQuickView):
                 | Qt.WindowType.WindowCloseButtonHint
                 | Qt.WindowType.WindowMinMaxButtonsHint
             )
-            self._bind_to_screen(self._target_screen)
+            self._bind_to_screen(target)
             self.setTitle("BlindCue – Live Output [Monitor Simulato]")
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
             self.showNormal()
@@ -1959,10 +2100,11 @@ class QmlOutputWindow(QQuickView):
                 | Qt.WindowType.WindowStaysOnTopHint
                 | Qt.WindowType.Window
             )
-            self._bind_to_screen(self._target_screen)
+            self._bind_to_screen(target)
+            self.setTitle("BlindCue – Live Output")
             self.setCursor(QCursor(Qt.CursorShape.BlankCursor))
-            if self._target_screen is not None:
-                self._show_fullscreen_on(self._target_screen)
+            if target is not None:
+                self._show_fullscreen_on(target)
             else:
                 self.showFullScreen()
         self._fit_layer0()
@@ -1977,10 +2119,17 @@ class QmlOutputWindow(QQuickView):
         for layer in (1, 2, 3):
             self._stop_timer_entry(self._video_fade_timers, layer)
             self._stop_timer_entry(self._layer_fade_timers, layer)
-            self._stop_timer_entry(self._deck_swap_timers, layer)
+            self._stop_deck_swap(layer)
             self._end_crossfade(layer)
             self._stop_timer_entry(self._master_fade_timers, layer)
         self._master_fade_clocks.clear()
+
+        if self._rhi_conn is not None:
+            try:
+                QObject.disconnect(self._rhi_conn)
+            except (RuntimeError, TypeError):
+                pass
+            self._rhi_conn = None
 
         for sink, slot in self._sink_size_connections:
             try:
@@ -1989,10 +2138,17 @@ class QmlOutputWindow(QQuickView):
                 pass
         self._sink_size_connections.clear()
 
+        for layer in (1, 2, 3):
+            self._clear_video_sinks(layer)
+
+        self._image_layouts.clear()
+        self._video_layouts.clear()
         self._image_cache.clear()
         self._surface_mask_cache.clear()
         self.clear_countdown_overlay()
         self._provider.clear_all()
+        self._layer0_custom_image = None
+        self._layer0_loaded_max_edge = 0
         self._layer0_pattern_cache = None
         self.close()
 

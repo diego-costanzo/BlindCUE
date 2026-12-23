@@ -549,6 +549,8 @@ class ProjectManager:
             if self.autosave_file.is_file():
                 with open(self.autosave_file, encoding="utf-8") as f:
                     data = json.load(f)
+                if not isinstance(data, dict):
+                    return
                 data["clean_exit"] = True
                 data["exit_at"] = datetime.now().isoformat()
                 self._atomic_write_json(self.autosave_file, data)
@@ -569,12 +571,15 @@ class ProjectManager:
             with open(self.autosave_file, encoding="utf-8") as f:
                 data = json.load(f)
 
+            if not isinstance(data, dict):
+                return None
+
             # If clean_exit is explicitly True, no crash occurred
             if data.get("clean_exit") is True:
                 return None
 
             cues_list = data.get("cues", [])
-            if not cues_list:
+            if not isinstance(cues_list, list) or not cues_list:
                 return None
 
             logger.info("[PROJECT] Unclean session found! (saved_at: %s, cues: %d)",

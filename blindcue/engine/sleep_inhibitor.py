@@ -32,6 +32,17 @@ class SleepInhibitor:
         self._proc: subprocess.Popen | None = None
         self._win_active: bool = False
         self._active: bool = False
+        self._atexit_registered: bool = False
+
+    def _register_atexit(self) -> None:
+        if not self._atexit_registered:
+            atexit.register(self.release)
+            self._atexit_registered = True
+
+    def _unregister_atexit(self) -> None:
+        if self._atexit_registered:
+            atexit.unregister(self.release)
+            self._atexit_registered = False
 
     @property
     def is_active(self) -> bool:
@@ -66,7 +77,7 @@ class SleepInhibitor:
                     stderr=subprocess.DEVNULL,
                 )
                 self._active = True
-                atexit.register(self.release)
+                self._register_atexit()
                 logger.info("[POWER] Sleep/idle inhibition active via systemd-inhibit (pid=%d)", self._proc.pid)
                 return True
             except Exception as exc:
@@ -86,7 +97,7 @@ class SleepInhibitor:
                     stderr=subprocess.DEVNULL,
                 )
                 self._active = True
-                atexit.register(self.release)
+                self._register_atexit()
                 logger.info("[POWER] Sleep/idle inhibition active via caffeinate (pid=%d)", self._proc.pid)
                 return True
             except Exception as exc:
@@ -107,7 +118,7 @@ class SleepInhibitor:
                 if res:
                     self._win_active = True
                     self._active = True
-                    atexit.register(self.release)
+                    self._register_atexit()
                     logger.info("[POWER] Sleep/display inhibition active via SetThreadExecutionState")
                     return True
             except Exception as exc:
@@ -133,12 +144,12 @@ class SleepInhibitor:
                 if proc.poll() is None:
                     proc.terminate()
                     proc.wait(timeout=1.5)
-            except Exception:
+            except (OSError, subprocess.SubprocessError):
                 try:
                     proc.kill()
                     proc.wait(timeout=1.0)
-                except Exception:
-                    pass
+                except (OSError, subprocess.SubprocessError) as exc:
+                    logger.debug("[POWER] Could not force-kill sleep inhibitor: %s", exc)
 
         if self._win_active:
             self._win_active = False
@@ -147,8 +158,9 @@ class SleepInhibitor:
 
                 ES_CONTINUOUS = 0x80000000
                 ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS)
-            except Exception:
-                pass
+            except (AttributeError, OSError) as exc:
+                logger.debug("[POWER] Could not reset Windows execution state: %s", exc)
 
+        self._unregister_atexit()
         self._active = False
         logger.debug("[POWER] Sleep/idle inhibition released")

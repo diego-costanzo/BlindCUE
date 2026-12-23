@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import shiboken6
+
 from ui.main_window._common import *
 from ui.main_window._common import (  # noqa: F401
     _DEFAULT_TOP_RATIOS,
@@ -24,7 +26,7 @@ class _WaveformWorkerMixin:
         # Group containers and broken/offline cues have no media of their own:
         # running ffprobe on an empty path only spams the log with decode
         # errors and wastes a worker slot on every selection.
-        if cue.media_type in (MediaType.IMAGE, MediaType.GROUP) or not cue.file_path:
+        if cue.media_type in (MediaType.IMAGE, MediaType.GROUP) or not cue.media_type.has_file or not cue.file_path:
             self._waveform.set_silent_track(False)
             self._waveform.set_peaks(np.array([]))
             return
@@ -40,6 +42,9 @@ class _WaveformWorkerMixin:
             self._waveform_panel.set_envelope_mode("opacity")
             return
         self._waveform.set_silent_track(False)
+        stale_dead = [a for a in self._active_analyzers if isinstance(a, QRunnable) and not shiboken6.isValid(a)]
+        for a in stale_dead:
+            self._active_analyzers.discard(a)
         if any(os.path.abspath(a.file_path) == path for a in self._active_analyzers):
             # Already decoding this exact file in the background.  One job per
             # selection change floods the worker pool (a GO storm queues
@@ -49,12 +54,37 @@ class _WaveformWorkerMixin:
         try:
             analyzer = WaveformAnalyzer(cue.file_path, max(3200, self._waveform.width() * 6))
             self._active_analyzers.add(analyzer)
-            analyzer.signals.duration_ready.connect(self._on_analyzer_duration)
-            analyzer.signals.finished.connect(self._on_analyzer_finished)
-            analyzer.signals.error.connect(self._on_analyzer_error)
+            analyzer.signals.duration_ready.connect(
+                self._on_analyzer_duration, Qt.ConnectionType.QueuedConnection
+            )
+            analyzer.signals.finished.connect(
+                self._on_analyzer_finished, Qt.ConnectionType.QueuedConnection
+            )
+            analyzer.signals.error.connect(
+                self._on_analyzer_error, Qt.ConnectionType.QueuedConnection
+            )
             self._thread_pool.start(analyzer)
         except Exception as exc:  # noqa: BLE001
             logger.error("Waveform request failed: %s", exc)
+
+    def _cancel_active_analyzers(self) -> None:
+        """Disconnect pending analyzer signals so closed windows never receive callbacks."""
+        analyzers = list(getattr(self, "_active_analyzers", ()))
+        if hasattr(self, "_active_analyzers"):
+            self._active_analyzers.clear()
+        for a in analyzers:
+            sigs = getattr(a, "signals", None)
+            if sigs is None or (isinstance(sigs, QObject) and not shiboken6.isValid(sigs)):
+                continue
+            for sig, slot in (
+                (sigs.duration_ready, self._on_analyzer_duration),
+                (sigs.finished, self._on_analyzer_finished),
+                (sigs.error, self._on_analyzer_error),
+            ):
+                try:
+                    sig.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
 
     def _discard_analyzer_for_path(self, path: str) -> None:
         abs_path = os.path.abspath(path)
@@ -65,11 +95,23 @@ class _WaveformWorkerMixin:
         for a in stale:
             self._active_analyzers.discard(a)
 
+    def _is_widget_alive(self) -> bool:
+        """Return False once MainWindow or its cue table has been torn down in C++."""
+        try:
+            if isinstance(self, QObject) and not shiboken6.isValid(self):
+                return False
+            cue_list = getattr(self, "_cue_list", None)
+            return not (isinstance(cue_list, QObject) and not shiboken6.isValid(cue_list))
+        except RuntimeError:
+            return False
+
     @Slot(str, float)
     def _on_analyzer_duration(self, path: str, dur_sec: float) -> None:
         """Apply the ffprobe duration when Qt never reports it for this cue."""
+        if not self._is_widget_alive():
+            return
         cue = self._selected_cue()
-        if cue is None or os.path.abspath(cue.file_path) != os.path.abspath(path):
+        if cue is None or not cue.file_path or os.path.abspath(cue.file_path) != os.path.abspath(path):
             return
         if cue.media_type not in (MediaType.VIDEO, MediaType.AUDIO) or dur_sec <= 0:
             return
@@ -79,11 +121,15 @@ class _WaveformWorkerMixin:
 
     @Slot(str, object)
     def _on_analyzer_finished(self, path: str, peaks: object) -> None:
+        if not self._is_widget_alive():
+            return
         self._discard_analyzer_for_path(path)
         self._on_analyzer_ready(None, path, peaks)
 
     @Slot(str, str)
     def _on_analyzer_error(self, path: str, msg: str) -> None:
+        if not self._is_widget_alive():
+            return
         self._discard_analyzer_for_path(path)
         self._on_analyzer_failed(None, path, msg)
 
@@ -94,7 +140,7 @@ class _WaveformWorkerMixin:
             self._ensure_silent_tracks().discard(os.path.abspath(path))
             self._cache_waveform(path, peaks)
             cue = self._selected_cue()
-            if cue and os.path.abspath(cue.file_path) == os.path.abspath(path):
+            if cue and cue.file_path and os.path.abspath(cue.file_path) == os.path.abspath(path):
                 self._waveform.set_silent_track(False)
                 self._waveform.set_peaks(peaks)
 

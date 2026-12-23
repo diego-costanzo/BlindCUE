@@ -11,12 +11,12 @@ Designed for theatrical predictability:
 
 from __future__ import annotations
 
+import math
 import time
-from dataclasses import dataclass
-
-from PySide6.QtCore import QObject, QTimer, Signal
+from dataclasses import dataclass, field
 
 from models.cue import Cue
+from PySide6.QtCore import QObject, QTimer, Signal
 
 
 @dataclass
@@ -30,6 +30,7 @@ class ScheduledWindow:
     elapsed_sec: float = 0.0
     generation: int = 0
     frozen: bool = False  # held by Pause All (scheduled before the pause began)
+    _initial_skew: float = field(default=0.0, repr=False, compare=False)
 
 
 class ShowScheduler(QObject):
@@ -72,17 +73,24 @@ class ShowScheduler(QObject):
 
     def schedule(self, phase: str, cue: Cue, layer: int, duration_sec: float, generation: int = 0) -> ScheduledWindow:
         """Start (or replace) a monotonic wait window for *(phase, layer)*."""
+        dur = float(duration_sec)
+        if not math.isfinite(dur):
+            dur = 0.01
+        now = time.monotonic()
+        timer_was_active = self._timer.isActive()
+        initial_skew = max(0.0, now - self._last_tick) if timer_was_active else 0.0
         win = ScheduledWindow(
             phase=phase,
             cue=cue,
             layer=layer,
-            total_sec=max(0.01, float(duration_sec)),
+            total_sec=max(0.01, dur),
             elapsed_sec=0.0,
             generation=generation,
+            _initial_skew=initial_skew,
         )
         self._windows[(phase, layer)] = win
-        if not self._timer.isActive():
-            self._last_tick = time.monotonic()
+        if not timer_was_active:
+            self._last_tick = now
             self._timer.start()
         self.tick_updated.emit(win)
         return win
@@ -118,16 +126,16 @@ class ShowScheduler(QObject):
 
     def step_for_test(self, dt_sec: float) -> None:
         """Deterministic helper for unit tests to advance timers without real wall sleeps."""
-        if dt_sec <= 0:
+        if dt_sec <= 0 or not math.isfinite(dt_sec):
             return
-        self._advance_windows(dt_sec)
+        self._advance_windows(dt_sec, apply_skew=False)
 
     def _advance_by_delta(self) -> None:
         now = time.monotonic()
         dt = max(0.0, now - self._last_tick)
         self._last_tick = now
         if dt > 0:
-            self._advance_windows(dt)
+            self._advance_windows(dt, apply_skew=True)
 
     def _on_tick(self) -> None:
         if not self._has_running():
@@ -135,12 +143,20 @@ class ShowScheduler(QObject):
             return
         self._advance_by_delta()
 
-    def _advance_windows(self, dt: float) -> None:
+    def _advance_windows(self, dt: float, *, apply_skew: bool = False) -> None:
         completed: list[tuple[tuple[str, int], ScheduledWindow]] = []
         for key, win in list(self._windows.items()):
+            # A signal handler from an earlier window in this tick may have
+            # cancelled or replaced *key*.
+            if self._windows.get(key) is not win:
+                continue
             if win.frozen:
                 continue
-            win.elapsed_sec = min(win.total_sec, win.elapsed_sec + dt)
+            step = dt
+            if apply_skew and win._initial_skew > 0.0:
+                step = max(0.0, dt - win._initial_skew)
+                win._initial_skew = 0.0
+            win.elapsed_sec = min(win.total_sec, win.elapsed_sec + step)
             if win.elapsed_sec >= win.total_sec - 1e-4:
                 completed.append((key, win))
             else:

@@ -15,6 +15,7 @@ Usage
 from __future__ import annotations
 
 import argparse
+import contextlib
 import gc
 import locale
 import logging
@@ -129,7 +130,16 @@ from models.cue import (
     resolve_output_target,
     runtime_layer,
 )
-from PySide6.QtCore import QObject, QStandardPaths, Qt, QThreadPool, QTimer, Slot
+from PySide6.QtCore import (
+    QCoreApplication,
+    QEvent,
+    QObject,
+    QStandardPaths,
+    Qt,
+    QThreadPool,
+    QTimer,
+    Slot,
+)
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 from ui.main_window import MainWindow
@@ -2291,7 +2301,16 @@ def main() -> int:
     # projector left it covering the director screen.
     QTimer.singleShot(150, main_win._check_crash_recovery)
 
-    return app.exec()
+    exit_code = app.exec()
+    # Destroy top-level widget/window trees in strict parent->child order before
+    # PySide::destroyQCoreApplication() tears down surviving wrappers in
+    # hash-table order at interpreter exit (avoids re-entrant double-delete).
+    for obj in (main_win, output_win, output_win_b):
+        with contextlib.suppress(RuntimeError):
+            obj.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    QCoreApplication.processEvents()
+    return exit_code
 
 
 if __name__ == "__main__":

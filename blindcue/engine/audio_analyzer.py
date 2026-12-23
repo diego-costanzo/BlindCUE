@@ -84,7 +84,9 @@ class WaveformAnalyzer(QRunnable):
         self.file_path = file_path
         self.target_width = max(1, target_width)
         self.signals = _AnalyzerSignals()
-        self.setAutoDelete(True)
+        # Keep lifetime owned by Python (_active_analyzers) so C++ QThreadPool
+        # never deletes the wrapper while MainWindow still inspects it.
+        self.setAutoDelete(False)
 
     # ── Helpers ───────────────────────────────────────────────────────
 
@@ -103,11 +105,13 @@ class WaveformAnalyzer(QRunnable):
                     self.file_path,
                 ],
                 capture_output=True, text=True, timeout=15,
+                check=False,
                 stdin=subprocess.DEVNULL,
                 **child_process_kwargs(),
             )
-            return float(result.stdout.strip())
-        except Exception as exc:
+            dur = float(result.stdout.strip())
+            return dur if math.isfinite(dur) else None
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
             logger.warning("[WAVEFORM] ffprobe duration failed: %s", exc)
             return None
 
@@ -183,7 +187,7 @@ class WaveformAnalyzer(QRunnable):
                     if hasattr(stdout, "fileno"):
                         sel = selectors.DefaultSelector()
                         sel.register(stdout, selectors.EVENT_READ)
-                except Exception:
+                except (OSError, ValueError, TypeError):
                     sel = None
 
                 try:
@@ -200,7 +204,8 @@ class WaveformAnalyzer(QRunnable):
                                     pass
                                 else:
                                     continue
-                        chunk = stdout.read(65536)
+                        read_fn = getattr(stdout, "read1", stdout.read)
+                        chunk = read_fn(65536)
                         if not chunk:
                             break
                         if byte_rem:
@@ -262,8 +267,8 @@ class WaveformAnalyzer(QRunnable):
                     if sel is not None:
                         try:
                             sel.close()
-                        except Exception:
-                            pass
+                        except (OSError, ValueError):
+                            logger.debug("[WAVEFORM] Could not close selector", exc_info=True)
 
                 if timed_out:
                     proc.kill()
@@ -278,7 +283,10 @@ class WaveformAnalyzer(QRunnable):
                     proc.wait(timeout=max(1.0, deadline - time.monotonic()))
                 except subprocess.TimeoutExpired:
                     proc.kill()
-                    proc.wait(timeout=5)
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass
                     logger.warning("[WAVEFORM] ffmpeg exit timed out for %s", self.file_path)
                     return None
 
@@ -286,7 +294,7 @@ class WaveformAnalyzer(QRunnable):
                     peak_buf = np.concatenate((peak_buf, np.array([carry.max()], dtype=np.float32)))
 
                 return peak_buf if len(peak_buf) > 0 else None
-        except Exception as exc:
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
             logger.warning("[WAVEFORM] ffmpeg decode failed: %s", exc)
             return None
         finally:
@@ -331,7 +339,7 @@ class WaveformAnalyzer(QRunnable):
             # Proportional vectorized peak down-sampling across all n decoded samples
             # (never drop or compress n % target_width trailing samples into the last pixel,
             # which previously shifted waveform transients relative to audio playback).
-            samples_abs = np.abs(samples)
+            samples_abs = np.abs(np.nan_to_num(samples, nan=0.0, posinf=0.0, neginf=0.0))
             n = len(samples_abs)
             if n == self.target_width:
                 peaks = samples_abs.astype(np.float32, copy=False)
@@ -355,8 +363,7 @@ class WaveformAnalyzer(QRunnable):
                 pass  # Window or signal source already closed/deleted
 
         except Exception as exc:
-            logger.error("[WAVEFORM] Analysis failed for %s: %s",
-                         self.file_path, exc, exc_info=True)
+            logger.exception("[WAVEFORM] Analysis failed for %s", self.file_path)
             try:
                 self.signals.error.emit(self.file_path, str(exc))
             except RuntimeError:
@@ -394,6 +401,7 @@ def scan_file_loudness(
         ]
         proc = subprocess.run(
             cmd, capture_output=True, text=True, timeout=timeout_sec,
+            check=False,
             stdin=subprocess.DEVNULL,
             **_no_window_kwargs(),
         )
@@ -429,7 +437,7 @@ def scan_file_loudness(
         gain = min(raw_gain, max_safe_gain)
         return (round(lufs, 1), round(peak, 1), round(gain, 2))
 
-    except Exception as exc:
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
         logger.warning("[LOUDNESS] Failed to scan %s: %s", file_path, exc)
         return None
 
@@ -448,7 +456,7 @@ class LoudnessScanner(QRunnable):
         self.file_path = file_path
         self.target_lufs = target_lufs
         self.signals = _LoudnessSignals()
-        self.setAutoDelete(True)
+        self.setAutoDelete(False)
 
     @Slot()
     def run(self) -> None:
@@ -511,7 +519,11 @@ def render_normalized_media(
 
     stem = Path(file_path).stem
     ext = Path(file_path).suffix.lower()
-    st = os.stat(file_path)
+    try:
+        st = os.stat(file_path)
+    except OSError as exc:
+        logger.warning("[LOUDNORM] Could not stat %s: %s", file_path, exc)
+        return None
     cache_sig = f"{file_path}|{st.st_mtime_ns}|{st.st_size}|{target_lufs:.2f}|{peak_ceiling_db:.2f}|{lra_target:.2f}"
     h = hashlib.sha256(cache_sig.encode("utf-8", errors="replace")).hexdigest()[:12]
 
@@ -555,7 +567,7 @@ def render_normalized_media(
         if os.path.isfile(tmp_path) and os.path.getsize(tmp_path) > 0:
             os.replace(tmp_path, out_path)
             return out_path
-    except Exception as exc:
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
         logger.error("[LOUDNORM] Rendering failed for %s: %s", file_path, exc)
     finally:
         if os.path.isfile(tmp_path):
@@ -580,7 +592,7 @@ class DynamicsOptimizer(QRunnable):
         self.file_path = file_path
         self.target_lufs = target_lufs
         self.signals = _DynamicsSignals()
-        self.setAutoDelete(True)
+        self.setAutoDelete(False)
 
     @Slot()
     def run(self) -> None:

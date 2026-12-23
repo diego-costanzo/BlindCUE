@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 from models.surface import MaskType, SurfaceDefinition, SurfaceMode
 from PySide6.QtCore import Property, QObject, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
@@ -22,6 +24,41 @@ from PySide6.QtQuick import QQuickPaintedItem
 #   Image.PreserveAspectFit = 1
 IMAGE_FILL_STRETCH = 0
 IMAGE_FILL_PRESERVE_ASPECT_FIT = 1
+
+
+def _finite_float(
+    value: float,
+    default: float = 0.0,
+    *,
+    lo: float | None = None,
+    hi: float | None = None,
+) -> float:
+    """Coerce *value* to a finite float, falling back to *default* on NaN/Inf."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        v = default
+    if not math.isfinite(v):
+        v = default
+    if lo is not None and v < lo:
+        v = lo
+    if hi is not None and v > hi:
+        v = hi
+    return v
+
+
+def _finite_int(value: int, default: int = 1, *, lo: int | None = None) -> int:
+    """Coerce *value* to a finite int, falling back to *default* on NaN/Inf."""
+    try:
+        fv = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(fv):
+        return default
+    v = int(fv)
+    if lo is not None and v < lo:
+        v = lo
+    return v
 
 
 class OutputSceneBridge(QObject):
@@ -56,7 +93,7 @@ class OutputSceneBridge(QObject):
         return self._canvas_width
 
     def set_canvas_width(self, value: int) -> None:
-        v = max(1, int(value))
+        v = _finite_int(value, self._canvas_width, lo=1)
         if v != self._canvas_width:
             self._canvas_width = v
             self.canvasWidthChanged.emit()
@@ -68,7 +105,7 @@ class OutputSceneBridge(QObject):
         return self._canvas_height
 
     def set_canvas_height(self, value: int) -> None:
-        v = max(1, int(value))
+        v = _finite_int(value, self._canvas_height, lo=1)
         if v != self._canvas_height:
             self._canvas_height = v
             self.canvasHeightChanged.emit()
@@ -141,7 +178,7 @@ class OutputSceneBridge(QObject):
         return self._countdown_opacity
 
     def set_countdown_opacity(self, value: float) -> None:
-        v = max(0.0, min(1.0, float(value)))
+        v = _finite_float(value, self._countdown_opacity, lo=0.0, hi=1.0)
         if v != self._countdown_opacity:
             self._countdown_opacity = v
             self.countdownOpacityChanged.emit()
@@ -287,7 +324,7 @@ class LayerStateBridge(QObject):
         return self._master_opacity
 
     def set_master_opacity(self, value: float) -> None:
-        v = max(0.0, min(1.0, float(value)))
+        v = _finite_float(value, self._master_opacity, lo=0.0, hi=1.0)
         if v != self._master_opacity:
             self._master_opacity = v
             self.masterOpacityChanged.emit()
@@ -298,7 +335,7 @@ class LayerStateBridge(QObject):
         return self._slice_x
 
     def set_slice_x(self, value: float) -> None:
-        v = float(value)
+        v = _finite_float(value, self._slice_x)
         if v != self._slice_x:
             self._slice_x = v
             self.sliceXChanged.emit()
@@ -309,7 +346,7 @@ class LayerStateBridge(QObject):
         return self._slice_y
 
     def set_slice_y(self, value: float) -> None:
-        v = float(value)
+        v = _finite_float(value, self._slice_y)
         if v != self._slice_y:
             self._slice_y = v
             self.sliceYChanged.emit()
@@ -320,7 +357,7 @@ class LayerStateBridge(QObject):
         return self._slice_w
 
     def set_slice_w(self, value: float) -> None:
-        v = max(1.0, float(value))
+        v = _finite_float(value, self._slice_w, lo=1.0)
         if v != self._slice_w:
             self._slice_w = v
             self.sliceWChanged.emit()
@@ -331,7 +368,7 @@ class LayerStateBridge(QObject):
         return self._slice_h
 
     def set_slice_h(self, value: float) -> None:
-        v = max(1.0, float(value))
+        v = _finite_float(value, self._slice_h, lo=1.0)
         if v != self._slice_h:
             self._slice_h = v
             self.sliceHChanged.emit()
@@ -344,7 +381,7 @@ class LayerStateBridge(QObject):
         return self._media_x
 
     def set_media_x(self, value: float) -> None:
-        v = float(value)
+        v = _finite_float(value, self._media_x)
         if v != self._media_x:
             self._media_x = v
             self.mediaXChanged.emit()
@@ -355,7 +392,7 @@ class LayerStateBridge(QObject):
         return self._media_y
 
     def set_media_y(self, value: float) -> None:
-        v = float(value)
+        v = _finite_float(value, self._media_y)
         if v != self._media_y:
             self._media_y = v
             self.mediaYChanged.emit()
@@ -366,7 +403,7 @@ class LayerStateBridge(QObject):
         return self._media_w
 
     def set_media_w(self, value: float) -> None:
-        v = max(1.0, float(value))
+        v = _finite_float(value, self._media_w, lo=1.0)
         if v != self._media_w:
             self._media_w = v
             self.mediaWChanged.emit()
@@ -377,7 +414,7 @@ class LayerStateBridge(QObject):
         return self._media_h
 
     def set_media_h(self, value: float) -> None:
-        v = max(1.0, float(value))
+        v = _finite_float(value, self._media_h, lo=1.0)
         if v != self._media_h:
             self._media_h = v
             self.mediaHChanged.emit()
@@ -388,7 +425,7 @@ class LayerStateBridge(QObject):
         return self._rot_origin_x
 
     def set_rot_origin_x(self, value: float) -> None:
-        v = float(value)
+        v = _finite_float(value, self._rot_origin_x)
         if v != self._rot_origin_x:
             self._rot_origin_x = v
             self.rotOriginXChanged.emit()
@@ -399,7 +436,7 @@ class LayerStateBridge(QObject):
         return self._rot_origin_y
 
     def set_rot_origin_y(self, value: float) -> None:
-        v = float(value)
+        v = _finite_float(value, self._rot_origin_y)
         if v != self._rot_origin_y:
             self._rot_origin_y = v
             self.rotOriginYChanged.emit()
@@ -410,7 +447,7 @@ class LayerStateBridge(QObject):
         return self._rotation_deg
 
     def set_rotation_deg(self, value: float) -> None:
-        v = float(value)
+        v = _finite_float(value, self._rotation_deg)
         if v != self._rotation_deg:
             self._rotation_deg = v
             self.rotationDegChanged.emit()
@@ -489,7 +526,7 @@ class LayerStateBridge(QObject):
         return self._deck0_opacity
 
     def set_deck0_opacity(self, value: float) -> None:
-        v = max(0.0, min(1.0, float(value)))
+        v = _finite_float(value, self._deck0_opacity, lo=0.0, hi=1.0)
         if v != self._deck0_opacity:
             self._deck0_opacity = v
             self.deck0OpacityChanged.emit()
@@ -500,7 +537,7 @@ class LayerStateBridge(QObject):
         return self._deck1_opacity
 
     def set_deck1_opacity(self, value: float) -> None:
-        v = max(0.0, min(1.0, float(value)))
+        v = _finite_float(value, self._deck1_opacity, lo=0.0, hi=1.0)
         if v != self._deck1_opacity:
             self._deck1_opacity = v
             self.deck1OpacityChanged.emit()
@@ -534,7 +571,7 @@ class LayerStateBridge(QObject):
         return self._image_opacity
 
     def set_image_opacity(self, value: float) -> None:
-        v = max(0.0, min(1.0, float(value)))
+        v = _finite_float(value, self._image_opacity, lo=0.0, hi=1.0)
         if v != self._image_opacity:
             self._image_opacity = v
             self.imageOpacityChanged.emit()
@@ -596,7 +633,7 @@ class LayerStateBridge(QObject):
         return self._xfade_opacity
 
     def set_xfade_opacity(self, value: float) -> None:
-        v = max(0.0, min(1.0, float(value)))
+        v = _finite_float(value, self._xfade_opacity, lo=0.0, hi=1.0)
         if v != self._xfade_opacity:
             self._xfade_opacity = v
             self.xfadeOpacityChanged.emit()
@@ -628,7 +665,7 @@ class LayerStateBridge(QObject):
         return self._xfade_content_opacity
 
     def set_xfade_content_opacity(self, value: float) -> None:
-        v = max(0.0, min(1.0, float(value)))
+        v = _finite_float(value, self._xfade_content_opacity, lo=0.0, hi=1.0)
         if v != self._xfade_content_opacity:
             self._xfade_content_opacity = v
             self.xfadeContentOpacityChanged.emit()
@@ -650,7 +687,7 @@ class LayerStateBridge(QObject):
         return self._xfade_slice_x
 
     def set_xfade_slice_x(self, value: float) -> None:
-        v = float(value)
+        v = _finite_float(value, self._xfade_slice_x)
         if v != self._xfade_slice_x:
             self._xfade_slice_x = v
             self.xfadeSliceXChanged.emit()
@@ -661,7 +698,7 @@ class LayerStateBridge(QObject):
         return self._xfade_slice_y
 
     def set_xfade_slice_y(self, value: float) -> None:
-        v = float(value)
+        v = _finite_float(value, self._xfade_slice_y)
         if v != self._xfade_slice_y:
             self._xfade_slice_y = v
             self.xfadeSliceYChanged.emit()
@@ -672,7 +709,7 @@ class LayerStateBridge(QObject):
         return self._xfade_slice_w
 
     def set_xfade_slice_w(self, value: float) -> None:
-        v = max(1.0, float(value))
+        v = _finite_float(value, self._xfade_slice_w, lo=1.0)
         if v != self._xfade_slice_w:
             self._xfade_slice_w = v
             self.xfadeSliceWChanged.emit()
@@ -683,7 +720,7 @@ class LayerStateBridge(QObject):
         return self._xfade_slice_h
 
     def set_xfade_slice_h(self, value: float) -> None:
-        v = max(1.0, float(value))
+        v = _finite_float(value, self._xfade_slice_h, lo=1.0)
         if v != self._xfade_slice_h:
             self._xfade_slice_h = v
             self.xfadeSliceHChanged.emit()
@@ -694,7 +731,7 @@ class LayerStateBridge(QObject):
         return self._xfade_media_x
 
     def set_xfade_media_x(self, value: float) -> None:
-        v = float(value)
+        v = _finite_float(value, self._xfade_media_x)
         if v != self._xfade_media_x:
             self._xfade_media_x = v
             self.xfadeMediaXChanged.emit()
@@ -705,7 +742,7 @@ class LayerStateBridge(QObject):
         return self._xfade_media_y
 
     def set_xfade_media_y(self, value: float) -> None:
-        v = float(value)
+        v = _finite_float(value, self._xfade_media_y)
         if v != self._xfade_media_y:
             self._xfade_media_y = v
             self.xfadeMediaYChanged.emit()
@@ -716,7 +753,7 @@ class LayerStateBridge(QObject):
         return self._xfade_media_w
 
     def set_xfade_media_w(self, value: float) -> None:
-        v = max(1.0, float(value))
+        v = _finite_float(value, self._xfade_media_w, lo=1.0)
         if v != self._xfade_media_w:
             self._xfade_media_w = v
             self.xfadeMediaWChanged.emit()
@@ -727,7 +764,7 @@ class LayerStateBridge(QObject):
         return self._xfade_media_h
 
     def set_xfade_media_h(self, value: float) -> None:
-        v = max(1.0, float(value))
+        v = _finite_float(value, self._xfade_media_h, lo=1.0)
         if v != self._xfade_media_h:
             self._xfade_media_h = v
             self.xfadeMediaHChanged.emit()
@@ -738,7 +775,7 @@ class LayerStateBridge(QObject):
         return self._xfade_rot_origin_x
 
     def set_xfade_rot_origin_x(self, value: float) -> None:
-        v = float(value)
+        v = _finite_float(value, self._xfade_rot_origin_x)
         if v != self._xfade_rot_origin_x:
             self._xfade_rot_origin_x = v
             self.xfadeRotOriginXChanged.emit()
@@ -749,7 +786,7 @@ class LayerStateBridge(QObject):
         return self._xfade_rot_origin_y
 
     def set_xfade_rot_origin_y(self, value: float) -> None:
-        v = float(value)
+        v = _finite_float(value, self._xfade_rot_origin_y)
         if v != self._xfade_rot_origin_y:
             self._xfade_rot_origin_y = v
             self.xfadeRotOriginYChanged.emit()
@@ -760,7 +797,7 @@ class LayerStateBridge(QObject):
         return self._xfade_rotation_deg
 
     def set_xfade_rotation_deg(self, value: float) -> None:
-        v = float(value)
+        v = _finite_float(value, self._xfade_rotation_deg)
         if v != self._xfade_rotation_deg:
             self._xfade_rotation_deg = v
             self.xfadeRotationDegChanged.emit()
@@ -1009,6 +1046,8 @@ class QmlCalibrationOverlay(QQuickPaintedItem):
         for s in surfaces:
             is_active = s.surface_id == self._active_surface_id
             base_col = QColor(s.color if s.color else "#00f0ff")
+            if not base_col.isValid():
+                base_col = QColor("#00f0ff")
             if is_active:
                 col = QColor(0, 240, 255) if base_col.name() != "#00f0ff" else QColor(245, 158, 11)
                 stroke_pen = QPen(col, 3, Qt.PenStyle.SolidLine)
@@ -1018,7 +1057,7 @@ class QmlCalibrationOverlay(QQuickPaintedItem):
                 stroke_pen = QPen(col, 2, Qt.PenStyle.DashLine)
                 fill_brush = QBrush(QColor(col.red(), col.green(), col.blue(), 15))
 
-            is_quad = s.mode == SurfaceMode.QUAD.value
+            is_quad = s.mode == SurfaceMode.QUAD.value and len(s.corners) >= 4
             if is_quad:
                 p0 = QPointF(w * s.corners[0][0], h * s.corners[0][1])
                 p1 = QPointF(w * s.corners[1][0], h * s.corners[1][1])

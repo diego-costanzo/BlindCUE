@@ -7,16 +7,19 @@ from RAM without disk I/O or base64 serialization.
 
 from __future__ import annotations
 
+import threading
+
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickImageProvider
 
 
 class BlindCueImageProvider(QQuickImageProvider):
-    """In-memory ``image://blindcue/<slot>?rev=<n>`` provider."""
+    """Thread-safe in-memory ``image://blindcue/<slot>?rev=<n>`` provider."""
 
     def __init__(self) -> None:
         super().__init__(QQuickImageProvider.ImageType.Image)
+        self._lock = threading.Lock()
         self._images: dict[str, QImage] = {}
         self._rev: int = 0
         self._empty_pixel = QImage(1, 1, QImage.Format.Format_ARGB32_Premultiplied)
@@ -27,30 +30,35 @@ class BlindCueImageProvider(QQuickImageProvider):
 
         If *image* is ``None`` or null, clears *slot* and returns ``""``.
         """
-        if image is None or image.isNull():
-            self._images.pop(slot, None)
-            return ""
-        self._images[slot] = image
-        self._rev += 1
-        return f"image://blindcue/{slot}?rev={self._rev}"
+        with self._lock:
+            if image is None or image.isNull():
+                self._images.pop(slot, None)
+                return ""
+            self._images[slot] = image
+            self._rev += 1
+            return f"image://blindcue/{slot}?rev={self._rev}"
 
     def clear_slot(self, slot: str) -> None:
         """Remove *slot* from memory."""
-        self._images.pop(slot, None)
+        with self._lock:
+            self._images.pop(slot, None)
 
     def has_image(self, slot: str) -> bool:
         """Return True when *slot* holds a valid non-null QImage."""
-        img = self._images.get(slot)
-        return img is not None and not img.isNull()
+        with self._lock:
+            img = self._images.get(slot)
+            return img is not None and not img.isNull()
 
     def get_image(self, slot: str) -> QImage:
         """Return the stored QImage for *slot*, or a null QImage if missing."""
-        img = self._images.get(slot)
-        return img if img is not None else QImage()
+        with self._lock:
+            img = self._images.get(slot)
+            return img if img is not None else QImage()
 
     def clear_all(self) -> None:
         """Release all stored images."""
-        self._images.clear()
+        with self._lock:
+            self._images.clear()
 
     def requestImage(
         self,
@@ -60,7 +68,8 @@ class BlindCueImageProvider(QQuickImageProvider):
     ) -> QImage:
         """Serve the QImage stored for *id_str* (stripping ``?rev=...``)."""
         slot = id_str.split("?", 1)[0]
-        img = self._images.get(slot)
+        with self._lock:
+            img = self._images.get(slot)
         if img is None or img.isNull():
             result = self._empty_pixel
         else:

@@ -182,3 +182,26 @@ def test_follow_windows_again_forgets_the_choice(manager):
     assert "audio/master_id" not in FakeSettings.store
     assert not mgr.is_audio_remembered("master")
     assert player.device is REALTEK
+
+
+def test_hotplug_from_no_audio_device_recovers_default(manager):
+    mgr, player, _ = manager()
+    mgr._master_device = None
+    player.device = None
+    FakeMedia.outputs = [USB]
+    FakeMedia.default = USB
+    mgr._on_audio_outputs_changed()
+    assert mgr.get_master_audio_device() is USB
+    assert player.device is USB
+
+
+def test_sleep_inhibitor_unregisters_atexit_on_release():
+    from engine.sleep_inhibitor import SleepInhibitor
+
+    inh = SleepInhibitor()
+    inh._active = True
+    inh._register_atexit()
+    assert inh._atexit_registered is True
+    inh.release()
+    assert inh._atexit_registered is False
+    assert inh.is_active is False

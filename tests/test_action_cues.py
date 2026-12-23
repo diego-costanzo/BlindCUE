@@ -283,6 +283,20 @@ def test_level_trim_absolute_and_relative():
     assert level_trim_after({**relative, "db": 20.0}, 3.0, 0.8) == 4.0
     # a silent cue cannot be scaled up by an absolute change
     assert level_trim_after(absolute, 0.7, 0.0) == 0.7
+    # NaN current_trim or cue_volume must never jump to +12 dB
+    assert level_trim_after(relative, float("nan"), 0.8) == pytest.approx(0.501, abs=1e-3)
+    assert level_trim_after(absolute, 0.5, float("nan")) == 0.5
+
+
+def test_release_action_targets_image_inside_loop_group_only():
+    grp = Cue(name="slideshow", media_type=MediaType.GROUP, file_path="", cue_id=300,
+              group_mode=GroupMode.LOOP.value)
+    slide = _media(301, MediaType.IMAGE, layer=1, parent_id=300)
+    standalone = _media(302, MediaType.IMAGE, layer=2)
+    cues = [grp, slide, standalone]
+    live = {1: slide, 2: standalone}
+    assert target_layers({"kind": ACTION_RELEASE, "target": "all"}, cues, live) == [1]
+    assert target_layers({"kind": ACTION_RELEASE, "target": "cues", "cue_ids": [300]}, cues, live) == [1]
 
 
 def test_action_duration_only_for_timed_kinds():

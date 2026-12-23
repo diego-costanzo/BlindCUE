@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from ui.main_window._common import *  # noqa: F403,F401,F405
+from ui.main_window._common import *
 from ui.main_window._common import (  # noqa: F401
-    _AutosaveWorker,
     _DEFAULT_TOP_RATIOS,
     _MEDIA_ICONS,
+    _AutosaveWorker,
     _demote_live_on_layer,
 )
 
@@ -41,8 +41,9 @@ class _GroupsMixin:
 
         if sel_cues:
             insert_pos = min(sel_rows)
+            sel_ids = {c.cue_id for c in sel_cues}
             # Remove sel_cues from self._cues
-            remaining_cues = [c for c in self._cues if c not in sel_cues]
+            remaining_cues = [c for c in self._cues if c.cue_id not in sel_ids]
             # Set parent_id on all sel_cues
             for c in sel_cues:
                 c.parent_id = group_cue.cue_id
@@ -74,7 +75,7 @@ class _GroupsMixin:
         """Dissolve the selected group (or parent of selected child), returning cues to root."""
         if self._live_mode:
             return
-        anchor_row, cue = self._anchor_row_and_cue()
+        _anchor_row, cue = self._anchor_row_and_cue()
         if cue is None:
             return
 
@@ -164,6 +165,8 @@ class _GroupsMixin:
     @Slot(int)
     def _on_remove_child_from_group(self, child_cue_id: int) -> None:
         """Remove a child cue from its parent group and place it outside."""
+        if self._live_mode:
+            return
         child = next((c for c in self._cues if c.cue_id == child_cue_id), None)
         if child is None or child.parent_id is None:
             return
@@ -182,9 +185,11 @@ class _GroupsMixin:
                 self._cues.insert(p_idx + 1, child)
         target_row = self._cues.index(child)
         self._refresh_cue_list(keep_selection=False, select_row=target_row)
-        self._commit_undo_point()
+        if not getattr(self, "_undo_batch", False):
+            self._commit_undo_point()
+            self._auto_save()
         self._mark_modified(True)
-        anchor_row, group_cue = self._anchor_row_and_cue()
+        _anchor_row, group_cue = self._anchor_row_and_cue()
         if group_cue and group_cue.media_type == MediaType.GROUP:
             children = [c for c in self._cues if c.parent_id == group_cue.cue_id]
             self._inspector.load_group_children(children, group_cue)
@@ -193,20 +198,30 @@ class _GroupsMixin:
     @Slot()
     def _extract_selected_from_group(self) -> None:
         """Extract the selected cue(s) from their parent group."""
+        if self._live_mode:
+            return
         sel_cues = [c for c in self._selected_cues() if c.parent_id is not None]
         if not sel_cues:
-            anchor_row, cue = self._anchor_row_and_cue()
+            _anchor_row, cue = self._anchor_row_and_cue()
             if cue and cue.parent_id is not None:
                 sel_cues = [cue]
         if not sel_cues:
             return
-        for c in sel_cues:
-            self._on_remove_child_from_group(c.cue_id)
+        self._undo_batch = True
+        try:
+            for c in sel_cues:
+                self._on_remove_child_from_group(c.cue_id)
+        finally:
+            self._undo_batch = False
+        self._commit_undo_point()
+        self._auto_save()
 
     @Slot()
     def _on_ctrl_shift_g(self) -> None:
         """Ungroup if group is selected, or extract if child cue is selected."""
-        anchor_row, cue = self._anchor_row_and_cue()
+        if self._live_mode:
+            return
+        _anchor_row, cue = self._anchor_row_and_cue()
         if cue is None:
             return
         if cue.media_type == MediaType.GROUP:
@@ -217,9 +232,11 @@ class _GroupsMixin:
     @Slot(str)
     def _set_group_mode(self, mode: str) -> None:
         """Update group execution mode across selected group cue(s)."""
+        if self._live_mode:
+            return
         sel_cues = [c for c in self._selected_cues() if c.media_type == MediaType.GROUP]
         if not sel_cues:
-            anchor_row, cue = self._anchor_row_and_cue()
+            _anchor_row, cue = self._anchor_row_and_cue()
             if cue and cue.media_type == MediaType.GROUP:
                 sel_cues = [cue]
         if not sel_cues:
@@ -232,12 +249,13 @@ class _GroupsMixin:
             c.group_mode = mode
 
         self._refresh_rows_in_place(list(range(len(self._cues))))
-        anchor_row, cue = self._anchor_row_and_cue()
+        _anchor_row, cue = self._anchor_row_and_cue()
         if cue:
             self._inspector.set_layer_conflict(self._layer_conflicts.get(cue.cue_id))
         self._commit_undo_point()
         self._mark_modified(True)
         self._sync_live_view()
+        self._auto_save()
         self._status_label.setText(f"Modalità Gruppo impostata a: {mode}")
 
     @Slot()
@@ -245,7 +263,7 @@ class _GroupsMixin:
         """Open the dedicated 3-layer Studio Timeline Arranger Dialog for the selected group."""
         if self._live_mode:
             return
-        anchor_row, cue = self._anchor_row_and_cue()
+        _anchor_row, cue = self._anchor_row_and_cue()
         if not cue:
             return
         group_cue = (
@@ -266,12 +284,15 @@ class _GroupsMixin:
             )
             return
 
+        if self._undo.is_debounce_active():
+            self._commit_undo_point()
         dialog = GroupTimelineStudioDialog(group_cue, child_cues, parent=self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._commit_undo_point()
             self._mark_modified(True)
             self._refresh_cue_list(keep_selection=True)
             self._update_inspector(group_cue)
+            self._auto_save()
             self._status_label.setText(
                 f"Studio Timeline: Gruppo '{group_cue.name}' sincronizzato con successo ({len(child_cues)} file allineati sui layer)"
             )

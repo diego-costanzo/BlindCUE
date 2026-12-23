@@ -38,7 +38,7 @@ class _EndedDeck:
     def __init__(self) -> None:
         self.pause_calls = 0
 
-    def mediaStatus(self):  # noqa: N802 - Qt API
+    def mediaStatus(self):
         return QMediaPlayer.MediaStatus.EndOfMedia
 
     def pause(self) -> None:
@@ -63,6 +63,97 @@ def test_finished_deck_is_not_paused(qt_app) -> None:
     finally:
         player._driver_timer.stop()
         player.shutdown()
+
+
+def test_dual_deck_handoff_and_crossfade_never_pause_at_end_of_media(qt_app, tmp_path) -> None:
+    from engine.player_live import LivePlayer
+    from PySide6.QtCore import QUrl
+
+    media = tmp_path / "loop.wav"
+    media.write_bytes(b"0")
+
+    class _MockAudio:
+        def __init__(self) -> None:
+            self.vol = 1.0
+
+        def setVolume(self, v: float) -> None:
+            self.vol = float(v)
+
+        def volume(self) -> float:
+            return self.vol
+
+    class _MockDeck:
+        def __init__(self, status: QMediaPlayer.MediaStatus) -> None:
+            self._status = status
+            self._src = QUrl.fromLocalFile(str(media))
+            self._pos = 5000
+            self.pause_calls = 0
+            self.play_calls = 0
+            self.stop_calls = 0
+            self.set_source_calls: list[QUrl] = []
+
+        def mediaStatus(self):
+            return self._status
+
+        def playbackState(self):
+            return QMediaPlayer.PlaybackState.StoppedState
+
+        def source(self) -> QUrl:
+            return self._src
+
+        def setSource(self, u: QUrl) -> None:
+            self._src = u
+            self.set_source_calls.append(u)
+            self._status = QMediaPlayer.MediaStatus.NoMedia if u.isEmpty() else QMediaPlayer.MediaStatus.LoadingMedia
+
+        def position(self) -> int:
+            return self._pos
+
+        def setPosition(self, ms: int) -> None:
+            self._pos = ms
+
+        def pause(self) -> None:
+            self.pause_calls += 1
+
+        def play(self) -> None:
+            self.play_calls += 1
+
+        def stop(self) -> None:
+            self.stop_calls += 1
+
+    lp = LivePlayer()
+    try:
+        switched: list[int] = []
+        lp.set_deck_switch_callback(switched.append)
+
+        out_deck = _MockDeck(QMediaPlayer.MediaStatus.EndOfMedia)
+        in_deck = _MockDeck(QMediaPlayer.MediaStatus.BufferedMedia)
+        lp._player, lp._audio = out_deck, _MockAudio()
+        lp._standby_player, lp._standby_audio = in_deck, _MockAudio()
+        lp._active_deck = 0
+        lp._file_path = str(media)
+        lp._is_looping = True
+        lp._loop_fade_sec = 0.5
+        lp._loop_xfade_active = True
+        lp._loop_xfade_out_deck = 0
+        lp._loop_xfade_in_deck = 1
+
+        lp._finish_loop_crossfade()
+        # Outgoing deck at EndOfMedia must NOT be paused before source reset
+        assert out_deck.pause_calls == 1  # only the post-reset pause inside _pre_cue_next_target after setSource(QUrl())
+        assert out_deck.set_source_calls[0].isEmpty()
+        assert lp._standby_ready is False
+        assert lp._active_deck == 1
+
+        # stop() from Deck 1 must sync UI back to Deck 0 even when _is_video_cue is False
+        lp._is_video_cue = False
+        lp.stop()
+        assert lp._active_deck == 0
+        assert switched[-1] == 0
+        assert lp._level_ramp_clock == [0.0, None]
+    finally:
+        lp._driver_timer.stop()
+        lp.shutdown()
 
 
 _PLAY_TO_END = textwrap.dedent(
@@ -115,6 +206,7 @@ def test_play_to_end_then_stop_does_not_freeze(qt_app, tmp_path) -> None:
     script.write_text(_PLAY_TO_END, encoding="utf-8")
     proc = subprocess.run(
         [sys.executable, str(script), str(APP_DIR), str(tmp_path / "silence.wav")],
+        check=False,
         capture_output=True,
         text=True,
         timeout=90,
