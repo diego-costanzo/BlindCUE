@@ -14,8 +14,10 @@ from engine.envelope import scurve_dissolve
 from engine.video_preview_frame import is_image_mostly_black
 from models.cue import MediaType
 from ui.layout_math import (
+    PREVIEW_IMAGE_MAX_EDGE,
     compute_media_frame_geometry,
     feathered_mask_image,
+    load_scaled_qimage,
     polygon_path_from_normalized,
 )
 from ui.tappo_pattern import is_default_tappo_path, render_default_tappo_pixmap
@@ -96,8 +98,14 @@ class StudioPreviewMonitor(QWidget):
         self._video_sink = QVideoSink(self)
         self._video_sink.videoFrameChanged.connect(self._on_video_frame_changed)
 
-        # Studio Audio state (calm, zero blinking)
+        # Studio Audio state & dynamic stereo VU-meter (L / R)
         self._audio_is_playing: bool = False
+        self._audio_level_l: float = 0.0
+        self._audio_level_r: float = 0.0
+        self._audio_peak_l: float = 0.0
+        self._audio_peak_r: float = 0.0
+        self._audio_peak_ts_l: float = 0.0
+        self._audio_peak_ts_r: float = 0.0
 
     @Slot(QVideoFrame)
     def _on_video_frame_changed(self, frame: QVideoFrame) -> None:
@@ -214,9 +222,40 @@ class StudioPreviewMonitor(QWidget):
         return self._video_sink
 
     def set_audio_playing(self, is_playing: bool) -> None:
-        """Toggle calm studio audio indicator."""
-        self._audio_is_playing = is_playing
+        """Toggle studio audio playback state and reset VU-meters when stopped/paused."""
+        self._audio_is_playing = bool(is_playing)
+        if not self._audio_is_playing:
+            self._audio_level_l = 0.0
+            self._audio_level_r = 0.0
+            self._audio_peak_l = 0.0
+            self._audio_peak_r = 0.0
         self.update()
+
+    def set_audio_levels(self, left: float, right: float) -> None:
+        """Update dynamic stereo L/R VU-meter levels (0.0..1.0) with peak-hold ballistics."""
+        lvl_l = max(0.0, min(1.0, float(left)))
+        lvl_r = max(0.0, min(1.0, float(right)))
+        now = time.monotonic()
+        if lvl_l >= self._audio_peak_l or (now - self._audio_peak_ts_l) > 0.85:
+            self._audio_peak_l = lvl_l if lvl_l >= self._audio_peak_l else max(lvl_l, self._audio_peak_l * 0.90)
+            if lvl_l >= self._audio_peak_l:
+                self._audio_peak_ts_l = now
+        if lvl_r >= self._audio_peak_r or (now - self._audio_peak_ts_r) > 0.85:
+            self._audio_peak_r = lvl_r if lvl_r >= self._audio_peak_r else max(lvl_r, self._audio_peak_r * 0.90)
+            if lvl_r >= self._audio_peak_r:
+                self._audio_peak_ts_r = now
+        changed = (
+            abs(lvl_l - self._audio_level_l) >= 0.004
+            or abs(lvl_r - self._audio_level_r) >= 0.004
+        )
+        self._audio_level_l = lvl_l
+        self._audio_level_r = lvl_r
+        if changed and self._active_media_type == MediaType.AUDIO:
+            self.update()
+
+    def audio_levels(self) -> tuple[float, float]:
+        """Return current (left, right) normalized VU-meter levels."""
+        return (self._audio_level_l, self._audio_level_r)
 
     def set_layer0_image(self, file_path: str | None) -> None:
         """Set the Layer 0 background shown behind every previewed cue."""
@@ -227,7 +266,8 @@ class StudioPreviewMonitor(QWidget):
             self._layer0_pixmap = None
         elif file_path and os.path.isfile(file_path):
             self._layer0_path = file_path
-            self._layer0_pixmap = QPixmap(file_path)
+            l0_img = load_scaled_qimage(file_path, PREVIEW_IMAGE_MAX_EDGE)
+            self._layer0_pixmap = QPixmap.fromImage(l0_img) if not l0_img.isNull() else None
         else:
             self._layer0_pixmap = None
         self.update()
@@ -313,8 +353,9 @@ class StudioPreviewMonitor(QWidget):
         self._mask_polygon = list(mask_polygon or [])
         self._mask_feather = float(mask_feather or 0.0)
         if os.path.isfile(file_path):
-            self._image_pixmap = QPixmap(file_path)
-            self._image_qimage = self._image_pixmap.toImage() if not self._image_pixmap.isNull() else None
+            qimg = load_scaled_qimage(file_path, PREVIEW_IMAGE_MAX_EDGE)
+            self._image_qimage = qimg if not qimg.isNull() else None
+            self._image_pixmap = QPixmap.fromImage(qimg) if self._image_qimage is not None else None
         else:
             self._image_pixmap = None
             self._image_qimage = None
@@ -349,6 +390,10 @@ class StudioPreviewMonitor(QWidget):
         self._rendered_media_rect = None
         self._full_media_rect = None
         self._audio_is_playing = False
+        self._audio_level_l = 0.0
+        self._audio_level_r = 0.0
+        self._audio_peak_l = 0.0
+        self._audio_peak_r = 0.0
         self._rotation = 0.0
         self._mask_polygon = []
         self._mask_feather = 0.0
@@ -743,24 +788,45 @@ class StudioPreviewMonitor(QWidget):
             )
 
             bar_y = card_y + 78
-            meter_w = card_w - 90
-            meter_h = 7
-            meter_x = card_x + 45
+            meter_w = max(60.0, card_w - 90.0)
+            meter_h = 8.0
+            meter_x = card_x + 45.0
+
+            painter.setPen(QColor("#78909c"))
+            painter.setFont(QFont("sans-serif", 8, QFont.Weight.Bold))
+            painter.drawText(QRectF(meter_x - 24, bar_y - 2, 18, meter_h + 4), Qt.AlignmentFlag.AlignRight, "L")
+            painter.drawText(QRectF(meter_x - 24, bar_y + 13, 18, meter_h + 4), Qt.AlignmentFlag.AlignRight, "R")
+
+            # Broadcast segmented LED VU-meter: Green (0..70%), Orange (70..88%), Red (88..100%)
+            n_segs = 28
+            seg_gap = 2.0
+            seg_w = max(2.0, (meter_w - seg_gap * (n_segs - 1)) / n_segs)
+            clr_green_on = QColor("#00e676")
+            clr_orange_on = QColor("#ff9100")
+            clr_red_on = QColor("#ff1744")
+            clr_green_off = QColor("#132a20")
+            clr_orange_off = QColor("#2b2112")
+            clr_red_off = QColor("#2d1419")
 
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor("#1e272c"))
-            painter.drawRoundedRect(QRectF(meter_x, bar_y, meter_w, meter_h), 3, 3)
-            painter.drawRoundedRect(QRectF(meter_x, bar_y + 13, meter_w, meter_h), 3, 3)
-
-            if self._audio_is_playing:
-                painter.setBrush(QColor("#00e676"))
-                painter.drawRoundedRect(QRectF(meter_x, bar_y, meter_w * 0.68, meter_h), 3, 3)
-                painter.drawRoundedRect(QRectF(meter_x, bar_y + 13, meter_w * 0.63, meter_h), 3, 3)
-
-                painter.setPen(QColor("#78909c"))
-                painter.setFont(QFont("sans-serif", 8, QFont.Weight.Bold))
-                painter.drawText(QRectF(meter_x - 22, bar_y - 2, 18, meter_h + 4), Qt.AlignmentFlag.AlignRight, "L")
-                painter.drawText(QRectF(meter_x - 22, bar_y + 11, 18, meter_h + 4), Qt.AlignmentFlag.AlignRight, "R")
+            rows = (
+                (bar_y, self._audio_level_l if self._audio_is_playing else 0.0, self._audio_peak_l if self._audio_is_playing else 0.0),
+                (bar_y + 15.0, self._audio_level_r if self._audio_is_playing else 0.0, self._audio_peak_r if self._audio_is_playing else 0.0),
+            )
+            for row_y, lvl, pk in rows:
+                lit_segs = round(lvl * n_segs)
+                peak_seg = min(n_segs - 1, round(pk * n_segs) - 1) if pk > 0.02 else -1
+                for idx in range(n_segs):
+                    frac = (idx + 1) / n_segs
+                    sx = meter_x + idx * (seg_w + seg_gap)
+                    is_lit = idx < lit_segs or idx == peak_seg
+                    if frac <= 0.70:
+                        painter.setBrush(clr_green_on if is_lit else clr_green_off)
+                    elif frac <= 0.88:
+                        painter.setBrush(clr_orange_on if is_lit else clr_orange_off)
+                    else:
+                        painter.setBrush(clr_red_on if is_lit else clr_red_off)
+                    painter.drawRoundedRect(QRectF(sx, row_y, seg_w, meter_h), 1.6, 1.6)
 
         painter.setClipping(False)
         painter.setBrush(Qt.BrushStyle.NoBrush)

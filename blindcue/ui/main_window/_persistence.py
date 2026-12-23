@@ -470,6 +470,122 @@ class _PersistenceMixin:
         return False
 
     @Slot()
+    def _on_open_media_optimizer(self) -> None:
+        """Open the non-destructive Show Media Optimizer (preparation mode only)."""
+        if self._live_mode or self._show_running():
+            QMessageBox.information(
+                self,
+                "Ottimizza Media dello Show",
+                "L'ottimizzazione dei file multimediali è disponibile solo a spettacolo fermo "
+                "(fuori dalla modalità LIVE e senza cue in riproduzione).",
+            )
+            return
+        if not self._cues:
+            QMessageBox.information(
+                self,
+                "Ottimizza Media dello Show",
+                "La scaletta è vuota. Aggiungi prima video o immagini al progetto.",
+            )
+            return
+        if not self._current_project_path:
+            ans = QMessageBox.question(
+                self,
+                "Salva prima il progetto",
+                "Per creare la cartella dedicata '<progetto>_media/optimized/' accanto allo show, "
+                "salva prima il progetto.\n\nVuoi salvarlo ora?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if ans != QMessageBox.StandardButton.Yes or not self._on_save_as_show():
+                return
+
+        from ui.media_optimizer_dialog import MediaOptimizerDialog
+
+        dlg = MediaOptimizerDialog(self._cues, self._current_project_path, self)
+        dlg.file_optimized.connect(self._on_show_media_file_optimized)
+        dlg.restore_originals_requested.connect(self._on_restore_all_visual_originals)
+        dlg.exec()
+
+    @Slot(str, str)
+    def _on_show_media_file_optimized(self, src_path: str, opt_path: str) -> None:
+        """Relink matching cues to *opt_path* while preserving *original_file_path*."""
+        if not os.path.isfile(opt_path):
+            return
+        abs_src = os.path.abspath(src_path)
+        changed_rows: list[int] = []
+        for idx, cue in enumerate(self._cues):
+            if cue.media_type not in (MediaType.IMAGE, MediaType.VIDEO) or cue.text_spec:
+                continue
+            cur_abs = os.path.abspath(cue.file_path) if cue.file_path else ""
+            orig_abs = os.path.abspath(cue.original_file_path) if cue.original_file_path else ""
+            if abs_src in (cur_abs, orig_abs):
+                if not cue.original_file_path:
+                    cue.original_file_path = cue.file_path
+                cue.file_path = opt_path
+                cue.status = CueStatus.LOADED
+                changed_rows.append(idx)
+
+        if not changed_rows:
+            return
+        self._media_res_cache.pop(opt_path, None)
+        self._refresh_rows_in_place(changed_rows)
+        sel = self._selected_cue()
+        if sel is not None and os.path.abspath(sel.file_path) == os.path.abspath(opt_path):
+            self._render_cue_in_preview(sel, load_image=True)
+            row = self._cue_list.currentRow()
+            if 0 <= row < len(self._cues):
+                self._update_cue_readouts(row, sel)
+        self._commit_undo_point()
+        self._mark_modified(True)
+        if self._current_project_path:
+            self._do_save(self._current_project_path)
+        self._status_label.setText(
+            f"Ottimizzato '{os.path.basename(src_path)}' → {os.path.basename(opt_path)} ({len(changed_rows)} cue aggiornate)"
+        )
+
+    @Slot()
+    def _on_restore_all_visual_originals(self) -> None:
+        """Restore original high-resolution source files for all optimized image/video cues."""
+        from ui.media_optimizer_dialog import is_visual_optimized_cue
+
+        restored_rows: list[int] = []
+        missing_orig: list[str] = []
+        for idx, cue in enumerate(self._cues):
+            if not is_visual_optimized_cue(cue) or not cue.original_file_path:
+                continue
+            if os.path.isfile(cue.original_file_path):
+                cue.file_path = cue.original_file_path
+                cue.original_file_path = None
+                cue.status = CueStatus.LOADED
+                restored_rows.append(idx)
+            else:
+                missing_orig.append(cue.name)
+
+        if restored_rows:
+            self._refresh_rows_in_place(restored_rows)
+            sel = self._selected_cue()
+            if sel is not None:
+                self._render_cue_in_preview(sel, load_image=True)
+                row = self._cue_list.currentRow()
+                if 0 <= row < len(self._cues):
+                    self._update_cue_readouts(row, sel)
+            self._commit_undo_point()
+            self._mark_modified(True)
+            if self._current_project_path:
+                self._do_save(self._current_project_path)
+            self._status_label.setText(
+                f"Ripristinati i file originali su {len(restored_rows)} cue"
+            )
+        if missing_orig:
+            QMessageBox.warning(
+                self,
+                "Alcuni file originali non trovati",
+                "Le seguenti cue hanno mantenuto la copia ottimizzata perché il file originale "
+                "non è più presente nel percorso originario:\n\n• "
+                + "\n• ".join(missing_orig[:10]),
+            )
+
+    @Slot()
     def _on_quit(self) -> None:
         self.close()
 

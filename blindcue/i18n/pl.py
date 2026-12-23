@@ -2204,4 +2204,54 @@ T: dict[str, str] = {
         'Zostań w programie',
     'Chiudi il programma':
         'Zamknij program',
+    '⚡ &Ottimizza Media dello Show (Full HD / 2K)…':
+        '⚡ &Optymalizuj multimedia pokazu (Full HD / 2K)…',
+    'Ottimizza Media dello Show (Full HD / 2K)':
+        'Optymalizuj multimedia pokazu (Full HD / 2K)',
+    'Ottimizza Media dello Show':
+        'Optymalizuj multimedia pokazu',
+    'Full HD 1080p (1920×1080 — Consigliato Teatro / Proiettori)':
+        'Full HD 1080p (1920×1080 — zalecane dla teatru / projektorów)',
+    '2K / QHD 1440p (2560×1440 — Ideale se usi Zoom / Crop)':
+        '2K / QHD 1440p (2560×1440 — idealne przy Zoom / Kadrowaniu)',
+    'Risoluzione target dello show:':
+        'Docelowa rozdzielczość pokazu:',
+    'File sorgente':
+        'Plik źródłowy',
+    'Tipo':
+        'Typ',
+    'Risoluzione attuale → Target':
+        'Obecna rozdzielczość → Docelowa',
+    'Peso attuale':
+        'Obecny rozmiar',
+    'Cue collegate':
+        'Powiązane cue',
+    '↺ Ripristina file originali':
+        '↺ Przywróć oryginalne pliki',
+    '↺ Ripristina file originali ({} cue)':
+        '↺ Przywróć oryginalne pliki ({} cue)',
+    'Interrompi ottimizzazione':
+        'Przerwij optymalizację',
+    '⚡ Ottimizza Media Ora':
+        '⚡ Optymalizuj teraz',
+    'Pronto.':
+        'Gotowe.',
+    '✓ Tutti i file dello show rientrano già nella risoluzione selezionata (nessuna conversione necessaria).':
+        '✓ Wszystkie pliki pokazu mieszczą się już w wybranej rozdzielczości (konwersja nie jest potrzebna).',
+    'Trovati {} file fuori scala ({} video, {} immagini — totale {}) pronti da ottimizzare.':
+        'Znaleziono {} za dużych plików ({} wideo, {} obrazów — łącznie {}) gotowych do optymalizacji.',
+    "[{}/{}] Ottimizzazione di '{}' in corso…":
+        "[{}/{}] Optymalizacja '{}'…",
+    "✓ Ottimizzazione completata: {} file pronti in '{}/'.":
+        "✓ Optymalizacja zakończona: {} plików gotowych w '{}/'.",
+    "L'ottimizzazione dei file multimediali è disponibile solo a spettacolo fermo (fuori dalla modalità LIVE e senza cue in riproduzione).":
+        'Optymalizacja multimediów jest dostępna tylko przy zatrzymanym pokazie (poza trybem LIVE i bez odtwarzanych cue).',
+    'La scaletta è vuota. Aggiungi prima video o immagini al progetto.':
+        'Lista cue jest pusta. Najpierw dodaj wideo lub obrazy do projektu.',
+    'Salva prima il progetto':
+        'Najpierw zapisz projekt',
+    "Ottimizzato '{}' → {} ({} cue aggiornate)":
+        "Zoptymalizowano '{}' → {} (zaktualizowano {} cue)",
+    'Ripristinati i file originali su {} cue':
+        'Przywrócono oryginalne pliki w {} cue',
 }

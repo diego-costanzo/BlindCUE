@@ -35,6 +35,10 @@ class _MenuMixin:
         )
         file_menu.addSeparator()
         file_menu.addAction(
+            QAction("⚡ &Ottimizza Media dello Show (Full HD / 2K)…", self, triggered=self._on_open_media_optimizer)
+        )
+        file_menu.addSeparator()
+        file_menu.addAction(
             QAction("&Quit", self, shortcut=QKeySequence.StandardKey.Quit, triggered=self._on_quit)
         )
 

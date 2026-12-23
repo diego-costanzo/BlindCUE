@@ -97,13 +97,15 @@ class ProjectManager:
         """
         try:
             media_dir = self.media_dir_for(project_path).resolve()
+            opt_dir = (media_dir / "optimized").resolve()
         except OSError:
             return False
         for cue in cues:
             if cue.media_type == MediaType.GROUP or not cue.file_path:
                 continue
             try:
-                if Path(cue.file_path).resolve().is_relative_to(media_dir):
+                resolved = Path(cue.file_path).resolve()
+                if resolved.is_relative_to(media_dir) and not resolved.is_relative_to(opt_dir):
                     return True
             except (OSError, ValueError):
                 continue
@@ -270,14 +272,24 @@ class ProjectManager:
                     s.to_dict() if hasattr(s, "to_dict") else s for s in surfaces
                 ]
 
+            project_dir = path.parent.resolve()
+            media_dir_root = self.media_dir_for(path).resolve()
             cue_dicts = [cue.to_dict() for cue in cues]
-            if media_map:
-                for cue, item in zip(cues, cue_dicts):
-                    if cue.media_type == MediaType.GROUP or not cue.file_path:
-                        continue
+            for cue, item in zip(cues, cue_dicts):
+                if cue.media_type == MediaType.GROUP or not cue.file_path:
+                    continue
+                if media_map:
                     relative = media_map.get(self._absolute_media_key(cue.file_path))
                     if relative:
                         item["file_path"] = relative
+                        continue
+                # Keep paths inside <project>_media/ (e.g. optimized/ copies) portable automatically
+                try:
+                    resolved_fp = Path(cue.file_path).expanduser().resolve()
+                    if resolved_fp.is_relative_to(media_dir_root):
+                        item["file_path"] = resolved_fp.relative_to(project_dir).as_posix()
+                except (OSError, ValueError):
+                    pass
 
             project_data: dict[str, Any] = {
                 "app": APP_NAME,

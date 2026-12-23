@@ -77,8 +77,9 @@ blindcue/
 │   ├── show_scheduler.py       # Pre/Post-Delay, pausa globale, tick monotonic 33 ms
 │   ├── envelope.py             # Curve di fade, keyframe, SectionSequencer
 │   ├── player_live.py          # LivePlayer: deck A/B, envelope a 50 Hz, sezioni
-│   ├── player_test.py          # TestPlayer: pre-ascolto PFL isolato
-│   ├── audio_analyzer.py       # Waveform streaming O(width), EBU R128, loudnorm atomico via FFmpeg
+│   ├── player_test.py          # TestPlayer: pre-ascolto PFL isolato, VU-meter stereo (QAudioBufferOutput), playhead interpolato ~50 Hz
+│   ├── audio_analyzer.py       # Waveform streaming O(width) con binning proporzionale esatto, EBU R128, loudnorm atomico via FFmpeg
+│   ├── media_optimizer.py      # Ottimizzatore non distruttivo Full HD / 2K in <progetto>_media/optimized/
 │   ├── device_manager.py       # Routing audio (Master/PFL/Earcon), schermi A/B, profili hardware
 │   ├── hardware_profile.py     # Profiler hardware (cache statica), probe VA-API reale, ShowRuntimeGuard
 │   ├── sleep_inhibitor.py      # Anti-sospensione/screensaver cross-platform 100% stdlib
@@ -99,9 +100,10 @@ blindcue/
     ├── waveform_widget.py      # Forma d'onda: IN/OUT, zoom 32x, envelope, sezioni
     ├── group_timeline_editor.py# Studio Timeline multi-traccia per i gruppi
     ├── surface_mapping_dialog.py# Studio superfici e video mapping
+    ├── media_optimizer_dialog.py# Dialogo ottimizzazione media dello show (Full HD / 2K) e ripristino originali
     ├── device_settings_dialog.py# Dispositivi, routing, profilo hardware
     ├── remote_control_dialog.py# QR, PIN, porte, monitor regista
-    └── ...                     # Pannelli, spinbox, tema, layout
+    └── ...                     # Pannelli, spinbox, tema, layout (layout_math.load_scaled_qimage per decode scalato)
 ```
 
 ### La regola delle dipendenze

@@ -1850,6 +1850,7 @@ def main() -> int:
         test_player.signals.position_changed.connect(_on_test_position)
         test_player.signals.eof_reached.connect(_reset_preview_to_in)
         test_player.signals.loop_crossfade_started.connect(main_win._preview_monitor.begin_loop_crossfade)
+        test_player.signals.audio_levels_changed.connect(main_win._preview_monitor.set_audio_levels)
 
         def _on_test_error(msg: str) -> None:
             logger.warning("[MAIN] Pre-Viz error notice: %s", msg)

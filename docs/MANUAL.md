@@ -172,7 +172,7 @@ I conflitti di layer (due cue che si contendono lo stesso layer) sono segnalati 
 
 Il monitor centrale è **muto in sala**: serve a te, in cuffia. I pulsanti sotto il monitor sono:
 
-- **▶ / ⏸ / ⏹** — riproduci, pausa, stop dell'anteprima.
+- **▶ / ⏸ / ⏹** — riproduci, pausa, stop dell'anteprima (per le cue audio il monitor mostra un **VU-meter stereo L/R dinamico verde/arancio/rosso** che rispecchia livello, fade ed envelope in tempo reale anche a sala mutata).
 - **🔗 MIRROR LIVE: OFF / 🔴 MIRROR: ON** — quando attivo, il monitor mostra ciò che è realmente in onda.
 - **🔊 CUFFIA: ON / 🔒 MUTE: ON** — abilita o silenzia il pre-ascolto in cuffia.
 
@@ -219,8 +219,8 @@ L'audio è la parte dove il lavoro di rifinitura si sente di più, e dove BlindC
 
 | Cosa vuoi ottenere | Dove si fa | Effetto |
 |---|---|---|
-| **Ascoltare senza mandare in sala** | Pre-ascolto PFL in cuffia | Il master di sala resta intatto |
-| **Tagliare l'inizio e la fine** | Forma d'onda → **IN / OUT**, oppure `I` / `O` | Aggancio al playhead al campione |
+| **Ascoltare senza mandare in sala** | Pre-ascolto PFL in cuffia | Il master di sala resta intatto; il VU-meter stereo verde/arancio/rosso si muove in tempo reale |
+| **Tagliare l'inizio e la fine** | Forma d'onda → **IN / OUT**, oppure `I` / `O` | Forma d'onda allineata alla riproduzione e testina fluida per tagli precisi |
 | **Entrare e uscire morbidi** | **Fade In / Fade Out** + curva | Logaritmica, S-Curve o lineare |
 | **Disegnare il volume nel tempo** | **Envelope** a keyframe | Ducking, crescendo, dissolvenze irregolari |
 | **Ripetere una parte** | **Sezioni virtuali** (vedi §9) | Loop N volte o vamp infinito |
@@ -709,6 +709,11 @@ I progetti sono file **JSON** con estensione **`.blindcue`**: leggibili, ispezio
 | Salva con nome | `Ctrl+Shift+S` |
 
 Il salvataggio è **atomico**: se manca la corrente durante la scrittura, il file precedente resta intatto.
+
+### Ottimizzazione Media dello Show (Full HD / 2K) e foto ad alta risoluzione
+
+- **Ridimensionamento automatico in memoria delle foto giganti:** quando proietti o visualizzi in Pre-Viz fotografie da 40–60 megapixel, BlindCue le decodifica già scalate in base alla risoluzione dell'uscita e all'eventuale zoom/crop della cue (`QImageReader`), riducendo di oltre l'85% l'uso di RAM e azzerando i ritardi sul primo `GO` senza modificare il file originale.
+- **File → `⚡ Ottimizza Media dello Show (Full HD / 2K)…`:** disponibile durante la preparazione (fuori dalla modalità LIVE e a riproduzione ferma), analizza la scaletta e genera in `<nome_progetto>_media/optimized/` copie fluide **Full HD 1080p** o **2K 1440p** dei soli video 4K e immagini fuori scala. I file sorgenti originali non vengono mai toccati, la durata resta identica al millisecondo (tagli IN/OUT, envelope e sezioni virtuali restano allineati) e con **↺ Ripristina file originali** puoi ricollegare le cue ai file sorgenti in un clic.
 
 ### Autosave e Crash Recovery
 

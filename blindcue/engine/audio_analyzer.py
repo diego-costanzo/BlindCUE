@@ -125,11 +125,11 @@ class WaveformAnalyzer(QRunnable):
             return None
 
         proc: subprocess.Popen | None = None
-        # Keep peak buffer bounded to ~512 KiB max regardless of audio length
-        max_buf_samples = max(16384, self.target_width * 16)
-        # Align max_buf_samples to an even number for lossless pairwise folding
-        if max_buf_samples % 2 != 0:
-            max_buf_samples += 1
+        # Keep peak buffer bounded to ~512 KiB max regardless of audio length.
+        # Round up to a power of two so every 2x folding step divides evenly
+        # without ever shifting or over-weighting trailing samples.
+        raw_cap = max(16384, self.target_width * 16)
+        max_buf_samples = 1 << (raw_cap - 1).bit_length()
 
         try:
             with subprocess.Popen(
@@ -211,9 +211,9 @@ class WaveformAnalyzer(QRunnable):
                             continue
 
                         samples = np.abs(np.frombuffer(chunk[:usable], dtype=np.float32))
+                        if len(carry) > 0:
+                            samples = np.concatenate((carry, samples))
                         if stride > 1:
-                            if len(carry) > 0:
-                                samples = np.concatenate((carry, samples))
                             n_blocks = len(samples) // stride
                             if n_blocks > 0:
                                 reduced = samples[: n_blocks * stride].reshape(n_blocks, stride).max(axis=1)
@@ -223,15 +223,38 @@ class WaveformAnalyzer(QRunnable):
                                 continue
                         else:
                             reduced = samples
+                            carry = np.empty(0, dtype=np.float32)
 
-                        peak_buf = np.concatenate((peak_buf, reduced))
-                        while len(peak_buf) >= max_buf_samples:
-                            even_n = len(peak_buf) - (len(peak_buf) % 2)
-                            tail = peak_buf[even_n:]
-                            peak_buf = np.maximum(peak_buf[0:even_n:2], peak_buf[1:even_n:2])
-                            if len(tail) > 0:
-                                peak_buf = np.concatenate((peak_buf, tail))
-                            stride *= 2
+                        offset = 0
+                        while offset < len(reduced):
+                            space = max_buf_samples - len(peak_buf)
+                            take = min(space, len(reduced) - offset)
+                            peak_buf = np.concatenate((peak_buf, reduced[offset : offset + take]))
+                            offset += take
+                            if len(peak_buf) == max_buf_samples:
+                                # Fold exact power-of-two buffer in pairs and rescale remaining chunk
+                                peak_buf = np.maximum(peak_buf[0::2], peak_buf[1::2])
+                                tail_reduced = reduced[offset:]
+                                stride *= 2
+                                if len(tail_reduced) > 0:
+                                    even_tail = len(tail_reduced) - (len(tail_reduced) % 2)
+                                    if even_tail > 0:
+                                        folded_tail = np.maximum(
+                                            tail_reduced[0:even_tail:2],
+                                            tail_reduced[1:even_tail:2],
+                                        )
+                                    else:
+                                        folded_tail = np.empty(0, dtype=np.float32)
+                                    if even_tail < len(tail_reduced):
+                                        # Keep the single half-stride leftover in raw-sample carry
+                                        half_block = np.full(stride // 2, tail_reduced[-1], dtype=np.float32)
+                                        carry = (
+                                            np.concatenate((half_block, carry))
+                                            if len(carry) > 0
+                                            else half_block
+                                        )
+                                    reduced = folded_tail
+                                    offset = 0
                 except BaseException:
                     proc.kill()
                     raise
@@ -259,7 +282,7 @@ class WaveformAnalyzer(QRunnable):
                     logger.warning("[WAVEFORM] ffmpeg exit timed out for %s", self.file_path)
                     return None
 
-                if len(carry) > 0:
+                if len(carry) >= max(1, stride // 2) or (len(peak_buf) == 0 and len(carry) > 0):
                     peak_buf = np.concatenate((peak_buf, np.array([carry.max()], dtype=np.float32)))
 
                 return peak_buf if len(peak_buf) > 0 else None
@@ -305,28 +328,19 @@ class WaveformAnalyzer(QRunnable):
                     pass
                 return
 
-            # Safe vectorized peak down-sampling to target_width bins
+            # Proportional vectorized peak down-sampling across all n decoded samples
+            # (never drop or compress n % target_width trailing samples into the last pixel,
+            # which previously shifted waveform transients relative to audio playback).
             samples_abs = np.abs(samples)
             n = len(samples_abs)
-            if n <= self.target_width:
-                peaks = np.zeros(self.target_width, dtype=np.float32)
-                peaks[:n] = samples_abs
+            if n == self.target_width:
+                peaks = samples_abs.astype(np.float32, copy=False)
+            elif n < self.target_width:
+                idx = (np.arange(self.target_width, dtype=np.int64) * n) // self.target_width
+                peaks = samples_abs[idx].astype(np.float32, copy=False)
             else:
-                step = n // self.target_width
-                if step >= 1 and step * self.target_width == n:
-                    peaks = samples_abs.reshape(self.target_width, step).max(axis=1).astype(np.float32)
-                elif step >= 2:
-                    trim = step * self.target_width
-                    peaks = samples_abs[:trim].reshape(self.target_width, step).max(axis=1).astype(np.float32)
-                    rem_max = samples_abs[trim:].max()
-                    if rem_max > peaks[-1]:
-                        peaks[-1] = rem_max
-                else:
-                    splits = np.array_split(samples_abs, self.target_width)
-                    peaks = np.array(
-                        [chunk.max() if len(chunk) > 0 else 0.0 for chunk in splits],
-                        dtype=np.float32,
-                    )
+                edges = (np.arange(self.target_width + 1, dtype=np.int64) * n) // self.target_width
+                peaks = np.maximum.reduceat(samples_abs, edges[:-1]).astype(np.float32, copy=False)
 
             # Normalise to 0.0-1.0
             peak_max = peaks.max()

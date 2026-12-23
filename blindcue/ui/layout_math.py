@@ -6,8 +6,85 @@ from functools import lru_cache
 from typing import NamedTuple
 
 import numpy as np
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import (
+    QColor,
+    QImage,
+    QImageIOHandler,
+    QImageReader,
+    QPainter,
+    QPainterPath,
+)
+
+STAGE_IMAGE_BASE_MAX_EDGE = 2560
+STAGE_IMAGE_HARD_MAX_EDGE = 4096
+PREVIEW_IMAGE_MAX_EDGE = 1920
+
+
+def stage_image_max_edge(
+    canvas_w: int = 1920,
+    canvas_h: int = 1080,
+    *,
+    scale: float = 1.0,
+    crop: dict | None = None,
+    dpr: float = 1.0,
+) -> int:
+    """Return a safe long-edge decode cap (px) preserving crispness under zoom/crop.
+
+    Standard stage setups (Full HD / 2K without deep zoom) cap at ``2560 px`` so
+    40–60 MP camera photos decode in ~15–25 ms via JPEG DCT scaling instead of
+    stalling ``GO`` for 150+ ms and consuming ~180 MB of uncompressed RGBA RAM.
+    When the cue applies significant zoom (``scale > 1.0``), tight cropping, or
+    runs on a 4K/HiDPI display, the budget scales up cleanly up to ``4096 px``.
+    """
+    physical_edge = max(1, round(max(canvas_w, canvas_h) * max(1.0, float(dpr))))
+    c = crop or {}
+    try:
+        cw = max(0.25, min(1.0, float(c.get("w", 1.0))))
+        ch = max(0.25, min(1.0, float(c.get("h", 1.0))))
+    except (TypeError, ValueError):
+        cw, ch = 1.0, 1.0
+    crop_zoom = 1.0 / min(cw, ch)
+    eff_zoom = min(2.5, max(1.0, float(scale)) * crop_zoom)
+    needed = round(max(STAGE_IMAGE_BASE_MAX_EDGE, physical_edge * eff_zoom))
+    if needed <= STAGE_IMAGE_BASE_MAX_EDGE:
+        return STAGE_IMAGE_BASE_MAX_EDGE
+    if needed <= 3200:
+        return 3200
+    return STAGE_IMAGE_HARD_MAX_EDGE
+
+
+def load_scaled_qimage(file_path: str, max_edge: int = STAGE_IMAGE_BASE_MAX_EDGE) -> QImage:
+    """Decode *file_path* via ``QImageReader`` with EXIF auto-orient and bounded resolution.
+
+    Images whose longest side is already ``<= max_edge`` are decoded 1:1 without
+    resampling (e.g. 1920×1080 Text Cues and standard stage assets stay bit-exact).
+    Oversized multi-megapixel photos are scaled directly inside Qt's C++ decoder.
+    """
+    reader = QImageReader(file_path)
+    reader.setAutoTransform(True)
+    cap = int(max(64, max_edge))
+    orig = reader.size()
+    if orig.isValid() and orig.width() > 0 and orig.height() > 0:
+        w, h = orig.width(), orig.height()
+        # Account for 90°/270° EXIF orientation swap when computing aspect-preserving size
+        tr = reader.transformation()
+        if bool(tr & QImageIOHandler.Transformation.TransformationRotate90):
+            w, h = h, w
+        longest = max(w, h)
+        if longest > cap:
+            ratio = cap / float(longest)
+            target_w = max(1, round(w * ratio))
+            target_h = max(1, round(h * ratio))
+            # QImageReader.setScaledSize applies in pre-transform image coordinates
+            if bool(tr & QImageIOHandler.Transformation.TransformationRotate90):
+                reader.setScaledSize(QSize(target_h, target_w))
+            else:
+                reader.setScaledSize(QSize(target_w, target_h))
+    img = reader.read()
+    if img.isNull():
+        return QImage(file_path)
+    return img
 
 _ASPECT_RATIO_VALUES: dict[str, float] = {
     "16:9": 16.0 / 9.0,

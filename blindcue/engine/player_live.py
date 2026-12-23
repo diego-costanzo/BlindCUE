@@ -874,6 +874,7 @@ class LivePlayer(_BaseCuePlayer):
                 and idle_p.source() == want_url
                 and idle_p.mediaStatus() in (
                     QMediaPlayer.MediaStatus.LoadedMedia,
+                    QMediaPlayer.MediaStatus.BufferingMedia,
                     QMediaPlayer.MediaStatus.BufferedMedia,
                 )
             )

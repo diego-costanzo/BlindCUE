@@ -278,7 +278,7 @@ class WaveformWidget(QWidget):
             else:
                 self._out_point = 1.0
             if self._playhead is not None and self._playhead_sec is None:
-                self._playhead_sec = round(self._playhead * self._duration_sec, 2)
+                self._playhead_sec = self._playhead * self._duration_sec
         else:
             self._in_point = 0.0
             self._out_point = 1.0
@@ -295,8 +295,13 @@ class WaveformWidget(QWidget):
                 self.update()
             return
         clamped = min(1.0, max(0.0, float(norm_pos)))
-        sec = round(clamped * self._duration_sec, 2) if self._duration_sec > 0 else None
-        if self._playhead != clamped or self._playhead_sec != sec:
+        sec = clamped * self._duration_sec if self._duration_sec > 0 else None
+        prev_sec = self._playhead_sec
+        sec_changed = (
+            (sec is None) != (prev_sec is None)
+            or (sec is not None and prev_sec is not None and abs(sec - prev_sec) >= 1e-4)
+        )
+        if self._playhead is None or abs(self._playhead - clamped) >= 1e-6 or sec_changed:
             self._playhead = clamped
             self._playhead_sec = sec
             self.update()
@@ -316,10 +321,15 @@ class WaveformWidget(QWidget):
             return
         clamped_sec = min(self._duration_sec, max(0.0, float(sec)))
         norm = min(1.0, max(0.0, clamped_sec / self._duration_sec))
-        rounded_sec = round(clamped_sec, 2)
-        if self._playhead != norm or self._playhead_sec != rounded_sec:
+        prev_sec = self._playhead_sec
+        if (
+            self._playhead is None
+            or prev_sec is None
+            or abs(self._playhead - norm) >= 1e-6
+            or abs(prev_sec - clamped_sec) >= 1e-4
+        ):
             self._playhead = norm
-            self._playhead_sec = rounded_sec
+            self._playhead_sec = clamped_sec
             self.update()
 
     def playhead_seconds(self) -> float | None:
@@ -328,7 +338,7 @@ class WaveformWidget(QWidget):
             return None
         if self._playhead_sec is not None:
             return self._playhead_sec
-        return round(self._playhead * self._duration_sec, 2)
+        return self._playhead * self._duration_sec
 
     def duration_seconds(self) -> float:
         """Media duration in seconds known by the widget (0 if unknown)."""
@@ -1029,24 +1039,28 @@ class WaveformWidget(QWidget):
             bar_w = w / visible_count
             for k in range(visible_count):
                 idx = i0 + k
-                x = k * bar_w
+                x = self._sec_to_x((idx / n) * dur)
+                next_x = self._sec_to_x(((idx + 1) / n) * dur)
+                col_w = max(1.0, next_x - x)
                 bar_h = float(self._peaks[idx]) * mid_y * 0.88
-                frac = idx / n
+                frac = (idx + 0.5) / n
                 painter.setBrush(active_clr if self._in_point <= frac <= self._out_point else inactive_clr)
                 painter.drawRect(
-                    int(x),
+                    round(x),
                     int(mid_y - bar_h),
-                    max(1, int(bar_w) - (1 if bar_w >= 2.0 else 0)),
+                    max(1, round(col_w) - (1 if bar_w >= 2.5 else 0)),
                     max(1, int(bar_h * 2)),
                 )
         else:
-            step = visible_count / w
+            vis_start = self._view_start_sec
             for px in range(w):
-                b0 = i0 + int(px * step)
-                b1 = min(i1, max(b0 + 1, i0 + int((px + 1) * step)))
+                f0 = max(0.0, min(1.0, (vis_start + (px / w) * span) / dur))
+                f1 = max(f0, min(1.0, (vis_start + ((px + 1) / w) * span) / dur))
+                b0 = min(n - 1, max(0, int(f0 * n)))
+                b1 = min(n, max(b0 + 1, math.ceil(f1 * n)))
                 peak = float(self._peaks[b0:b1].max())
                 bar_h = peak * mid_y * 0.88
-                frac = ((b0 + b1) * 0.5) / n
+                frac = (f0 + f1) * 0.5
                 painter.setBrush(active_clr if self._in_point <= frac <= self._out_point else inactive_clr)
                 painter.drawRect(px, int(mid_y - bar_h), 1, max(1, int(bar_h * 2)))
 

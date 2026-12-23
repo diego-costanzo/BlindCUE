@@ -67,8 +67,10 @@ from ui.layout_math import (
     MediaFrameGeometry,
     compute_media_frame_geometry,
     feathered_mask_image,
+    load_scaled_qimage,
     parse_aspect_ratio,
     polygon_path_from_normalized,
+    stage_image_max_edge,
 )
 from ui.tappo_pattern import is_default_tappo_path, render_default_tappo_pixmap
 from ui.theme import DEFAULT_LOGO_PATH
@@ -1071,17 +1073,28 @@ class OutputWindow(QWidget):
                 logger.warning("[OUTPUT] Image file not found: %s", file_path)
                 return
 
+            cw, ch = self._canvas_size()
+            max_edge = stage_image_max_edge(
+                cw,
+                ch,
+                scale=scale,
+                crop=crop,
+                dpr=self.devicePixelRatioF(),
+            )
             try:
                 st = os.stat(file_path)
-                pix_key = (file_path, st.st_mtime_ns, st.st_size)
+                pix_key = (file_path, st.st_mtime_ns, st.st_size, max_edge)
             except OSError:
-                pix_key = (file_path, 0, 0)
+                pix_key = (file_path, 0, 0, max_edge)
 
             pix = self._image_pixmap_cache.get(pix_key)
             if pix is not None and not pix.isNull():
                 self._image_pixmap_cache.move_to_end(pix_key)
             else:
-                pix = QPixmap(file_path)
+                qimg = load_scaled_qimage(file_path, max_edge)
+                if qimg.isNull():
+                    return
+                pix = QPixmap.fromImage(qimg)
                 if pix.isNull():
                     return
                 self._image_pixmap_cache[pix_key] = pix

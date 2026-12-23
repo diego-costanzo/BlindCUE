@@ -1986,4 +1986,54 @@ T: dict[str, str] = {
         'Stay in the program',
     'Chiudi il programma':
         'Close the program',
+    '⚡ &Ottimizza Media dello Show (Full HD / 2K)…':
+        '⚡ &Optimise Show Media (Full HD / 2K)…',
+    'Ottimizza Media dello Show (Full HD / 2K)':
+        'Optimise Show Media (Full HD / 2K)',
+    'Ottimizza Media dello Show':
+        'Optimise Show Media',
+    'Full HD 1080p (1920×1080 — Consigliato Teatro / Proiettori)':
+        'Full HD 1080p (1920×1080 — Recommended for Theatre / Projectors)',
+    '2K / QHD 1440p (2560×1440 — Ideale se usi Zoom / Crop)':
+        '2K / QHD 1440p (2560×1440 — Ideal when using Zoom / Crop)',
+    'Risoluzione target dello show:':
+        'Target show resolution:',
+    'File sorgente':
+        'Source file',
+    'Tipo':
+        'Type',
+    'Risoluzione attuale → Target':
+        'Current resolution → Target',
+    'Peso attuale':
+        'Current size',
+    'Cue collegate':
+        'Linked cues',
+    '↺ Ripristina file originali':
+        '↺ Restore original files',
+    '↺ Ripristina file originali ({} cue)':
+        '↺ Restore original files ({} cues)',
+    'Interrompi ottimizzazione':
+        'Cancel optimisation',
+    '⚡ Ottimizza Media Ora':
+        '⚡ Optimise Media Now',
+    'Pronto.':
+        'Ready.',
+    '✓ Tutti i file dello show rientrano già nella risoluzione selezionata (nessuna conversione necessaria).':
+        '✓ All show files already fit within the selected resolution (no conversion needed).',
+    'Trovati {} file fuori scala ({} video, {} immagini — totale {}) pronti da ottimizzare.':
+        'Found {} oversized file(s) ({} video, {} image — total {}) ready to optimise.',
+    "[{}/{}] Ottimizzazione di '{}' in corso…":
+        "[{}/{}] Optimising '{}'…",
+    "✓ Ottimizzazione completata: {} file pronti in '{}/'.":
+        "✓ Optimisation complete: {} file(s) ready in '{}/'.",
+    "L'ottimizzazione dei file multimediali è disponibile solo a spettacolo fermo (fuori dalla modalità LIVE e senza cue in riproduzione).":
+        'Media optimisation is only available while the show is stopped (outside LIVE mode and with no playing cues).',
+    'La scaletta è vuota. Aggiungi prima video o immagini al progetto.':
+        'The cue list is empty. Add videos or images to the project first.',
+    'Salva prima il progetto':
+        'Save the project first',
+    "Ottimizzato '{}' → {} ({} cue aggiornate)":
+        "Optimised '{}' → {} ({} cues updated)",
+    'Ripristinati i file originali su {} cue':
+        'Restored original files on {} cues',
 }

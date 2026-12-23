@@ -62,8 +62,10 @@ from ui.layout_math import (
     blur_alpha_mask,
     compute_media_frame_geometry,
     feathered_mask_image,
+    load_scaled_qimage,
     parse_aspect_ratio,
     polygon_path_from_normalized,
+    stage_image_max_edge,
 )
 from ui.tappo_pattern import is_default_tappo_path, render_default_tappo_pixmap
 from ui.theme import DEFAULT_LOGO_PATH
@@ -121,7 +123,7 @@ class QmlOutputWindow(QQuickView):
         self._video_layouts: dict[int, dict[str, Any]] = {}
         self._image_visible: dict[int, bool] = {1: False, 2: False, 3: False}
         self._image_layouts: dict[int, dict[str, Any]] = {}
-        self._image_cache: OrderedDict[tuple[str, int, int], QImage] = OrderedDict()
+        self._image_cache: OrderedDict[tuple[str, int, int, int], QImage] = OrderedDict()
         self._surface_mask_cache: OrderedDict[tuple[Any, ...], QImage] = OrderedDict()
         self._calib_visible: bool = False
         self._active_calib_surface_id: str | None = None
@@ -326,7 +328,11 @@ class QmlOutputWindow(QQuickView):
             self._bridge.set_layer0_url("")
             return False
 
-        img = QImage(target_path)
+        cw, ch = self._canvas_size()
+        img = load_scaled_qimage(
+            target_path,
+            stage_image_max_edge(cw, ch, dpr=self.devicePixelRatioF()),
+        )
         if img.isNull():
             logger.warning("[OUTPUT-QML] Layer 0 image could not be loaded: %s", target_path)
             return False
@@ -1199,17 +1205,25 @@ class QmlOutputWindow(QQuickView):
                 logger.warning("[OUTPUT-QML] Image file not found: %s", file_path)
                 return
 
+            cw, ch = self._canvas_size()
+            max_edge = stage_image_max_edge(
+                cw,
+                ch,
+                scale=scale,
+                crop=crop,
+                dpr=self.devicePixelRatioF(),
+            )
             try:
                 st = os.stat(file_path)
-                img_key = (file_path, st.st_mtime_ns, st.st_size)
+                img_key = (file_path, st.st_mtime_ns, st.st_size, max_edge)
             except OSError:
-                img_key = (file_path, 0, 0)
+                img_key = (file_path, 0, 0, max_edge)
 
             img = self._image_cache.get(img_key)
             if img is not None and not img.isNull():
                 self._image_cache.move_to_end(img_key)
             else:
-                img = QImage(file_path)
+                img = load_scaled_qimage(file_path, max_edge)
                 if img.isNull():
                     logger.warning("[OUTPUT-QML] Failed to decode image: %s", file_path)
                     return
