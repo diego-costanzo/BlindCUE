@@ -588,6 +588,42 @@ def test_auto_go_never_pulls_the_go_pointer_back(window):
     assert window._go_target_index() == 4
 
 
+def test_loop_group_go_arms_standby_after_group_so_release_is_reachable(window):
+    """Firing a Loop Scena group places Standby past the group (e.g. on ACTION_RELEASE),
+    and automatic loop cycles never pull Standby back inside the group."""
+    grp = Cue(name="Loop Scena", media_type=MediaType.GROUP, file_path="", cue_id=201)
+    grp.group_mode = GroupMode.LOOP.value
+    c1, c2, c3 = _media(202), _media(203), _media(204)
+    c1.parent_id = c2.parent_id = c3.parent_id = 201
+    rel = _action(205, kind=ACTION_RELEASE)
+    after = _media(206)
+    window._cues = [grp, c1, c2, c3, rel, after]
+    window._refresh_cue_list()
+
+    # GO #1 on the LOOP group starts c1 and arms Standby on ACTION_RELEASE (row 4)
+    window._fire_cue_chain(0)
+    assert window._fired[-1] is c1
+    assert window._go_target_index() == 4
+
+    # Automatic loop steps c1 -> c2 -> c3 -> c1 must keep Standby armed on row 4
+    window.trigger_auto_follow_from(c1)
+    assert window._fired[-1] is c2
+    assert window._go_target_index() == 4
+
+    window.trigger_auto_follow_from(c2)
+    assert window._fired[-1] is c3
+    assert window._go_target_index() == 4
+
+    window.trigger_auto_follow_from(c3)
+    assert window._fired[-1] is c1
+    assert window._go_target_index() == 4
+
+    # GO #2 (keyboard/OSC) reaches ACTION_RELEASE cleanly
+    window._fire_cue_chain(window._go_target_index())
+    assert window._fired[-1] is rel
+    assert window._go_target_index() == 5
+
+
 def test_go_label_waits_when_the_target_is_the_exclusive_cue(window, tmp_path):
     excl = _media(95)
     excl.file_path = str(tmp_path / "x.wav")
@@ -710,6 +746,33 @@ def test_mark_layer_stopped_demotes_only_that_layer(window):
     window.mark_layer_stopped(2)
     assert a.status == CueStatus.LIVE
     assert b.status == CueStatus.LOADED
+
+
+def test_mark_layer_stopped_batch_skips_redundant_table_refresh(window, monkeypatch):
+    a = _media(82, layer=1)
+    b = _media(83, layer=2)
+    a.status = b.status = CueStatus.LIVE
+    window._cues = [a, b]
+    refreshes = 0
+
+    def _count_refresh():
+        nonlocal refreshes
+        refreshes += 1
+
+    monkeypatch.setattr(window, "_refresh_cue_list", _count_refresh)
+    window.mark_layer_stopped(1, refresh=False)
+    window.mark_layer_stopped(2, refresh=False)
+    assert refreshes == 0
+    assert a.status == CueStatus.LOADED
+    assert b.status == CueStatus.LOADED
+
+
+def test_show_reset_signal_emitted_on_new_show(window):
+    emitted = []
+    window.show_reset_requested.connect(lambda: emitted.append(True))
+    window._is_modified = False
+    window._on_new_show()
+    assert emitted == [True]
 
 
 def test_note_shows_and_goes_away_on_the_next_go(window):

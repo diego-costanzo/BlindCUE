@@ -7,7 +7,11 @@
 <p align="center">
   <b>An open-source QLab alternative for Linux, Windows and macOS.</b><br>
   Cue-based playback for theatre, dance, concerts and live events: a separate director console and a clean stage output,<br>
-  three projection layers, LAN remote control (web + OSC). No cloud, no proprietary dependencies.
+  three projection layers (six with dual projectors), LAN remote control (web + OSC). No cloud, no proprietary dependencies.<br>
+  <a href="https://diego-costanzo.github.io/BlindCUE/">Project Website</a> ·
+  <a href="https://github.com/diego-costanzo/BlindCUE/releases">Releases &amp; Windows Installer</a> ·
+  <a href="docs/MANUAL.md">User Manual (IT)</a> ·
+  <a href="CONTRIBUTING.md">Contribute / Fork</a>
 </p>
 
 <p align="center">
@@ -61,16 +65,15 @@ below are implemented and tested, but the project is young.
 programming and verified on real hardware. It is not a commercial product with
 guaranteed support: it is an open-source project born from a real show.
 
-**How tested.** Every release passes over 700 automated checks on Linux:
-more than 630 `pytest` tests plus five harnesses (functional, sections, live groups,
-integration, mixin fuzz) that drive the real application with real media. See
-[docs/TEST_FINDINGS.md](docs/TEST_FINDINGS.md) and
-[docs/AUDIT_LOGBOOK.md](docs/AUDIT_LOGBOOK.md).
+**How tested.** Every release passes over 640 automated `pytest` tests on Linux
+plus real-hardware dual-monitor stress tests (TV + projector, 6 simultaneous 4K/FHD
+video layers, dual-deck loop crossfades, quad keystone, GPU masks, remote OSC and
+continuous sessions over 35 minutes).
 
 **Not verified yet.** Deep testing has been on Linux (Wayland). Not yet
-covered: codecs beyond H.264 (HEVC, VP9, ProRes), 4K/10-bit files, 5.1/7.1 audio
-on an external system, projector edge blending, continuous sessions over
-10 minutes. Before a real show, run a full dress rehearsal with your own
+covered: codecs beyond H.264 (HEVC, VP9, ProRes), 10-bit HDR video, 5.1/7.1 audio
+on an external system, projector edge blending, and deep real-hardware verification
+on Windows and macOS. Before a real show, run a full dress rehearsal with your own
 computer, projector and files — that applies to any live software.
 
 ## Highlights
@@ -90,7 +93,9 @@ computer, projector and files — that applies to any live software.
 
 ## Install
 
-One command on all three systems:
+**Windows 10 / 11 (easiest):** download the standalone installer (`BlindCue-Setup-*.exe`, FFmpeg bundled) from [GitHub Releases](https://github.com/diego-costanzo/BlindCUE/releases).
+
+**Linux (Wayland) & macOS (or Windows from source):** one command on all three systems:
 
 ```bash
 git clone https://github.com/diego-costanzo/BlindCUE.git
@@ -186,21 +191,18 @@ Linux:
 
 | Verifica | Casi | Copre |
 |---|---|---|
-| `pytest tests/` | 630+ | Macchina a stati, sezioni, envelope, persistenza, robustezza, integrazione, regressioni audit, sicurezza, fuzzing, parità backend |
+| `pytest tests/` | 640+ | Macchina a stati, sezioni, envelope, persistenza, robustezza, integrazione, regressioni live, sicurezza, fuzzing, parità backend |
 | suite funzionale | 49 | Rendering pixel-level, media reali, logica, gruppi, persistenza, doppia uscita |
 | sezioni live | 11 | Sezioni, skip, vamp, salti su playback audio e video reale |
 | gruppi live | 6 | STEP, SEQUENCE, SIMULTANEOUS, LOOP, RANDOM su media veri |
 | integrazione | 12 | Gruppi annidati/vuoti, PANIC/BLACKOUT in scena, 300 GO, 100 salti |
 | fuzz dei mixin | 5 | 400-600 operazioni UI casuali con invarianti e controllo risorse |
 
-Dettaglio dei bug trovati e corretti, con il metodo usato per trovarli:
-[docs/TEST_FINDINGS.md](docs/TEST_FINDINGS.md) e [docs/AUDIT_LOGBOOK.md](docs/AUDIT_LOGBOOK.md).
-
 **Cosa non è stato ancora verificato.** Windows e macOS sono supportati
 dall'installer ma il collaudo approfondito è stato fatto su Linux (Wayland).
-X11 non è supportato. Non sono stati provati: codec oltre H.264 (HEVC, VP9, ProRes), file 4K o
-10 bit, audio multicanale 5.1/7.1 su impianto esterno, edge blending tra due
-proiettori sovrapposti, sessioni continue oltre i 10 minuti.
+X11 non è supportato. Non sono stati ancora collaudati a fondo: codec oltre H.264
+(HEVC, VP9, ProRes), video 10 bit HDR, audio multicanale 5.1/7.1 su impianto
+esterno ed edge blending tra due proiettori sovrapposti.
 
 **Consiglio pratico.** Prima di uno spettacolo vero, fai una prova generale con
 il tuo computer, il tuo proiettore e i tuoi file. Vale per qualunque software
@@ -273,7 +275,13 @@ sostituire.
 ## Screenshot
 
 <p align="center">
-  <img src="docs/screenshots/director-console.jpg" alt="Console di regia di BlindCUE con scaletta, ispettore e anteprima" width="880">
+  <img src="docs/screenshots/director-console.jpg" alt="Console di regia di BlindCUE con scaletta, ispettore e anteprima" width="880"><br>
+  <em>Modalità Progetto: scaletta cue, anteprima Pre-Viz, forma d'onda e ispettore</em>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/live-dual-mode.jpg" alt="Modalità LIVE di BlindCUE con due proiettori indipendenti A e B affiancati" width="880"><br>
+  <em>Modalità LIVE (F5) con due proiettori indipendenti: Proiettore A e Proiettore B affiancati, blocco sicurezza layer e trasporto GO</em>
 </p>
 
 ---
@@ -453,8 +461,9 @@ BlindCUE/
 │   ├── services/            # Web Remote (HTTP+SSE), OSC, QR, coordinamento remoto
 │   └── ui/                  # Widget Qt; il pacchetto main_window/ è suddiviso in mixin
 ├── tests/                   # Suite headless: robustezza, integrazione, show engine
-├── docs/                    # ARCHITECTURE.md, MANUAL.md, manual/, screenshots/, report
-├── tools/                   # build_manual.py, benchmark e script di supporto
+├── docs/                    # MANUAL.md, ARCHITECTURE.md, sorgenti manuali IT/EN/PL, screenshots/
+├── tools/                   # build_manual.py, i18n_check.py e script per manuali/traduzioni
+├── site/                    # Pagina pubblica GitHub Pages (diego-costanzo.github.io/BlindCUE)
 ├── packaging/               # Script di pacchettizzazione (Windows installer)
 ├── setup.py                 # installer universale: rileva l'OS e apre la GUI
 ├── uninstall.py             # disinstallazione guidata: rimuove tutto, senza tracce
@@ -476,7 +485,7 @@ Dettaglio dei moduli, flusso dati e guida all'estensione: **[docs/ARCHITECTURE.m
 La suite gira **headless** (backend Qt `offscreen`) e non richiede un display:
 
 ```bash
-# Tutta la suite (oltre 630 test)
+# Tutta la suite (oltre 640 test)
 QT_QPA_PLATFORM=offscreen pytest -q tests/
 
 # Solo la macchina a stati dello show (nessuna dipendenza Qt, millisecondi)
@@ -516,17 +525,11 @@ girare su una macchina dedicata:
 | integrazione | 12 | Casi limite: gruppi annidati/vuoti, PANIC/BLACKOUT, 300 GO, 100 salti |
 | fuzz mixin | 5 | 400-600 operazioni UI casuali, invarianti dopo ogni passo, fd/thread |
 
-Il resoconto completo dei bug trovati e del metodo usato è in
-[docs/TEST_FINDINGS.md](docs/TEST_FINDINGS.md).
-
----
-
 ## Documentazione
 
 - **[Manuale Utente](docs/MANUAL.md)** — uso quotidiano, tutte le funzioni, scorciatoie, emergenze, troubleshooting.
 - **[Architettura](docs/ARCHITECTURE.md)** — struttura interna, flusso dati, concorrenza, come estendere o fare fork.
-- **[Collaudo](docs/TEST_FINDINGS.md)** — collaudo su hardware reale, prestazioni misurate e bug risolti.
-- **[Diario di Bordo Audit](docs/AUDIT_LOGBOOK.md)** — audit di affidabilità live, correzioni applicate e checklist per le iterazioni future.
+- **[Guida ai contributi e fork](CONTRIBUTING.md)** — come configurare l'ambiente di sviluppo, eseguire i test e inviare Pull Request.
 
 ---
 

@@ -168,7 +168,8 @@ class _RemoteMixin:
             return
         if hasattr(self, "_earcon_mgr"):
             self._earcon_mgr.play_go()
-        self._apply_inspector_to_cue()
+        if not self._live_mode:
+            self._apply_inspector_to_cue()
         target_idx = self._go_target_index()
         self._remember_manual_go(target_idx)
         self._fire_cue_chain(target_idx)

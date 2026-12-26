@@ -509,6 +509,8 @@ La modalità di ogni sezione (loop, vamp, salta) viene rispettata **a ogni passa
 
 Le sezioni sono la risposta al problema classico del teatro: "questa musica deve continuare finché l'attore non esce". Metti il vamp in loop, poi interrompi quando serve.
 
+> **Consiglio pratico sui file audio:** per tagli `IN`/`OUT`, loop stretti e sezioni virtuali precisi al millisecondo, preferisci file **WAV** o **FLAC** (oppure **MP3 CBR** con intestazione standard). Alcuni MP3 a bitrate variabile (VBR) privi di header Xing/LAME stimano la durata dal bitrate e possono introdurre uno scarto di alcuni decimi di secondo nei salti.
+
 ---
 
 ## 10. Audio: routing, loudness e Jam Mode
@@ -576,9 +578,9 @@ Apri **`⚙ Dispositivi · Uscite`** e scegli la **Modalità Uscita**. Il compor
 
 **Come funzionano le due uscite indipendenti.** BlindCUE apre **due** finestre di proiezione: l'uscita **A** sul primo schermo esterno e l'uscita **B** sul secondo. Ogni uscita ha i propri tre layer, quindi puoi avere fino a **sei contenuti simultanei** (tre per proiettore). La regia resta sul monitor primario. La modalità richiede **due proiettori esterni oltre al monitor di regia** (tre display in totale): se ne manca uno, BlindCue non attiva la modalità e torna alla singola uscita, senza mai lasciare il proiettore nero.
 
-**Quale proiettore alimenta A e quale B.** Quando sono collegati **due proiettori esterni**, nel pannello dei layer compare in alto una riga con **Proiettore A** e **Proiettore B**: scegli lì lo schermo fisico di ciascuna uscita. La scelta viene salvata e ricordata al riavvio; se scegli lo stesso proiettore per entrambe, BlindCUE li scambia automaticamente. Con un solo proiettore la riga non compare: l'uscita A va lì e non c'è nulla da scegliere. Con nessun proiettore esterno l'uscita si apre in finestra sul monitor di regia, per le prove.
+**Quale proiettore alimenta A e quale B.** Quando sono collegati **due proiettori esterni**, in **Modalità LIVE (`F5`)** il monitor inferiore si divide in due colonne affiancate e compatte: **PROIETTORE A** (badge azzurro) a sinistra e **PROIETTORE B** (badge viola) a destra, ciascuna con il proprio selettore schermo in cima e i propri tre layer sempre riconoscibili dai badge **`L3`**, **`L2`**, **`L1`**. La scelta dello schermo viene salvata e ricordata al riavvio; se scegli lo stesso proiettore per entrambe le uscite, BlindCUE li scambia automaticamente. Con un solo proiettore compare solo l'uscita principale a tutta larghezza. Con nessun proiettore esterno l'uscita si apre in finestra sul monitor di regia, per le prove.
 
-**Come assegnare una cue all'uscita B.** Seleziona una cue (o più cue) e, nell'ispettore nella scheda **Video · Foto**, usa **Proiettore: A · Schermo 1 / B · Schermo 2**. Il selettore compare solo quando la modalità Due uscite indipendenti è attiva. In tabella le cue dell'uscita B mostrano il badge `B·L2` accanto al numero di layer; nel pannello live compaiono le righe dedicate all'uscita B. I conflitti di layer sono calcolati separatamente per A e per B: `A·L2` e `B·L2` possono convivere senza problemi.
+**Come assegnare una cue all'uscita B.** Seleziona una cue (o più cue) e, nell'ispettore nella scheda **Video · Foto**, usa **Proiettore: A · Schermo 1 / B · Schermo 2**. Il selettore compare solo quando la modalità Due uscite indipendenti è attiva. In tabella le cue dell'uscita B mostrano il badge `B·L2` accanto al numero di layer; nel monitor LIVE compaiono nella colonna dedicata **PROIETTORE B**. I conflitti di layer sono calcolati separatamente per A e per B: `A·L2` e `B·L2` possono convivere senza problemi.
 
 **Limite di Linux/Wayland.** Su Wayland un compositore può rifiutare una finestra che attraversa due uscite. Se i proiettori non si uniscono, usa un compositore che consenta lo spanning (per esempio KWin/KDE Plasma): il dialogo mostra un avviso quando rileva questa condizione. X11 non è supportato.
 

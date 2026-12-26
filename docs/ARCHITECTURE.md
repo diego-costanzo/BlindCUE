@@ -3,7 +3,7 @@
 Documento tecnico per chi vuole **manutenere, estendere, correggere o fare un fork** di BlindCue.
 Descrive come è organizzato il codice, dove vive ogni responsabilità, quali sono i confini da non violare e come verificare le modifiche.
 
-Per l'uso del software vedi il **[Manuale Utente](MANUAL.md)**; per la cronologia di collaudo e audit vedi **[TEST_FINDINGS.md](TEST_FINDINGS.md)** e **[AUDIT_LOGBOOK.md](AUDIT_LOGBOOK.md)**.
+Per l'uso del software vedi il **[Manuale Utente](MANUAL.md)**; per le regole di sviluppo e fork vedi **[CONTRIBUTING.md](../CONTRIBUTING.md)**.
 
 ---
 

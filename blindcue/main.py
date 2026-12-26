@@ -281,6 +281,29 @@ def resolve_standby_warm_target(
     return target_layer, cand
 
 
+def _upcoming_image_cues(cues: list[Cue], go_target_index: int) -> list[Cue]:
+    """Return upcoming IMAGE cues at *go_target_index* (direct or inside a group) for pre-warm."""
+    if not cues or not (0 <= go_target_index < len(cues)):
+        return []
+    cand = cues[go_target_index]
+    if cand.media_type == MediaType.IMAGE:
+        return [cand] if (cand.file_path and os.path.isfile(cand.file_path)) else []
+    if cand.media_type != MediaType.GROUP:
+        return []
+    kids = ShowEngine.children_of(cues, cand.cue_id)
+    if not kids:
+        return []
+    if cand.group_mode == GroupMode.SIMULTANEOUS.value:
+        return [
+            k for k in kids
+            if k.media_type == MediaType.IMAGE and k.file_path and os.path.isfile(k.file_path)
+        ][:6]
+    first = kids[0]
+    if first.media_type == MediaType.IMAGE and first.file_path and os.path.isfile(first.file_path):
+        return [first]
+    return []
+
+
 def create_standby_warm_sync(
     *,
     cues_fn,
@@ -290,6 +313,7 @@ def create_standby_warm_sync(
     effective_layer_fn,
     waiting_layers_fn,
     fading_layers_set: set[int],
+    image_warm_fn=None,
 ):
     """Build a cached standby warm-deck sync callback to avoid redundant stat calls."""
     last_key: tuple | None = None
@@ -310,6 +334,7 @@ def create_standby_warm_sync(
                     cand.status,
                     bool(getattr(cand, "text_spec", None)),
                     int(effective_layer_fn(cand)),
+                    float(getattr(cand, "scale", 1.0)),
                 )
                 if cand is not None
                 else None
@@ -337,6 +362,10 @@ def create_standby_warm_sync(
             if sync_key == last_key:
                 return
             last_key = sync_key
+
+            if image_warm_fn is not None:
+                for img_cue in _upcoming_image_cues(cues, idx):
+                    image_warm_fn(img_cue)
 
             resolved = resolve_standby_warm_target(
                 cues,
@@ -1150,6 +1179,11 @@ def wire_live_controller(
             return bool(kids)
         return mode == GroupMode.LOOP.value
 
+    def _prewarm_upcoming_image(img_cue: Cue) -> None:
+        win = _out_window(_effective_layer(img_cue))
+        if hasattr(win, "prewarm_image"):
+            win.prewarm_image(img_cue.file_path, scale=img_cue.scale, crop=img_cue.crop)
+
     _sync_standby_warm_deck = create_standby_warm_sync(
         cues_fn=lambda: main_win._cues,
         go_target_index_fn=main_win._go_target_index,
@@ -1161,6 +1195,7 @@ def wire_live_controller(
             if scheduler.pending_for_layer(l_idx, "PRE") is not None
         },
         fading_layers_set=fading_layers,
+        image_warm_fn=_prewarm_upcoming_image,
     )
 
     warm_sync_timer = QTimer(main_win)
@@ -1442,6 +1477,7 @@ def wire_live_controller(
             if kind in (ACTION_STOP, ACTION_FADE):
                 fade = 0.05 if kind == ACTION_STOP else max(0.05, seconds)
                 plan = stop_plan(spec, main_win._cues, active_live_cues, waiting, dual_active=dual)
+                any_stopped = False
                 for l_idx, how in plan.items():
                     if how == STOP_SILENCE:
                         # The layer already waits for a cue that is not a
@@ -1449,7 +1485,8 @@ def wire_live_controller(
                         # Pre-Delay ends): silence the old cue, keep the start.
                         # The silenced cue is no longer on air for the lists.
                         _silence_layer(l_idx, fade)
-                        main_win.mark_layer_stopped(l_idx)
+                        main_win.mark_layer_stopped(l_idx, refresh=False)
+                        any_stopped = True
                         pre = scheduler.pending_for_layer(l_idx, "PRE")
                         if pre is not None:  # the panel keeps the countdown of the waiting cue
                             main_win.update_live_layer_phase(
@@ -1457,8 +1494,11 @@ def wire_live_controller(
                     elif how == STOP_CANCEL_START:
                         _cancel_waiting_start(l_idx)
                     else:
-                        main_win.mark_layer_stopped(l_idx)
+                        main_win.mark_layer_stopped(l_idx, refresh=False)
+                        any_stopped = True
                         _on_layer_clear_requested(l_idx, fade_override=fade)
+                if any_stopped:
+                    main_win._refresh_cue_list()
                 if spec.get("target") == ACTION_TARGET_ALL:
                     # "Everything" also covers other action cues still waiting.
                     for key in scheduler.pending_layers():
@@ -1862,10 +1902,24 @@ def wire_live_controller(
         except Exception as exc:  # noqa: BLE001 - failsafe Fade All
             logger.error("[MAIN] Error executing Fade All: %s", exc)
 
+    def _on_show_reset_requested() -> None:
+        """Release FFmpeg decoders and stage image caches when switching shows."""
+        try:
+            for lp in live_players.values():
+                if hasattr(lp, "release_media"):
+                    lp.release_media()
+            for out in (output_win, output_win_b):
+                if out is not None and hasattr(out, "clear_media_caches"):
+                    out.clear_media_caches()
+            logger.info("[MAIN] Released live decoders and stage caches for new show")
+        except Exception as exc:  # noqa: BLE001 - failsafe reset risorse
+            logger.error("[MAIN] Error releasing show media caches: %s", exc)
+
     main_win.layer_clear_requested.connect(_on_layer_clear_requested)
     main_win.fade_all_requested.connect(_on_fade_all_requested)
     main_win.blackout_requested.connect(_on_blackout_requested)
     main_win.panic_requested.connect(_on_panic_requested)
+    main_win.show_reset_requested.connect(_on_show_reset_requested)
     main_win.pause_all_toggled.connect(lambda: _set_global_paused(not scheduler.is_paused()))
     main_win.pause_all_set.connect(_set_global_paused)
 

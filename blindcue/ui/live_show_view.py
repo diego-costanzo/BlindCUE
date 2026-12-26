@@ -1038,18 +1038,19 @@ class LiveShowPanel(QWidget):
         root.addWidget(self.standby_bar)
 
         # ── 3. Bottom Transport & Live Output Dock ───────────────────────────
-        dock = QHBoxLayout()
-        dock.setSpacing(10)
-        root.addLayout(dock)
+        self._dock_layout = QHBoxLayout()
+        self._dock_layout.setSpacing(8)
+        root.addLayout(self._dock_layout)
 
         self.live_status = LiveStatusPanel(compact_live_mode=True)
-        self.live_status.setMinimumHeight(140)
-        dock.addWidget(self.live_status, stretch=52)
+        self.live_status.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.live_status.dual_mode_changed.connect(self._on_dual_mode_changed)
+        self._dock_layout.addWidget(self.live_status, stretch=54)
 
         # Safety Lock Button: Protects Layer controls against accidental touches in crowded control booths
         self.btn_layer_lock = HoldProgressButton(
-            text_idle="🔒\nBLOCCO\nLAYER\n(Tieni 1,2s)",
-            text_active="🔓\nLAYER\nATTIVI\n(Click = 🔒)",
+            text_idle="🔒\nBLOCCO\nLAYER\n(1,2s)",
+            text_active="🔓\nLAYER\nATTIVI\n(Click)",
             hold_ms=1200,
             deactivate_hold_ms=0,  # 1 immediate click to re-lock
             is_toggle=True,
@@ -1063,28 +1064,39 @@ class LiveShowPanel(QWidget):
             text_color_active="#6ee7b7",
             fill_color="#ef4444",
         )
-        self.btn_layer_lock.setFixedWidth(78)
-        self.btn_layer_lock.setMinimumHeight(140)
+        self.btn_layer_lock.setFixedWidth(74)
+        self.btn_layer_lock.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         self.btn_layer_lock.setFont(QFont("sans-serif", 9, QFont.Weight.Bold))
         self.btn_layer_lock.setToolTip(
             "🔒 CONTROLLI LAYER BLOCCATI (Protezione di Sicurezza Regia)\n"
             "Di default le barre e i controlli dei layer sono protetti per evitare spostamenti o tagli accidentali.\n"
-            "Per sbloccare scrub, riavvolgimento e pausa dei singoli layer: tieni premuto per 1,2 secondi.\n"
+            "Per sbloccare scrub, riavvolgimento, pausa e Fade Out dei singoli layer: tieni premuto per 1,2 secondi.\n"
             "Quando sbloccato, un singolo click istantaneo riattiva subito il blocco."
         )
         self.btn_layer_lock.setAccessibleName("Blocco di Sicurezza Layer")
         self.btn_layer_lock.setAccessibleDescription("Protezione controlli layer Live. Tieni premuto 1,2 secondi per sbloccare, tocca per ribloccare.")
         self.btn_layer_lock.toggled_state.connect(self._on_layer_lock_toggled)
-        dock.addWidget(self.btn_layer_lock, stretch=0)
+        self._dock_layout.addWidget(self.btn_layer_lock, stretch=0)
 
         self.transport_frame = QFrame()
+        self.transport_frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         tr_layout = QVBoxLayout(self.transport_frame)
-        tr_layout.setContentsMargins(10, 8, 10, 8)
-        tr_layout.setSpacing(8)
+        tr_layout.setContentsMargins(10, 7, 10, 8)
+        tr_layout.setSpacing(6)
+
+        tr_hdr = QHBoxLayout()
+        tr_hdr.setContentsMargins(0, 0, 0, 0)
+        tr_hdr.setSpacing(6)
+        self._lbl_transport_title = QLabel("CONTROLLO SCENA")
+        self._lbl_go_hint = QLabel("SPAZIO = GO")
+        tr_hdr.addWidget(self._lbl_transport_title)
+        tr_hdr.addStretch(1)
+        tr_hdr.addWidget(self._lbl_go_hint)
+        tr_layout.addLayout(tr_hdr)
 
         self.btn_pause_all = QPushButton("⏸  PAUSA TUTTO")
         self.btn_pause_all.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_pause_all.setFixedHeight(44)
+        self.btn_pause_all.setFixedHeight(36)
         self.btn_pause_all.setToolTip(
             "Congela tutti i layer LIVE (Audio, Video, Pre-Delay, Post-Delay e Immagini temporizzate) "
             "per ripartire poi dallo stesso istante"
@@ -1098,15 +1110,25 @@ class LiveShowPanel(QWidget):
         self.btn_go = ElidedButton("▶   GO  —  PROSSIMA CUE")
         self._go_warn = False
         self.btn_go.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_go.setMinimumHeight(64)
-        self.btn_go.setFont(QFont("sans-serif", 17, QFont.Weight.Bold))
+        self.btn_go.setMinimumHeight(68)
+        self.btn_go.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        self.btn_go.setFont(QFont("sans-serif", 16, QFont.Weight.Bold))
         self.btn_go.setAccessibleName("GO - Avvia Cue in Standby")
         self.btn_go.setAccessibleDescription("Manda in esecuzione la cue pronta in standby. Tasto di scelta rapida: Spazio.")
         self.btn_go.clicked.connect(self.go_requested)
         tr_layout.addWidget(self.btn_go, stretch=1)
 
-        dock.addWidget(self.transport_frame, stretch=48)
+        self._dock_layout.addWidget(self.transport_frame, stretch=46)
         self.refresh_theme_styles()
+
+    def _on_dual_mode_changed(self, dual_enabled: bool) -> None:
+        """Give side-by-side Proiettore A | B columns extra width while keeping GO commanding."""
+        if dual_enabled:
+            self._dock_layout.setStretch(0, 64)
+            self._dock_layout.setStretch(2, 36)
+        else:
+            self._dock_layout.setStretch(0, 54)
+            self._dock_layout.setStretch(2, 46)
 
     def _on_layer_lock_toggled(self, active: bool) -> None:
         self.live_status.set_locked(not active)
@@ -1520,14 +1542,33 @@ class LiveShowPanel(QWidget):
                 self.transport_frame.setStyleSheet(
                     "QFrame { background-color: #16171b; border: 1.5px solid #3f404d; border-radius: 6px; }"
                 )
+                title_css = "QLabel { color: #d4d4d8; font-size: 10px; font-weight: bold; border: none; background: transparent; }"
+                hint_css = (
+                    "QLabel { background-color: #22232a; color: #ffffff; border: 1px solid #525363; "
+                    "border-radius: 3px; font-family: monospace; font-size: 9px; font-weight: bold; padding: 1px 6px; }"
+                )
             elif active_t.theme_id == "warm_amber_studio":
                 self.transport_frame.setStyleSheet(
                     "QFrame { background-color: #191512; border: 1px solid #3d322a; border-radius: 6px; }"
+                )
+                title_css = "QLabel { color: #d6c5b8; font-size: 10px; font-weight: bold; border: none; background: transparent; }"
+                hint_css = (
+                    "QLabel { background-color: #2b2420; color: #fcd34d; border: 1px solid #78350f; "
+                    "border-radius: 3px; font-family: monospace; font-size: 9px; font-weight: bold; padding: 1px 6px; }"
                 )
             else:
                 self.transport_frame.setStyleSheet(
                     "QFrame { background-color: #0e141e; border: 1px solid #1e293b; border-radius: 6px; }"
                 )
+                title_css = "QLabel { color: #94a3b8; font-size: 10px; font-weight: bold; border: none; background: transparent; }"
+                hint_css = (
+                    "QLabel { background-color: #162233; color: #7dd3fc; border: 1px solid #264261; "
+                    "border-radius: 3px; font-family: monospace; font-size: 9px; font-weight: bold; padding: 1px 6px; }"
+                )
+            if hasattr(self, "_lbl_transport_title"):
+                self._lbl_transport_title.setStyleSheet(title_css)
+            if hasattr(self, "_lbl_go_hint"):
+                self._lbl_go_hint.setStyleSheet(hint_css)
 
         # 6. GO and Loop Buttons
         self._apply_go_style()

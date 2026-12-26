@@ -20,6 +20,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QComboBox,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -57,6 +58,13 @@ def _layer_desc(layer: int) -> str:
     return f"Layer {layer - 3} · Uscita B" if layer > 3 else f"Layer {layer}"
 
 
+_LAYER_ROLE_NAMES: dict[int, str] = {
+    3: "Overlay",
+    2: "Principale",
+    1: "Sfondo",
+}
+
+
 class _LiveLayerBar(QWidget):
     """Progressive status bar showing Left elapsed, Center cue title, Right countdown, and fill.
 
@@ -73,6 +81,8 @@ class _LiveLayerBar(QWidget):
         """Create the interactive progress bar for one live layer."""
         super().__init__(parent)
         self._layer_idx = layer_idx
+        self._display_layer = ((layer_idx - 1) % 3) + 1
+        self._is_output_b = layer_idx > 3
         self._label = label or f"Layer {layer_idx}"
         self._is_live: bool = False
         self._cue_id: int = -1
@@ -445,20 +455,46 @@ class _LiveLayerBar(QWidget):
         clip_path.addRoundedRect(rect, 4.0, 4.0)
 
         is_mono = get_active_theme().is_monochrome
+        badge_txt = f"L{self._display_layer}"
+        badge_w = 24
+        badge_h = 18
+        badge_x = 5.0
+        badge_y = (h - badge_h) / 2.0
+        badge_rect = QRectF(badge_x, badge_y, float(badge_w), float(badge_h))
+        badge_font = QFont("sans-serif", 8, QFont.Weight.Bold)
 
         if not self._is_live:
             if is_mono:
                 p.fillPath(clip_path, QColor("#16171b"))
                 p.setPen(QPen(QColor("#2c2d36"), 1))
                 p.drawPath(clip_path)
-                p.setPen(QColor("#71717a"))
+                pill_bg, pill_bd, pill_fg = QColor("#22232a"), QColor("#525363"), QColor("#d4d4d8")
+                idle_fg = QColor("#71717a")
             else:
-                p.fillPath(clip_path, QColor("#22262e"))
-                p.setPen(QPen(QColor("#4b5563"), 1))
+                p.fillPath(clip_path, QColor("#181e28"))
+                p.setPen(QPen(QColor("#2c384a"), 1))
                 p.drawPath(clip_path)
-                p.setPen(QColor("#7b8494"))
-            p.setFont(QFont("sans-serif", 10))
-            p.drawText(rect.adjusted(10, 0, -10, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, f"{self._label}: —")
+                if self._is_output_b:
+                    pill_bg, pill_bd, pill_fg = QColor("#221638"), QColor("#6d28d9"), QColor("#c4b5fd")
+                else:
+                    pill_bg, pill_bd, pill_fg = QColor("#0d2236"), QColor("#1d5f8a"), QColor("#7dd3fc")
+                idle_fg = QColor("#64748b")
+            p.setBrush(pill_bg)
+            p.setPen(QPen(pill_bd, 1.0))
+            p.drawRoundedRect(badge_rect, 3.0, 3.0)
+            p.setFont(badge_font)
+            p.setPen(pill_fg)
+            p.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge_txt)
+
+            role_txt = _LAYER_ROLE_NAMES.get(self._display_layer, "")
+            idle_label = f"{role_txt} — vuoto" if role_txt else f"{self._label}: —"
+            p.setFont(QFont("sans-serif", 9))
+            p.setPen(idle_fg)
+            p.drawText(
+                QRectF(badge_x + badge_w + 7.0, 0, max(10.0, w - (badge_x + badge_w + 14.0)), h),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                idle_label,
+            )
             return
 
         is_timed, progress, left_str, right_str, remaining = self._progress_metrics()
@@ -537,14 +573,29 @@ class _LiveLayerBar(QWidget):
         p.setPen(QPen(border_clr, b_width))
         p.drawRoundedRect(rect, 4.0, 4.0)
 
-        # Text regions: Left elapsed | Center title | Right countdown
+        # Persistent left layer badge (L3/L2/L1) painted above fill so it stays crisp at 0-100%
+        if is_mono:
+            l_bg, l_bd, l_fg = QColor("#111216"), QColor("#ffffff"), QColor("#ffffff")
+        elif self._is_output_b:
+            l_bg, l_bd, l_fg = QColor("#2a144d"), QColor("#a855f7"), QColor("#e9d5ff")
+        else:
+            l_bg, l_bd, l_fg = QColor("#082b42"), QColor("#38bdf8"), QColor("#bae6fd")
+        p.setBrush(l_bg)
+        p.setPen(QPen(l_bd, 1.0))
+        p.drawRoundedRect(badge_rect, 3.0, 3.0)
+        p.setFont(badge_font)
+        p.setPen(l_fg)
+        p.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge_txt)
+
+        # Text regions: [L#] | Left elapsed | Center title | Right countdown
+        m_left = int(badge_x + badge_w + 6)
         m_pad = 8
         mono = QFont("monospace", 9, QFont.Weight.Bold)
-        title_font = QFont("sans-serif", 10, QFont.Weight.Bold)
+        title_font = QFont("sans-serif", 9, QFont.Weight.Bold)
 
         fm_mono = QFontMetrics(mono)
-        left_w = (fm_mono.horizontalAdvance(left_str) + 8) if left_str else 0
-        right_w = (fm_mono.horizontalAdvance(right_str) + 8) if right_str else 0
+        left_w = (fm_mono.horizontalAdvance(left_str) + 6) if left_str else 0
+        right_w = (fm_mono.horizontalAdvance(right_str) + 6) if right_str else 0
 
         if left_str:
             p.setFont(mono)
@@ -554,7 +605,7 @@ class _LiveLayerBar(QWidget):
                 left_pen = QColor("#fde68a" if self._is_paused else "#a7f3d0")
             p.setPen(left_pen)
             p.drawText(
-                QRectF(m_pad, 0, left_w, h),
+                QRectF(m_left, 0, left_w, h),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                 left_str,
             )
@@ -579,11 +630,15 @@ class _LiveLayerBar(QWidget):
                 right_str,
             )
 
-        # Centered cue title elided safely between timers
+        # Cue title elided safely between timers (compact media badge matching cue table)
         if self._is_text_cue:
-            mtag = "TESTO"
+            mtag = "TXT"
         elif self._media_type == MediaType.IMAGE:
-            mtag = "IMMAGINE"
+            mtag = "IMG"
+        elif self._media_type == MediaType.VIDEO:
+            mtag = "VID"
+        elif self._media_type == MediaType.AUDIO:
+            mtag = "AUD"
         elif self._media_type is not None:
             mtag = self._media_type.value
         else:
@@ -591,7 +646,7 @@ class _LiveLayerBar(QWidget):
         q_part = f"{self._q_label} • " if self._q_label else ""
         pause_prefix = "⏸ " if self._is_paused else ""
         raw_title = f"{pause_prefix}[{mtag}] {q_part}{self._title}"
-        center_left = m_pad + left_w + (4 if left_str else 0)
+        center_left = m_left + left_w + (4 if left_str else 0)
         center_right = w - m_pad - right_w - (4 if right_str else 0)
         avail_center_w = max(24, int(center_right - center_left))
         fm_title = QFontMetrics(title_font)
@@ -605,7 +660,7 @@ class _LiveLayerBar(QWidget):
         p.setPen(title_clr)
         p.drawText(
             QRectF(center_left, 0, avail_center_w, h),
-            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignCenter,
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
             elided_title,
         )
 
@@ -795,64 +850,86 @@ class LiveStatusPanel(QGroupBox):
     choose_layer0_clicked = Signal()
     reset_layer0_clicked = Signal()
     output_screen_changed = Signal(str, str)  # (output "A"/"B", screen name)
+    dual_mode_changed = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None, compact_live_mode: bool = False) -> None:
         """Create the live output monitor (``compact_live_mode`` = embedded in the live view)."""
         super().__init__(
-            "Monitor Uscita Layer Live (L3 Sopra → L1 Sfondo)"
+            ""
             if compact_live_mode
             else "Live Output Status (Monitor Uscita Schermo Esterno)",
             parent,
         )
         self._compact_live_mode = compact_live_mode
+        self._dual_mode: bool = False
         self._locked: bool = compact_live_mode
         self._layer_labels: dict[int, _LiveLayerBar] = {}
         self._play_pause_buttons: dict[int, _LayerRoundIconButton] = {}
         self._jump_back_buttons: dict[int, _LayerRoundIconButton] = {}
         self._clear_buttons: dict[int, QPushButton] = {}
         self._previous_screen: dict[str, str] = {"A": "", "B": ""}
+        self._lbl_compact_title: QLabel | None = None
+        self._lbl_compact_hint: QLabel | None = None
+        self._card_a: QFrame | None = None
+        self._lbl_badge_a: QLabel | None = None
+        self._lbl_legend_a: QLabel | None = None
+        self._lbl_badge_b: QLabel | None = None
         self._build_ui()
         if self._compact_live_mode:
             self.set_locked(True)
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setSpacing(6)
+        if self._compact_live_mode:
+            layout.setContentsMargins(8, 7, 8, 8)
+            layout.setSpacing(6)
+            top_hdr = QHBoxLayout()
+            top_hdr.setContentsMargins(2, 0, 2, 0)
+            top_hdr.setSpacing(8)
+            self._lbl_compact_title = QLabel("MONITOR USCITE LIVE")
+            self._lbl_compact_hint = QLabel("L3 Sopra · L2 Principale · L1 Sfondo")
+            top_hdr.addWidget(self._lbl_compact_title)
+            top_hdr.addStretch(1)
+            top_hdr.addWidget(self._lbl_compact_hint)
+            layout.addLayout(top_hdr)
+        else:
+            layout.setSpacing(6)
 
         lbl_sub = QLabel("Controllo emissione in tempo reale sui 3 livelli live:")
         lbl_sub.setStyleSheet("color: #777; font-size: 10px;")
         lbl_sub.setVisible(not self._compact_live_mode)
         layout.addWidget(lbl_sub)
 
-        # Projector picker for outputs A/B. Hidden unless two external displays
-        # are connected: with one projector there is nothing to route, with
-        # none the output runs on the director screen.
-        self._monitor_row = QWidget()
-        monitor_layout = QHBoxLayout(self._monitor_row)
-        monitor_layout.setContentsMargins(0, 0, 0, 2)
-        monitor_layout.setSpacing(6)
-        lbl_screen_a = QLabel("Proiettore A:")
-        lbl_screen_a.setStyleSheet("color: #94a3b8; font-size: 10px; font-weight: bold;")
         self._combo_screen_a = QComboBox()
         self._combo_screen_a.setToolTip("Schermo fisico su cui viene proiettata l'uscita A.")
         self._combo_screen_a.setAccessibleName("Proiettore uscita A")
         self._combo_screen_a.currentIndexChanged.connect(
             lambda _idx: self._on_screen_combo_changed("A")
         )
-        lbl_screen_b = QLabel("Proiettore B:")
-        lbl_screen_b.setStyleSheet("color: #94a3b8; font-size: 10px; font-weight: bold;")
         self._combo_screen_b = QComboBox()
         self._combo_screen_b.setToolTip("Schermo fisico su cui viene proiettata l'uscita B.")
         self._combo_screen_b.setAccessibleName("Proiettore uscita B")
         self._combo_screen_b.currentIndexChanged.connect(
             lambda _idx: self._on_screen_combo_changed("B")
         )
-        monitor_layout.addWidget(lbl_screen_a)
-        monitor_layout.addWidget(self._combo_screen_a, 1)
-        monitor_layout.addWidget(lbl_screen_b)
-        monitor_layout.addWidget(self._combo_screen_b, 1)
+
+        # Projector picker row for Edit Mode (compact LIVE mode embeds each picker
+        # directly inside its own Proiettore A / Proiettore B card header).
+        self._monitor_row = QWidget()
+        if not self._compact_live_mode:
+            monitor_layout = QHBoxLayout(self._monitor_row)
+            monitor_layout.setContentsMargins(0, 0, 0, 2)
+            monitor_layout.setSpacing(6)
+            lbl_screen_a = QLabel("Proiettore A:")
+            lbl_screen_a.setStyleSheet("color: #38bdf8; font-size: 10px; font-weight: bold;")
+            lbl_screen_b = QLabel("Proiettore B:")
+            lbl_screen_b.setStyleSheet("color: #c084fc; font-size: 10px; font-weight: bold;")
+            monitor_layout.addWidget(lbl_screen_a)
+            monitor_layout.addWidget(self._combo_screen_a, 1)
+            monitor_layout.addWidget(lbl_screen_b)
+            monitor_layout.addWidget(self._combo_screen_b, 1)
+            layout.addWidget(self._monitor_row)
         self._monitor_row.setVisible(False)
-        layout.addWidget(self._monitor_row)
 
         cut_style = (
             "QPushButton { background-color: #2b1111; color: #ff8888; border: 1px solid #772222; "
@@ -874,7 +951,7 @@ class LiveStatusPanel(QGroupBox):
             )
             row = QHBoxLayout()
             row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(6)
+            row.setSpacing(4 if self._compact_live_mode else 6)
             row.setAlignment(Qt.AlignmentFlag.AlignVCenter)
             target_layout.addLayout(row)
             bar = _LiveLayerBar(layer, label=layer_desc)
@@ -905,7 +982,7 @@ class LiveStatusPanel(QGroupBox):
                     fill_color="#ef4444",
                 )
                 btn.setFixedHeight(26)
-                btn.setMinimumWidth(102)
+                btn.setFixedWidth(82)
                 btn.setFont(QFont("sans-serif", 9, QFont.Weight.Bold))
                 btn.setToolTip(
                     f"Dissolvenza in uscita e arresto del contenuto su {layer_desc}.\n"
@@ -943,22 +1020,77 @@ class LiveStatusPanel(QGroupBox):
             self._play_pause_buttons[layer] = btn_pp
             self._clear_buttons[layer] = btn
 
-        # Output A: runtime layers 1-3
-        for layer in (3, 2, 1):
-            _build_layer_row(layout, layer, layer)
+        if self._compact_live_mode:
+            # Side-by-side Output A | Output B cards keep the LIVE dock compact
+            # (~154 px tall even with 2 independent projectors) and leave maximum
+            # vertical room for the cue list above.
+            outputs_row = QHBoxLayout()
+            outputs_row.setContentsMargins(0, 0, 0, 0)
+            outputs_row.setSpacing(8)
+            layout.addLayout(outputs_row)
 
-        # Output B: runtime layers 4-6, shown only in "two independent outputs" mode
-        self._dual_container = QWidget(self)
-        dual_layout = QVBoxLayout(self._dual_container)
-        dual_layout.setContentsMargins(0, 4, 0, 0)
-        dual_layout.setSpacing(6)
-        lbl_output_b = QLabel("USCITA B — secondo proiettore indipendente")
-        lbl_output_b.setStyleSheet("color: #38bdf8; font-size: 10px; font-weight: bold;")
-        dual_layout.addWidget(lbl_output_b)
-        for runtime_layer, display_layer in ((6, 3), (5, 2), (4, 1)):
-            _build_layer_row(dual_layout, runtime_layer, display_layer, prefix="B·")
-        self._dual_container.setVisible(False)
-        layout.addWidget(self._dual_container)
+            self._card_a = QFrame(self)
+            card_a_layout = QVBoxLayout(self._card_a)
+            card_a_layout.setContentsMargins(7, 6, 7, 6)
+            card_a_layout.setSpacing(4)
+
+            hdr_a = QHBoxLayout()
+            hdr_a.setContentsMargins(0, 0, 0, 2)
+            hdr_a.setSpacing(6)
+            self._lbl_badge_a = QLabel("USCITA LIVE")
+            self._lbl_badge_a.setFixedHeight(20)
+            self._lbl_legend_a = QLabel("L3 Sopra · L2 Principale · L1 Sfondo")
+            self._lbl_legend_a.setStyleSheet("color: #64748b; font-size: 10px; border: none; background: transparent;")
+            self._combo_screen_a.setFixedHeight(22)
+            self._combo_screen_a.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            self._combo_screen_a.setVisible(False)
+            hdr_a.addWidget(self._lbl_badge_a)
+            hdr_a.addWidget(self._lbl_legend_a, stretch=1)
+            hdr_a.addWidget(self._combo_screen_a, stretch=1)
+            card_a_layout.addLayout(hdr_a)
+
+            for layer in (3, 2, 1):
+                _build_layer_row(card_a_layout, layer, layer)
+            outputs_row.addWidget(self._card_a, stretch=1)
+
+            self._dual_container = QFrame(self)
+            dual_layout = QVBoxLayout(self._dual_container)
+            dual_layout.setContentsMargins(7, 6, 7, 6)
+            dual_layout.setSpacing(4)
+
+            hdr_b = QHBoxLayout()
+            hdr_b.setContentsMargins(0, 0, 0, 2)
+            hdr_b.setSpacing(6)
+            self._lbl_badge_b = QLabel("PROIETTORE B")
+            self._lbl_badge_b.setFixedHeight(20)
+            self._combo_screen_b.setFixedHeight(22)
+            self._combo_screen_b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            self._combo_screen_b.setVisible(False)
+            hdr_b.addWidget(self._lbl_badge_b)
+            hdr_b.addWidget(self._combo_screen_b, stretch=1)
+            dual_layout.addLayout(hdr_b)
+
+            for runtime_layer, display_layer in ((6, 3), (5, 2), (4, 1)):
+                _build_layer_row(dual_layout, runtime_layer, display_layer, prefix="B·")
+            self._dual_container.setVisible(False)
+            outputs_row.addWidget(self._dual_container, stretch=1)
+        else:
+            # Output A: runtime layers 1-3 (Edit Mode bottom panel)
+            for layer in (3, 2, 1):
+                _build_layer_row(layout, layer, layer)
+
+            # Output B: runtime layers 4-6, shown only in "two independent outputs" mode
+            self._dual_container = QWidget(self)
+            dual_layout = QVBoxLayout(self._dual_container)
+            dual_layout.setContentsMargins(0, 4, 0, 0)
+            dual_layout.setSpacing(6)
+            lbl_output_b = QLabel("PROIETTORE B — secondo schermo indipendente")
+            lbl_output_b.setStyleSheet("color: #c084fc; font-size: 10px; font-weight: bold;")
+            dual_layout.addWidget(lbl_output_b)
+            for runtime_layer, display_layer in ((6, 3), (5, 2), (4, 1)):
+                _build_layer_row(dual_layout, runtime_layer, display_layer, prefix="B·")
+            self._dual_container.setVisible(False)
+            layout.addWidget(self._dual_container)
 
         self.btn_clear_all = QPushButton("⏹ Master Blackout (Tappo) — [ Ctrl+B ]")
         self.btn_clear_all.setToolTip(
@@ -1011,7 +1143,8 @@ class LiveStatusPanel(QGroupBox):
         for w_t in (self.lbl_tappo_info, self.btn_choose_tappo, self.btn_reset_tappo):
             w_t.setVisible(not self._compact_live_mode)
         layout.addLayout(row_tappo)
-        layout.addStretch()
+        if not self._compact_live_mode:
+            layout.addStretch()
         self.refresh_theme_styles()
 
     def is_locked(self) -> bool:
@@ -1158,8 +1291,23 @@ class LiveStatusPanel(QGroupBox):
             self.reset_layer(layer)
 
     def set_dual_mode(self, enabled: bool) -> None:
-        """Show or hide the second independent output rows (runtime layers 4-6)."""
-        self._dual_container.setVisible(bool(enabled))
+        """Show or hide the second independent output (runtime layers 4-6)."""
+        self._dual_mode = bool(enabled)
+        self._dual_container.setVisible(self._dual_mode)
+        if self._compact_live_mode:
+            if self._lbl_badge_a is not None:
+                self._lbl_badge_a.setText("PROIETTORE A" if self._dual_mode else "USCITA LIVE")
+            if self._lbl_legend_a is not None:
+                self._lbl_legend_a.setVisible(
+                    (not self._dual_mode) and (not self._combo_screen_a.isVisible())
+                )
+            fade_txt = "Fade" if self._dual_mode else "Fade Out"
+            fade_w = 54 if self._dual_mode else 82
+            for btn in self._clear_buttons.values():
+                if isinstance(btn, HoldProgressButton):
+                    btn.set_idle_text(fade_txt)
+                    btn.setFixedWidth(fade_w)
+        self.dual_mode_changed.emit(self._dual_mode)
 
     def set_output_monitors(
         self,
@@ -1169,7 +1317,7 @@ class LiveStatusPanel(QGroupBox):
     ) -> None:
         """Populate the projector pickers for outputs A and B.
 
-        The row stays hidden unless two external displays are connected: with a
+        The pickers stay hidden unless two external displays are connected: with a
         single projector there is nothing to route, and with none the output
         runs on the director screen.
         """
@@ -1179,7 +1327,13 @@ class LiveStatusPanel(QGroupBox):
         ]
         self._previous_screen = {"A": current_a, "B": current_b}
         show = len(valid_screens) >= 2
-        self._monitor_row.setVisible(show)
+        if self._compact_live_mode:
+            self._combo_screen_a.setVisible(show)
+            self._combo_screen_b.setVisible(show)
+            if self._lbl_legend_a is not None:
+                self._lbl_legend_a.setVisible((not show) and (not self._dual_mode))
+        else:
+            self._monitor_row.setVisible(show)
         if not show:
             return
 
@@ -1305,4 +1459,73 @@ class LiveStatusPanel(QGroupBox):
                     "border-radius: 4px; font-weight: bold; font-size: 11px; } "
                     "QPushButton:hover { background-color: #243144; border-color: #38bdf8; color: #ffffff; }"
                 )
+        if self._compact_live_mode and self._card_a is not None:
+            if is_mono:
+                self.setStyleSheet(
+                    "QGroupBox { background-color: #16171b; border: 1.5px solid #3f404d; border-radius: 6px; margin-top: 0px; padding-top: 0px; }"
+                )
+                hdr_t = "QLabel { color: #d4d4d8; font-size: 10px; font-weight: bold; border: none; background: transparent; }"
+                hdr_h = "QLabel { color: #a1a1aa; font-size: 9px; border: none; background: transparent; }"
+                self._card_a.setStyleSheet(
+                    "QFrame { background-color: #16171b; border: 1px solid #3f404d; border-radius: 5px; }"
+                )
+                self._dual_container.setStyleSheet(
+                    "QFrame { background-color: #16171b; border: 1px solid #525363; border-radius: 5px; }"
+                )
+                pill_a = (
+                    "QLabel { background-color: #26272e; color: #ffffff; border: 1px solid #ffffff; "
+                    "border-radius: 3px; font-size: 10px; font-weight: bold; padding: 0px 6px; }"
+                )
+                pill_b = (
+                    "QLabel { background-color: #26272e; color: #d4d4d8; border: 1px dashed #d4d4d8; "
+                    "border-radius: 3px; font-size: 10px; font-weight: bold; padding: 0px 6px; }"
+                )
+            elif active_t.theme_id == "warm_amber_studio":
+                self.setStyleSheet(
+                    "QGroupBox { background-color: #191512; border: 1px solid #3d322a; border-radius: 6px; margin-top: 0px; padding-top: 0px; }"
+                )
+                hdr_t = "QLabel { color: #d6c5b8; font-size: 10px; font-weight: bold; border: none; background: transparent; }"
+                hdr_h = "QLabel { color: #a08c7d; font-size: 9px; border: none; background: transparent; }"
+                self._card_a.setStyleSheet(
+                    "QFrame { background-color: #181411; border: 1px solid #3d322a; border-radius: 5px; }"
+                )
+                self._dual_container.setStyleSheet(
+                    "QFrame { background-color: #1b141a; border: 1px solid #4c2d4b; border-radius: 5px; }"
+                )
+                pill_a = (
+                    "QLabel { background-color: #2d1e0e; color: #fcd34d; border: 1px solid #d97706; "
+                    "border-radius: 3px; font-size: 10px; font-weight: bold; padding: 0px 6px; }"
+                )
+                pill_b = (
+                    "QLabel { background-color: #2e1538; color: #e9d5ff; border: 1px solid #a855f7; "
+                    "border-radius: 3px; font-size: 10px; font-weight: bold; padding: 0px 6px; }"
+                )
+            else:
+                self.setStyleSheet(
+                    "QGroupBox { background-color: #0e141e; border: 1px solid #1e293b; border-radius: 6px; margin-top: 0px; padding-top: 0px; }"
+                )
+                hdr_t = "QLabel { color: #94a3b8; font-size: 10px; font-weight: bold; border: none; background: transparent; }"
+                hdr_h = "QLabel { color: #64748b; font-size: 9px; border: none; background: transparent; }"
+                self._card_a.setStyleSheet(
+                    "QFrame { background-color: #0b121c; border: 1px solid #1b3650; border-radius: 5px; }"
+                )
+                self._dual_container.setStyleSheet(
+                    "QFrame { background-color: #120e1e; border: 1px solid #3c2660; border-radius: 5px; }"
+                )
+                pill_a = (
+                    "QLabel { background-color: #082f49; color: #7dd3fc; border: 1px solid #0284c7; "
+                    "border-radius: 3px; font-size: 10px; font-weight: bold; padding: 0px 6px; }"
+                )
+                pill_b = (
+                    "QLabel { background-color: #2e1065; color: #e9d5ff; border: 1px solid #9333ea; "
+                    "border-radius: 3px; font-size: 10px; font-weight: bold; padding: 0px 6px; }"
+                )
+            if self._lbl_compact_title is not None:
+                self._lbl_compact_title.setStyleSheet(hdr_t)
+            if self._lbl_compact_hint is not None:
+                self._lbl_compact_hint.setStyleSheet(hdr_h)
+            if self._lbl_badge_a is not None:
+                self._lbl_badge_a.setStyleSheet(pill_a)
+            if self._lbl_badge_b is not None:
+                self._lbl_badge_b.setStyleSheet(pill_b)
         self.update()

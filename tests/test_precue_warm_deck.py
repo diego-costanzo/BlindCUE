@@ -491,3 +491,120 @@ def test_standby_warm_sync_caches_state_and_invalidates_on_change(tmp_path, monk
     sync()
     assert stat_calls == 3
     assert lp1.warm_calls[-1] == (str(f2), 1.0, False)
+
+
+def test_standby_warm_sync_prewarms_upcoming_images_and_simultaneous_groups(tmp_path):
+    """Standby warm sync triggers image pre-warming for standalone IMAGE cues and Simultaneous Groups."""
+    import main as main_mod
+    from models.cue import Cue, GroupMode, MediaType
+
+    img1 = tmp_path / "photo1.png"
+    img2 = tmp_path / "photo2.png"
+    img1.write_bytes(b"\x89PNG\r\n\x1a\n")
+    img2.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    grp = Cue(
+        cue_id=10,
+        name="Simultaneous",
+        file_path="",
+        media_type=MediaType.GROUP,
+        group_mode=GroupMode.SIMULTANEOUS.value,
+    )
+    c1 = Cue(cue_id=11, name="Img 1", file_path=str(img1), media_type=MediaType.IMAGE, layer=1, parent_id=10)
+    c2 = Cue(cue_id=12, name="Img 2", file_path=str(img2), media_type=MediaType.IMAGE, layer=2, parent_id=10)
+    cues = [grp, c1, c2]
+    warmed: list[int] = []
+
+    class _DummyLP:
+        def invalidate_warm_cue(self):
+            pass
+
+        def warm_cue(self, *_a, **_kw):
+            return False
+
+    sync = main_mod.create_standby_warm_sync(
+        cues_fn=lambda: cues,
+        go_target_index_fn=lambda: 0,
+        active_live_cues={},
+        live_players={1: _DummyLP(), 2: _DummyLP()},
+        effective_layer_fn=lambda c: c.layer,
+        waiting_layers_fn=set,
+        fading_layers_set=set(),
+        image_warm_fn=lambda c: warmed.append(c.cue_id),
+    )
+
+    sync()
+    assert warmed == [11, 12]
+    # Unchanged state must not re-trigger prewarm
+    sync()
+    assert warmed == [11, 12]
+
+
+def test_qml_output_prewarm_image_populates_cache_and_clears_on_reset(qapp, tmp_path):
+    """Background prewarm_image populates _image_cache without blocking and clear_media_caches empties it."""
+    from PySide6.QtGui import QColor, QImage
+    from ui.output_qml.qml_output_window import QmlOutputWindow
+
+    img_path = tmp_path / "stage_photo.png"
+    src = QImage(320, 180, QImage.Format.Format_RGBA8888)
+    src.fill(QColor(40, 120, 220))
+    assert src.save(str(img_path))
+
+    win = QmlOutputWindow()
+    try:
+        assert len(win._image_cache) == 0
+        assert win.prewarm_image(str(img_path), scale=1.0) is True
+        # Wait for the single background worker and deliver its queued signal
+        win._image_prewarm_pool.waitForDone(3000)
+        qapp.processEvents()
+        assert len(win._image_cache) == 1
+        # Second call is a no-op cache hit
+        assert win.prewarm_image(str(img_path), scale=1.0) is False
+
+        win.clear_media_caches()
+        assert len(win._image_cache) == 0
+        assert len(win._surface_mask_cache) == 0
+    finally:
+        win.force_close()
+
+
+def test_live_player_release_media_detaches_primary_and_standby_sources(qapp, tmp_path):
+    """release_media() stops playback and clears QUrl() on both primary and standby decks."""
+    media = tmp_path / "clip.wav"
+    media.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
+
+    lp = LivePlayer()
+    lp._ensure_standby_deck()
+    lp._file_path = str(media)
+    lp._player.setSource(QUrl.fromLocalFile(str(media)))
+    lp._standby_player.setSource(QUrl.fromLocalFile(str(media)))
+
+    lp.release_media()
+
+    assert lp._file_path is None
+    assert lp._player.source().isEmpty()
+    assert lp._standby_player.source().isEmpty()
+
+
+def test_live_player_loop_fade_emits_debug_log(qapp, tmp_path, caplog):
+    """Starting and finishing a loop crossfade logs DEBUG telemetry for diagnostics."""
+    import logging
+
+    media = tmp_path / "loop.wav"
+    media.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
+
+    lp = LivePlayer()
+    lp._file_path = str(media)
+    lp._start_ms = 0
+    lp._loop_fade_sec = 1.0
+    lp._is_looping = True
+
+    with caplog.at_level(logging.DEBUG, logger="engine.player_live"):
+        started = lp._start_loop_crossfade(1.0)
+        assert started is True
+        lp._finish_loop_crossfade()
+
+    msgs = [rec.getMessage() for rec in caplog.records]
+    assert any("[LIVE] loop_fade start:" in m for m in msgs)
+    assert any("[LIVE] loop_fade complete:" in m for m in msgs)
+    lp.release_media()

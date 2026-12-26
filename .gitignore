@@ -105,3 +105,16 @@ PR_TRIAGE_REPORT.md
 /tests/test_output_gl_viewport.py
 /TEST/
 /.stitch/
+/ROADMAP_LOCALE.md
+
+# Documenti di audit, stress test e configurazione agente (solo locali)
+/docs/AUDIT_LOGBOOK.md
+/docs/AUDIT_PLAN.md
+/docs/AUDIT_PLAN_V2.md
+/docs/LIVE_TEST_PLAYBOOK.md
+/docs/TEST_FINDINGS.md
+/tools/auto_go_driver.py
+/tools/bench_output_qml.py
+/tools/stress_monitor.py
+/AGENTS.md
+/.agents/

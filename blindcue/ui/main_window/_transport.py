@@ -390,7 +390,25 @@ class _TransportMixin:
                 else:
                     target_standby_idx = self._go_target_index()
 
-        else:  # STEP or LOOP
+        elif mode == GroupMode.LOOP.value:
+            first_child = children[0]
+            self._fire_group_child(first_child, depth)
+            fired_child_rows.add(self._cues.index(first_child))
+            logger.info("[GO-GROUP-LOOP] Fired child 0 #%d '%s'", first_child.cue_id, first_child.name)
+            if not self._live_mode:
+                self._refresh_cue_list(keep_selection=False)
+            # Loop Scena cascades automatically across its children; place Standby
+            # past the group so the next GO (keyboard or Web/OSC remote) reaches
+            # the following cue (e.g. ACTION_RELEASE or the next scene) instead of
+            # staying trapped inside the loop forever.
+            after_idx = block_end(self._cues, group_idx) + 1
+            if after_idx < len(self._cues):
+                target_standby_idx = after_idx
+            else:
+                target_standby_idx = self._cues.index(first_child)
+            self._set_standby_row_for_go(target_standby_idx)
+
+        else:  # STEP
             first_child = children[0]
             self._fire_group_child(first_child, depth)
             fired_child_rows.add(self._cues.index(first_child))
@@ -399,9 +417,6 @@ class _TransportMixin:
                 self._refresh_cue_list(keep_selection=False)
             if len(children) > 1:
                 target_standby_idx = self._cues.index(children[1])
-                self._set_standby_row_for_go(target_standby_idx)
-            elif mode == GroupMode.LOOP.value:
-                target_standby_idx = self._cues.index(first_child)
                 self._set_standby_row_for_go(target_standby_idx)
             else:
                 next_idx = self._cues.index(first_child) + 1

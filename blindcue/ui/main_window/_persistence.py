@@ -199,6 +199,7 @@ class _PersistenceMixin:
 
         if any(c.status == CueStatus.LIVE for c in self._cues) or bool(self._live_phase_tags):
             self._on_panic()
+        self.show_reset_requested.emit()
 
         self._cues.clear()
         self._current_index = -1
@@ -335,6 +336,7 @@ class _PersistenceMixin:
             self._ensure_text_cues_rendered(cues)
             if any(c.status == CueStatus.LIVE for c in self._cues) or bool(self._live_phase_tags):
                 self._on_panic()
+            self.show_reset_requested.emit()
             self._cues = cues
             self._current_index = current_idx
             self._live_resume_id = None
@@ -442,7 +444,8 @@ class _PersistenceMixin:
         return answer == QMessageBox.StandardButton.Yes
 
     def _do_save(self, file_path: str, *, bundled: bool | None = None) -> bool:
-        self._apply_inspector_to_cue()
+        if not self._live_mode:
+            self._apply_inspector_to_cue()
         settings = {"layer0_image": self._layer0_image} if self._layer0_image else {}
         settings["surfaces"] = [s.to_dict() for s in self._surfaces]
         output = self._output_settings()

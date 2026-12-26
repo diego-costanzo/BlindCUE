@@ -96,7 +96,7 @@ new cue goes after the end of that chain or group – the status bar says where.
 </ol>
 <table class="k">
 <tr><td><b>Video</b></td><td>MP4, MKV, AVI, MOV, WEBM</td></tr>
-<tr><td><b>Audio</b></td><td>MP3, WAV, FLAC, OGG, AAC, M4A</td></tr>
+<tr><td><b>Audio</b></td><td>MP3, WAV, FLAC, OGG, AAC, M4A <i>(for frame-accurate IN/OUT cuts and virtual sections, prefer WAV or FLAC; some VBR MP3s without a Xing header estimate duration from bitrate and may seek slightly off)</i></td></tr>
 <tr><td><b>Photos</b></td><td>PNG, JPG, BMP, GIF, WEBP</td></tr>
 </table>
 <p><img src="img/en/03_list_photo.png" width="760"></p>
@@ -370,8 +370,7 @@ the ticks go when you start from the top.</li><!--/IF:live_times-->
 <b>DANGER</b> (also in Italian and Polish: ATTENZIONE, UWAGA, CZEKAJ…) are highlighted in the list.</li><!--/IF:urgent_words-->
 <li><kbd>↑</kbd> / <kbd>↓</kbd> change which cue is next (e.g. to skip something).
 <!--IFNOT:live_dblclick-->Double-click a row to fire it right away.<!--/IFNOT:live_dblclick--><!--IF:live_dblclick-->Double-clicking a row only makes it the next cue (start it with <kbd>Space</kbd>); to start it at once, right-click → <b>Start this Cue now</b>.<!--/IF:live_dblclick--></li>
-<li>The <b>Live Layer Output Monitor</b> panel shows what plays on L1–L3; <b>Fade Out</b>
-softly ends that layer (hold it for a moment – protection against accidental clicks).</li>
+<li>The <b>Live Outputs Monitor</b> panel shows what plays on <b>L3</b> (Overlay), <b>L2</b> (Main) and <b>L1</b> (Background) — with two independent projectors it places <b>Projector A</b> (cyan) and <b>Projector B</b> (violet) side by side with each screen selector on top; <b>Fade / Fade Out</b> softly ends that layer (hold for 0.6 s after unlocking the safety lock – protection against accidental clicks).</li>
 <!--IF:action_cues--><li>Notes and checklists of <a href="#actions">action cues</a> appear in a coloured strip at the top of the window; only you see them.</li><!--/IF:action_cues-->
 <li>The <b>Show Stopwatch</b> (top) starts by itself on the first GO.</li>
 <li><b>Back to Project</b> (<kbd>F5</kbd>) – back to editing; whatever plays keeps playing.</li>

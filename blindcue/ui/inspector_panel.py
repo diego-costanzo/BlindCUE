@@ -2625,6 +2625,11 @@ class CueInspectorPanel(QGroupBox):
 
     def apply_to_cue(self, cue: Cue) -> None:
         """Write all single-cue inspector field values onto *cue*."""
+        # Never overwrite a cue with stale widgets from a different cue
+        # (e.g. during LIVE fast-path when the inspector stays frozen on the
+        # pre-LIVE selection) or while displaying a multi-cue summary.
+        if self._multi_mode or self._loaded_cue_id != cue.cue_id:
+            return
         if cue.media_type == MediaType.GROUP:
             cue.q_label = self.edit_group_q.text().strip()
             new_name = self.edit_group_name.text().strip()

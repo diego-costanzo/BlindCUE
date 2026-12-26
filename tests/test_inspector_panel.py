@@ -273,3 +273,72 @@ def test_mainwindow_inspector_skips_live_volume_for_non_audio_and_guards_nan(qap
         mw.close()
         out.force_close()
         QCoreApplication.processEvents()
+
+
+def test_inspector_apply_to_cue_ignores_stale_cue_id_and_live_remote_go(qapp, tmp_path):
+    """Regression: LIVE fast-path keeps inspector on pre-LIVE cue; Remote GO and Ctrl+S must never wipe cues."""
+    out = OutputWindow()
+    mw = MainWindow(output_window=out)
+    try:
+        clip_path = tmp_path / "clip.mp4"
+        clip_path.write_bytes(b"0000")
+        grp = Cue(name="Apertura", media_type=MediaType.GROUP, file_path="", cue_id=601)
+        custom_crop = {"x": 0.12, "y": 0.08, "w": 0.76, "h": 0.84}
+        custom_mask = [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]]
+        vid_b = Cue(
+            name="[B·L2] PiP Crop",
+            media_type=MediaType.VIDEO,
+            file_path=str(clip_path),
+            cue_id=602,
+            layer=2,
+            output_target="B",
+            scale=0.48,
+            position_x=-0.23,
+            position_y=-0.04,
+            rotation=8.0,
+            crop=dict(custom_crop),
+            mask_polygon=list(custom_mask),
+            loop=True,
+            loop_fade=1.5,
+            fade_in=1.8,
+            crossfade=1.0,
+        )
+        mw._cues = [grp, vid_b]
+        mw._refresh_cue_list(keep_selection=False, select_row=0)
+        QCoreApplication.processEvents()
+
+        # Direct guard: inspector loaded with grp (601) must refuse apply_to_cue(vid_b)
+        mw._inspector.apply_to_cue(vid_b)
+        assert vid_b.output_target == "B"
+        assert vid_b.scale == pytest.approx(0.48)
+        assert vid_b.crop == custom_crop
+        assert vid_b.mask_polygon == custom_mask
+        assert vid_b.loop is True
+
+        # Enter LIVE mode (inspector stays frozen on grp #601)
+        mw.set_live_mode(True)
+        # Advance standby to vid_b and fire via Remote GO (OSC / Web Remote)
+        mw._cue_list.setCurrentRow(1)
+        mw._on_remote_go()
+        # Also test saving in LIVE mode
+        save_path = tmp_path / "live_save.blindcue"
+        mw._do_save(str(save_path), bundled=False)
+
+        assert vid_b.output_target == "B"
+        assert vid_b.scale == pytest.approx(0.48)
+        assert vid_b.position_x == pytest.approx(-0.23)
+        assert vid_b.position_y == pytest.approx(-0.04)
+        assert vid_b.rotation == pytest.approx(8.0)
+        assert vid_b.crop == custom_crop
+        assert vid_b.mask_polygon == custom_mask
+        assert vid_b.loop is True
+        assert vid_b.loop_fade == pytest.approx(1.5)
+        assert vid_b.fade_in == pytest.approx(1.8)
+        assert vid_b.crossfade == pytest.approx(1.0)
+    finally:
+        mw._on_panic()
+        mw.set_live_mode(False)
+        mw._mark_modified(False)
+        mw.close()
+        out.force_close()
+        QCoreApplication.processEvents()

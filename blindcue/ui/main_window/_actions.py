@@ -40,7 +40,7 @@ class _ActionsMixin:
             self._inspector.show_action_tab()
 
     # ── Effects on the cue list ───────────────────────────────────────
-    def mark_layer_stopped(self, layer: int) -> None:
+    def mark_layer_stopped(self, layer: int, *, refresh: bool = True) -> None:
         """Mark what plays on runtime *layer* (1-6) as stopped, without touching the players."""
         self._reset_live_label(layer)
         runtime = int(layer)
@@ -54,7 +54,8 @@ class _ActionsMixin:
                 self._cues, runtime, output_target="A",
                 dual_active=self._dual_output_active,
             )
-        self._refresh_cue_list()
+        if refresh:
+            self._refresh_cue_list()
 
     def action_cue_done(self, cue: Cue, layers: list[int]) -> None:
         """Report on the status line what an action cue just did."""

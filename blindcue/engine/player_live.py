@@ -136,6 +136,7 @@ class LivePlayer(_BaseCuePlayer):
             self._player.positionChanged.connect(lambda ms: self._on_deck_pos(0, ms))
             self._player.durationChanged.connect(lambda ms: self._on_deck_dur(0, ms))
             self._player.mediaStatusChanged.connect(lambda st: self._on_deck_status(0, st))
+            self._player.playbackStateChanged.connect(lambda st: self._on_deck_playback_state(0, st))
             self._player.errorOccurred.connect(lambda err, msg: self._on_deck_error(0, err, msg))
 
             logger.info("[LIVE] Native Wayland Multimedia player initialised")
@@ -157,6 +158,7 @@ class LivePlayer(_BaseCuePlayer):
         self._standby_player.positionChanged.connect(lambda ms: self._on_deck_pos(1, ms))
         self._standby_player.durationChanged.connect(lambda ms: self._on_deck_dur(1, ms))
         self._standby_player.mediaStatusChanged.connect(lambda st: self._on_deck_status(1, st))
+        self._standby_player.playbackStateChanged.connect(lambda st: self._on_deck_playback_state(1, st))
         self._standby_player.errorOccurred.connect(lambda err, msg: self._on_deck_error(1, err, msg))
 
     def _deck_pair(self, idx: int | None = None) -> tuple[QMediaPlayer, QAudioOutput]:
@@ -527,6 +529,7 @@ class LivePlayer(_BaseCuePlayer):
             self._standby_target_ms = None
             self._apply_envelope_at(target_ms / 1000.0)
             self._pre_cue_next_target()
+            logger.debug("[LIVE] jump to %.2fs (deck swap -> %d)", target_ms / 1000.0, idle_idx)
             return
 
         # Direct seek fallback (seamless fallback if user clicked arbitrary section fast)
@@ -536,6 +539,7 @@ class LivePlayer(_BaseCuePlayer):
         self._apply_envelope_at(target_ms / 1000.0)
         self._ensure_driver_timer()
         self._pre_cue_next_target()
+        logger.debug("[LIVE] jump to %.2fs (direct seek)", target_ms / 1000.0)
 
     def _loop_fade_terms(self) -> tuple[bool, bool, float, float]:
         looping_inf = self._is_looping and self._loop_count <= 0
@@ -592,6 +596,13 @@ class LivePlayer(_BaseCuePlayer):
         self._warm_duration_sec = 0.0
         self._standby_target_ms = None
         self._boundary_armed = False
+        logger.debug(
+            "[LIVE] loop_fade start: deck %d -> %d (overlap=%.2fs, iter=%d)",
+            out_idx,
+            in_idx,
+            overlap_sec,
+            self._current_loop_iteration + 1,
+        )
         return True
 
     def _step_loop_crossfade(self) -> None:
@@ -630,6 +641,11 @@ class LivePlayer(_BaseCuePlayer):
         in_p, _ = self._deck_pair(in_idx)
         self._apply_envelope_at(in_p.position() / 1000.0)
         self._pre_cue_next_target()
+        logger.debug(
+            "[LIVE] loop_fade complete: active deck=%d (iter=%d)",
+            in_idx,
+            self._current_loop_iteration,
+        )
 
     def _cancel_loop_crossfade(self) -> None:
         if not self._loop_xfade_active:
@@ -704,6 +720,12 @@ class LivePlayer(_BaseCuePlayer):
             if cur_end_sec > 0 and pos_ms >= end_ms - 18:
                 action, next_idx, target_sec = self._sequencer.advance_at_boundary()
                 self._boundary_armed = False
+                logger.debug(
+                    "[LIVE] section boundary: action=%s next_idx=%s target=%.2fs",
+                    action,
+                    next_idx,
+                    target_sec if target_sec is not None else 0.0,
+                )
                 if action == "EOF":
                     self._handle_cue_finished()
                     return
@@ -772,6 +794,25 @@ class LivePlayer(_BaseCuePlayer):
         self._apply_envelope_at(pos_ms / 1000.0)
         self._check_boundaries(pos_ms)
 
+    def _on_deck_playback_state(self, deck_idx: int, state: QMediaPlayer.PlaybackState) -> None:
+        """Start/stop the 50 Hz envelope & boundary driver when the active deck changes state.
+
+        Qt 6's FFmpeg backend transitions ``StoppedState -> PlayingState``
+        asynchronously after ``setSource()`` + ``play()``. Without this hook,
+        ``_ensure_driver_timer()`` inside ``play()`` sees ``StoppedState`` and
+        never starts ``_driver_timer``, leaving every cue with ``fade_in > 0``
+        permanently at ``opacity=0.0`` (black) and ``volume=0.0`` (silent).
+        """
+        if deck_idx != self._active_deck:
+            return
+        if state == QMediaPlayer.PlaybackState.PlayingState:
+            if not self._finished:
+                player, _ = self._deck_pair(deck_idx)
+                self._apply_envelope_at(player.position() / 1000.0)
+                self._ensure_driver_timer()
+        elif not self._loop_xfade_active:
+            self._driver_timer.stop()
+
     def _on_deck_pos(self, deck_idx: int, pos_ms: int) -> None:
         if deck_idx != self._active_deck:
             return
@@ -780,6 +821,14 @@ class LivePlayer(_BaseCuePlayer):
             return
         if pos_ms != self._play_started_pos_ms:
             self._media_progressed = True
+        if (
+            not self._finished
+            and not self._driver_timer.isActive()
+            and self._needs_precision_driver()
+            and player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        ):
+            self._apply_envelope_at(pos_ms / 1000.0)
+            self._ensure_driver_timer()
         if self._is_looping and not self._sequencer.active and self._end_ms is None:
             if self._last_loop_pos_ms > 250 and pos_ms < self._last_loop_pos_ms - 250:
                 self._current_loop_iteration += 1
@@ -1294,6 +1343,24 @@ class LivePlayer(_BaseCuePlayer):
             logger.debug("[LIVE] stop()")
         except Exception:
             logger.exception("[LIVE] stop() failed")
+
+    def release_media(self) -> None:
+        """Stop playback and detach media URLs from primary and standby decks.
+
+        Unlike ``stop()`` (which keeps the FFmpeg source warm for fast re-firing
+        within the same show), ``release_media()`` frees decoder buffers and
+        worker threads when switching to a new or different project.
+        """
+        self.stop()
+        try:
+            self._file_path = None
+            self._duration_sec = 0.0
+            self._player.setSource(QUrl())
+            if self._standby_player is not None:
+                self._standby_player.setSource(QUrl())
+            logger.debug("[LIVE] release_media()")
+        except Exception:
+            logger.exception("[LIVE] release_media() failed")
 
     def seek(self, position: float) -> None:
         """Jump to *position* seconds, re-aligning the section index and envelope.

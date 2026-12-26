@@ -32,9 +32,12 @@ from PySide6.QtCore import (
     QEvent,
     QObject,
     QPointF,
+    QRunnable,
     Qt,
+    QThreadPool,
     QTimer,
     QUrl,
+    Signal,
 )
 from PySide6.QtGui import (
     QColor,
@@ -103,6 +106,38 @@ _safe_duration = safe_duration
 _safe_opacity = safe_opacity
 
 
+class _ImagePrewarmSignals(QObject):
+    """Cross-thread delivery of background-decoded stage QImages."""
+
+    ready = Signal(int, object, object, object)  # (gen, img_key, QImage, worker)
+
+
+class _ImagePrewarmRunnable(QRunnable):
+    """Decode and prescale an upcoming stage image off the GUI thread."""
+
+    def __init__(
+        self,
+        gen: int,
+        img_key: tuple[str, int, int, int],
+        file_path: str,
+        max_edge: int,
+    ) -> None:
+        super().__init__()
+        self.setAutoDelete(False)
+        self.signals = _ImagePrewarmSignals()
+        self._gen = gen
+        self._img_key = img_key
+        self._file_path = file_path
+        self._max_edge = max_edge
+
+    def run(self) -> None:
+        try:
+            img = load_scaled_qimage(self._file_path, self._max_edge)
+        except Exception:  # noqa: BLE001 - background prewarm must never crash worker
+            img = QImage()
+        self.signals.ready.emit(self._gen, self._img_key, img, self)
+
+
 class QmlOutputWindow(QQuickView):
     """GPU Zero-Copy Qt Quick output window, drop-in compatible with OutputWindow."""
 
@@ -136,6 +171,11 @@ class QmlOutputWindow(QQuickView):
         self._image_layouts: dict[int, dict[str, Any]] = {}
         self._image_cache: OrderedDict[tuple[str, int, int, int], QImage] = OrderedDict()
         self._surface_mask_cache: OrderedDict[tuple[Any, ...], QImage] = OrderedDict()
+        self._image_prewarm_pool = QThreadPool(self)
+        self._image_prewarm_pool.setMaxThreadCount(1)
+        self._prewarm_inflight: set[tuple[str, int, int, int]] = set()
+        self._active_prewarm_workers: set[_ImagePrewarmRunnable] = set()
+        self._prewarm_gen: int = 0
         self._calib_visible: bool = False
         self._active_calib_surface_id: str | None = None
         self._calib_overlay: QmlCalibrationOverlay | None = None
@@ -1093,13 +1133,78 @@ class QmlOutputWindow(QQuickView):
         self._image_visible[target] = True
         self._update_tappo_visibility()
 
-    def _load_cached_image(self, file_path: str, max_edge: int) -> QImage:
-        """Load *file_path* scaled to *max_edge* using the bounded 16-entry LRU cache."""
+    def _image_cache_key(self, file_path: str, max_edge: int) -> tuple[str, int, int, int]:
         try:
             st = os.stat(file_path)
-            img_key = (file_path, st.st_mtime_ns, st.st_size, max_edge)
+            return (file_path, st.st_mtime_ns, st.st_size, max_edge)
         except OSError:
-            img_key = (file_path, 0, 0, max_edge)
+            return (file_path, 0, 0, max_edge)
+
+    def _store_cached_image(self, img_key: tuple[str, int, int, int], img: QImage) -> None:
+        if img.isNull():
+            return
+        self._image_cache[img_key] = img
+        self._image_cache.move_to_end(img_key)
+        while len(self._image_cache) > 16:
+            self._image_cache.popitem(last=False)
+
+    def _on_image_prewarmed(
+        self,
+        gen: int,
+        img_key: tuple[str, int, int, int],
+        img: QImage,
+        worker: _ImagePrewarmRunnable,
+    ) -> None:
+        self._active_prewarm_workers.discard(worker)
+        self._prewarm_inflight.discard(img_key)
+        if gen != self._prewarm_gen or not isinstance(img, QImage) or img.isNull():
+            return
+        self._store_cached_image(img_key, img)
+        logger.debug("[OUTPUT-QML] Pre-warmed image cache: %s (edge=%d)", img_key[0], img_key[3])
+
+    def prewarm_image(
+        self,
+        file_path: str,
+        *,
+        scale: float = 1.0,
+        crop: dict | None = None,
+    ) -> bool:
+        """Decode *file_path* in a background worker so the upcoming GO hits RAM cache (<1 ms)."""
+        if not file_path or not os.path.isfile(file_path):
+            return False
+        cw, ch = self._canvas_size()
+        max_edge = stage_image_max_edge(
+            cw,
+            ch,
+            scale=scale,
+            crop=crop,
+            dpr=self.devicePixelRatioF(),
+        )
+        img_key = self._image_cache_key(file_path, max_edge)
+        if img_key in self._image_cache or img_key in self._prewarm_inflight:
+            return False
+        self._prewarm_inflight.add(img_key)
+        worker = _ImagePrewarmRunnable(self._prewarm_gen, img_key, file_path, max_edge)
+        worker.signals.ready.connect(
+            self._on_image_prewarmed,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        self._active_prewarm_workers.add(worker)
+        self._image_prewarm_pool.start(worker)
+        return True
+
+    def clear_media_caches(self) -> None:
+        """Drop decoded stage images and surface masks when switching to another show."""
+        self._prewarm_gen += 1
+        self._image_prewarm_pool.clear()
+        self._prewarm_inflight.clear()
+        self._image_cache.clear()
+        self._surface_mask_cache.clear()
+        logger.debug("[OUTPUT-QML] Cleared image and surface mask caches")
+
+    def _load_cached_image(self, file_path: str, max_edge: int) -> QImage:
+        """Load *file_path* scaled to *max_edge* using the bounded 16-entry LRU cache."""
+        img_key = self._image_cache_key(file_path, max_edge)
 
         img = self._image_cache.get(img_key)
         if img is not None and not img.isNull():
@@ -1107,10 +1212,7 @@ class QmlOutputWindow(QQuickView):
             return img
 
         img = load_scaled_qimage(file_path, max_edge)
-        if not img.isNull():
-            self._image_cache[img_key] = img
-            while len(self._image_cache) > 16:
-                self._image_cache.popitem(last=False)
+        self._store_cached_image(img_key, img)
         return img
 
     def _reapply_image_layout(self, layer: int) -> None:
@@ -1956,6 +2058,11 @@ class QmlOutputWindow(QQuickView):
             self._image_visible[layer] = False
             self._clear_video_sinks(layer)
 
+        self._prewarm_gen += 1
+        self._image_prewarm_pool.clear()
+        self._image_prewarm_pool.waitForDone(1000)
+        self._prewarm_inflight.clear()
+        self._active_prewarm_workers.clear()
         self._image_layouts.clear()
         self._video_layouts.clear()
         self._image_cache.clear()

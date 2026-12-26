@@ -84,6 +84,8 @@ class _InspectorMixin:
             self._mirror_active_cue_to_live()
 
     def _apply_inspector_to_cue(self) -> None:
+        if self._live_mode:
+            return
         sel_cues = self._selected_cues()
         if len(sel_cues) != 1:
             return

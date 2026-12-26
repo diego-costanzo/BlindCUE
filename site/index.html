@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
   <title>BlindCUE — Open-Source Audio/Video Cue Player (QLab Alternative)</title>
-  <meta name="description" content="BlindCUE is a free, open-source audio/video cue player for theatre, dance and concerts. A QLab alternative for Linux, Windows and macOS: separate director console and stage output, 3 projection layers, LAN remote control (web + OSC).">
+  <meta name="description" content="BlindCUE is a free, open-source audio/video cue player for theatre, dance and concerts. A QLab alternative for Linux, Windows and macOS with Qt Quick GPU rendering, dual projector output (6 layers), action cues, projection mapping and LAN remote (web + OSC).">
   <meta name="keywords" content="cue player, audio video cue player, live show software, QLab alternative, open source QLab, theatre software, projection mapping, live performance, Linux, Wayland, stage, dance, concert">
   <meta name="author" content="Diego Costanzo">
   <meta name="robots" content="index, follow, max-image-preview:large">
@@ -18,14 +18,14 @@
   <meta property="og:title" content="BlindCUE — Open-Source Audio/Video Cue Player for Live Shows">
   <meta property="og:description" content="A free, open-source QLab alternative for Linux, Windows and macOS. Cue-based playback for theatre, dance and concerts with separate stage output and LAN remote.">
   <meta property="og:url" content="https://diego-costanzo.github.io/BlindCUE/">
-  <meta property="og:image" content="https://diego-costanzo.github.io/BlindCUE/assets/screenshot-work.jpg">
+  <meta property="og:image" content="https://diego-costanzo.github.io/BlindCUE/assets/screenshot-director.jpg">
   <meta property="og:locale" content="en_US">
 
   <!-- Twitter -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="BlindCUE — Open-Source Audio/Video Cue Player for Live Shows">
   <meta name="twitter:description" content="A free, open-source QLab alternative for Linux, Windows and macOS.">
-  <meta name="twitter:image" content="https://diego-costanzo.github.io/BlindCUE/assets/screenshot-work.jpg">
+  <meta name="twitter:image" content="https://diego-costanzo.github.io/BlindCUE/assets/screenshot-director.jpg">
 
   <!-- Structured data -->
   <script type="application/ld+json">
@@ -41,18 +41,21 @@
     "image": "https://diego-costanzo.github.io/BlindCUE/assets/logo.jpg",
     "license": "https://opensource.org/licenses/MIT",
     "codeRepository": "https://github.com/diego-costanzo/BlindCUE",
-    "softwareRequirements": "Python 3.10+, Qt 6",
+    "softwareVersion": "0.2.1",
+    "softwareRequirements": "Python 3.10+, Qt 6 (or standalone Windows installer)",
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
     "author": { "@type": "Person", "name": "Diego Costanzo" },
     "featureList": [
-      "Separate director console and stage output",
-      "Three projection layers (six with dual projectors)",
-      "Cue list for audio, video, images and groups",
-      "Groups: simultaneous, sequential, step, random, loop",
-      "Sections with loops, vamp, jump and skip",
-      "Projection mapping with keystone and masks",
-      "LAN remote control: web remote and OSC",
-      "EBU R128 loudness and non-destructive normalisation"
+      "Separate director console and GPU zero-copy stage output (Qt Quick / QML)",
+      "Three projection layers per screen (six across two independent projectors)",
+      "Cue list for audio, video, images, live text captions, groups and action cues",
+      "Groups: simultaneous, sequential, step, random and scene loop",
+      "Dual-deck seamless loop crossfade (Equal-Power audio, S-curve video)",
+      "Virtual A/B/C sections with N-time loops, infinite vamp, jump and skip",
+      "Projection mapping with 4-corner quad keystone, soft/inverted masks and custom surfaces",
+      "Dedicated stage countdown overlay on Output A or Output B",
+      "LAN remote control: mobile web remote (QR + PIN) and native OSC server",
+      "EBU R128 loudness, Jam Mode, non-destructive normalisation and built-in IT/EN/PL manual"
     ]
   }
   </script>
@@ -120,6 +123,15 @@
     .screenshots figure { margin: 0; }
     .screenshots img { width: 100%; border-radius: 10px; border: 1px solid var(--border); }
     .screenshots figcaption { color: var(--muted); font-size: 0.85rem; margin-top: 8px; text-align: center; }
+    .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-top: 24px; }
+    .step-num {
+      display: inline-block; width: 28px; height: 28px; line-height: 28px; text-align: center;
+      border-radius: 50%; background: var(--accent); color: #041f07; font-weight: 700; margin-bottom: 10px;
+    }
+    table.limits { width: 100%; border-collapse: collapse; margin-top: 20px; font-size: 0.94rem; }
+    table.limits th, table.limits td { border: 1px solid var(--border); padding: 10px 14px; text-align: left; }
+    table.limits th { background: var(--bg2); color: var(--fg); }
+    table.limits td { color: var(--muted); }
     pre {
       background: #010409; border: 1px solid var(--border);
       border-radius: 8px; padding: 16px; overflow-x: auto;
@@ -151,14 +163,16 @@
         console, a clean stage output and LAN remote control.
       </p>
       <div class="cta">
-        <a class="btn primary" href="https://github.com/diego-costanzo/BlindCUE">View on GitHub</a>
+        <a class="btn primary" href="https://github.com/diego-costanzo/BlindCUE/releases">Download / Releases</a>
+        <a class="btn" href="https://github.com/diego-costanzo/BlindCUE">View on GitHub</a>
         <a class="btn" href="#install">Install</a>
         <a class="btn" href="#features">Features</a>
       </div>
       <div class="badges">
+        <img src="https://img.shields.io/badge/Version-v0.2.1%20Beta-41CD52" alt="Version v0.2.1 Beta">
         <img src="https://img.shields.io/badge/Linux-Wayland%20only-FCC624?logo=linux&logoColor=black" alt="Linux Wayland only">
         <img src="https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-000000?logo=apple&logoColor=white" alt="macOS Apple Silicon and Intel">
-        <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white" alt="Windows 10 and 11">
+        <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20Installer-0078D6?logo=windows&logoColor=white" alt="Windows 10 and 11 Installer">
         <img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="MIT License">
       </div>
     </div>
@@ -211,15 +225,41 @@
       <div class="wrap">
         <h2>Features</h2>
         <div class="grid">
-          <div class="card"><h3>Three projection layers</h3><p>Background, main and overlay, stackable in real time. Six with two independent projectors.</p></div>
-          <div class="card"><h3>Cue list</h3><p>Video, audio, images and groups (scenes) with pre/post-delay, fades and auto-follow.</p></div>
-          <div class="card"><h3>Groups</h3><p>Simultaneous, sequential, step, random and loop — for scenes and multi-device cues.</p></div>
-          <div class="card"><h3>Sections</h3><p>Virtual A/B/C sections with N-time loops or infinite vamp, jump and skip.</p></div>
-          <div class="card"><h3>Envelopes</h3><p>Keyframed volume and opacity with logarithmic, S-curve or linear fades.</p></div>
-          <div class="card"><h3>Audio routing</h3><p>Separate room master and headphone PFL, EBU R128 loudness, non-destructive normalisation.</p></div>
-          <div class="card"><h3>Projection mapping</h3><p>Automatic projector detection, span, dual outputs, surfaces, masks and keystone.</p></div>
-          <div class="card"><h3>LAN remote</h3><p>Mobile-first web remote with QR + PIN, a director monitor and a native OSC server.</p></div>
-          <div class="card"><h3>Failsafes</h3><p>Atomic saves, autosave + crash recovery, 40-step undo/redo, dedicated CPU budget.</p></div>
+          <div class="card"><h3>GPU Zero-Copy &amp; 6 Layers</h3><p>Qt Quick / QML hardware-accelerated output. Three stackable layers per screen — six across two independent projectors, with automatic Layer 0 fallback.</p></div>
+          <div class="card"><h3>Cue List &amp; Action Cues</h3><p>Video, audio, images, live text captions, groups and dedicated Action Cues (fade, stop, volume/opacity ramps, loop release, operator notes &amp; checklists).</p></div>
+          <div class="card"><h3>Groups &amp; Seamless Loops</h3><p>Simultaneous, sequential, step, random and scene-loop groups. Dual-deck loop crossfade (Equal-Power audio, S-curve video) with zero black frames or audio dips.</p></div>
+          <div class="card"><h3>Virtual Sections &amp; Envelopes</h3><p>Non-destructive A/B/C sections with N-time loops, infinite vamp, jump and skip, plus keyframed volume and opacity envelopes (linear, logarithmic, S-curve).</p></div>
+          <div class="card"><h3>Projection Mapping &amp; Masks</h3><p>4-corner quad keystone, custom rectangular/ellipse/polygon surfaces, feathered &amp; inverted cutout masks, live crop, zoom and rotation.</p></div>
+          <div class="card"><h3>Audio Routing &amp; Loudness</h3><p>Separate room master and headphone PFL monitor (with operator earcons), EBU R128 loudness scan, non-destructive normalisation and Jam Mode.</p></div>
+          <div class="card"><h3>Countdown &amp; Text Captions</h3><p>Live styled captions on Layer 3 and a dedicated transparent stage countdown overlay routable to Output A or Output B, with end-of-timer auto-GO.</p></div>
+          <div class="card"><h3>LAN Remote &amp; OSC</h3><p>Mobile-first web remote with QR code + PIN, live director monitor mirror and native UDP OSC server for hardware controllers.</p></div>
+          <div class="card"><h3>Live Failsafes</h3><p>0 ms Panic (<code>Esc ×2</code>), Blackout, Fade All, Pause All, background standby pre-warming, atomic saves, crash recovery, 40-step undo/redo and built-in IT/EN/PL manual.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="how">
+      <div class="wrap">
+        <h2>How a show works in 3 steps</h2>
+        <p class="lead">
+          No complex routing menus or hidden timelines: BlindCUE splits preparation and performance so you stay calm under pressure.
+        </p>
+        <div class="steps">
+          <div class="card">
+            <span class="step-num">1</span>
+            <h3>Build the cue list</h3>
+            <p>Drop video, audio and photo files into the cue list. Set trims (IN/OUT), fades, volume, layers (L1–L3), captions or groups — originals are never modified.</p>
+          </div>
+          <div class="card">
+            <span class="step-num">2</span>
+            <h3>Rehearse safely</h3>
+            <p>Preview video frames, audio waveforms and live stereo VU-meters in the Pre-Viz monitor (with separate headphone PFL), align keystone and masks with <code>F7</code>.</p>
+          </div>
+          <div class="card">
+            <span class="step-num">3</span>
+            <h3>Run LIVE Mode (<code>F5</code>)</h3>
+            <p>Switch to the clean full-screen LIVE console. Hit <code>SPACE</code> (or phone/OSC remote) for GO, <code>Shift+Esc</code> for Fade All, or <code>Esc ×2</code> for instant 0 ms Panic.</p>
+          </div>
         </div>
       </div>
     </section>
@@ -230,7 +270,11 @@
         <div class="screenshots">
           <figure>
             <img src="assets/screenshot-director.jpg" alt="BlindCUE director console with cue list, inspector and preview" loading="lazy" width="1280" height="800">
-            <figcaption>The director console with a loaded cue list</figcaption>
+            <figcaption>Director / Project mode: cue list, Pre-Viz preview, waveform and inspector</figcaption>
+          </figure>
+          <figure>
+            <img src="assets/screenshot-live-dual.jpg" alt="BlindCUE LIVE Show Mode with dual independent projectors A and B side by side" loading="lazy" width="1440" height="765">
+            <figcaption>LIVE Show Mode (<code>F5</code>) with dual independent projectors (Proiettore A &amp; B side by side)</figcaption>
           </figure>
         </div>
       </div>
@@ -239,27 +283,57 @@
     <section id="install">
       <div class="wrap">
         <h2>Install</h2>
-        <p class="lead">One command on Linux, macOS and Windows. Installs per-user, no <code>sudo</code>, no UAC.</p>
+        <p class="lead">
+          <strong>Windows 10 / 11:</strong> download the ready-to-run installer (<code>BlindCue-Setup-*.exe</code>, with FFmpeg bundled) from
+          <a href="https://github.com/diego-costanzo/BlindCUE/releases">GitHub Releases</a>.
+        </p>
+        <p class="lead">
+          <strong>Linux (Wayland) &amp; macOS (or Windows from source):</strong> one command, per-user, no <code>sudo</code>, no UAC.
+        </p>
         <pre><code>git clone https://github.com/diego-costanzo/BlindCUE.git
 cd BlindCUE
 python3 setup.py   # opens the installer window</code></pre>
         <p class="lead note">
-          Full requirements, per-system commands and the Italian user guide are in the
-          <a href="https://github.com/diego-costanzo/BlindCUE#readme">README</a> and in
-          <a href="https://github.com/diego-costanzo/BlindCUE/blob/main/docs/MANUAL.md">docs/MANUAL.md</a>.
+          Full requirements, examples, contributor guide and manuals (Italian, English, Polish) are in the
+          <a href="https://github.com/diego-costanzo/BlindCUE#readme">README</a>,
+          <a href="https://github.com/diego-costanzo/BlindCUE/blob/main/docs/MANUAL.md">docs/MANUAL.md</a> and
+          <a href="https://github.com/diego-costanzo/BlindCUE/blob/main/docs/ARCHITECTURE.md">docs/ARCHITECTURE.md</a>.
         </p>
       </div>
     </section>
 
     <section id="tested">
       <div class="wrap">
-        <h2>Tested and transparent</h2>
+        <h2>Capabilities, testing &amp; honest limits</h2>
         <p class="lead">
-          Every release passes about 210 automated checks on Linux — 130 <code>pytest</code> tests plus
-          harnesses that drive the real application with real media (functional, sections, live groups,
-          integration, mixin fuzz). Deep testing is on Linux (Wayland); X11 is not supported; codecs beyond H.264, 4K/10-bit
-          files and 5.1/7.1 audio are not yet verified. Before a real show, run a full dress rehearsal —
-          that applies to any live software.
+          Every release passes over <strong>640 automated <code>pytest</code> checks</strong> on Linux plus
+          real-hardware dual-monitor stress tests (TV + projector, 6 simultaneous 4K/FHD video layers,
+          dual-deck loop crossfades, quad keystone, GPU masks, remote OSC and continuous 35-minute sessions).
+        </p>
+        <table class="limits">
+          <thead>
+            <tr><th>Area</th><th>Verified &amp; ready</th><th>Current limits / in progress</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Operating systems</strong></td>
+              <td>Linux (Wayland native, VA-API, PipeWire/PulseAudio) thoroughly verified on real dual-monitor setups.</td>
+              <td>Linux X11 is not supported. Windows 10/11 (installer ready) &amp; macOS work, but deep multi-monitor field testing is still growing.</td>
+            </tr>
+            <tr>
+              <td><strong>Video &amp; graphics</strong></td>
+              <td>H.264 MP4/MOV/MKV up to 4K 8-bit, 6 simultaneous layers (dual output), crossfades, quad keystone, feathered/inverted masks, background image pre-warming.</td>
+              <td>HEVC/H.265, VP9, ProRes, 10-bit HDR and dual-projector optical edge blending are not yet deeply field-verified.</td>
+            </tr>
+            <tr>
+              <td><strong>Audio</strong></td>
+              <td>WAV, FLAC, MP3, OGG, AAC/M4A; stereo routing (Master + PFL headphone), EBU R128 loudness, Equal-Power loop crossfades, virtual sections.</td>
+              <td>Prefer WAV/FLAC (or CBR/Xing MP3) for millisecond-accurate trims and section jumps. 5.1/7.1 surround is not yet tested on external hardware.</td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="lead note">
+          Before any live show, always run a full dress rehearsal with your own computer, projector and media files — that applies to any live cueing software.
         </p>
       </div>
     </section>
@@ -271,7 +345,8 @@ python3 setup.py   # opens the installer window</code></pre>
         BlindCUE is free software under the <a href="https://github.com/diego-costanzo/BlindCUE/blob/main/LICENSE">MIT License</a>,
         developed by Diego Costanzo with AI pair programming.
         <a href="https://github.com/diego-costanzo/BlindCUE">Source on GitHub</a> ·
-        <a href="https://github.com/diego-costanzo/BlindCUE/blob/main/docs/TEST_FINDINGS.md">Test findings</a>
+        <a href="https://github.com/diego-costanzo/BlindCUE/blob/main/docs/MANUAL.md">User Manual</a> ·
+        <a href="https://github.com/diego-costanzo/BlindCUE/blob/main/CONTRIBUTING.md">Contribute / Fork</a>
       </p>
       <p>
         QLab is a trademark of Figure 53, LLC. BlindCUE is an independent open-source project,

@@ -241,3 +241,33 @@ def test_layout_mixin_handles_non_finite_ratios(qt_app):
     finally:
         host._top_splitter.deleteLater()
         _pump(0.02)
+
+
+def test_live_show_panel_dual_mode_side_by_side_stays_compact(qt_app):
+    """Dual-projector LIVE dock places Proiettore A and B side-by-side without inflating height."""
+    from ui.live_show_view import LiveShowPanel
+
+    view = LiveShowPanel()
+    try:
+        view.resize(1600, 900)
+        view.show()
+        _pump(0.03)
+        single_h = view.live_status.height()
+        assert view.live_status._lbl_badge_a.text() == "USCITA LIVE"
+        assert view._dock_layout.stretch(0) == 54
+        assert view._dock_layout.stretch(2) == 46
+
+        view.live_status.set_dual_mode(True)
+        _pump(0.03)
+        dual_h = view.live_status.height()
+        assert view.live_status._dual_container.isVisible()
+        assert view.live_status._lbl_badge_a.text() == "PROIETTORE A"
+        assert view._dock_layout.stretch(0) == 64
+        assert view._dock_layout.stretch(2) == 36
+        # Side-by-side cards keep dock height nearly identical to single-output mode
+        assert abs(dual_h - single_h) <= 24
+        assert dual_h <= 230
+    finally:
+        view.close()
+        view.deleteLater()
+        _pump(0.02)

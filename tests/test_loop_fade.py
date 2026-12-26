@@ -428,3 +428,46 @@ def test_inspector_loop_card_mentions_audio_and_video_and_persists_loop_fade(qap
     img_cue = Cue(name="Foto", media_type=MediaType.IMAGE, file_path="pic.png")
     insp.load_cue(img_cue, 1)
     assert insp.spin_loop_fade.isEnabled() is False
+
+
+def test_live_player_starts_driver_timer_on_async_playing_state(qapp):
+    """Regression: Qt6 FFmpeg transitions Stopped->Playing asynchronously after play();
+    LivePlayer must start _driver_timer on playbackStateChanged so fade_in never stays at 0.0.
+    """
+    from unittest.mock import MagicMock
+
+    from PySide6.QtMultimedia import QMediaPlayer
+
+    lp = LivePlayer()
+    try:
+        opacities: list[float] = []
+        lp.set_opacity_callback(opacities.append)
+        lp.configure_automation(
+            is_video=True,
+            base_volume=0.8,
+            base_opacity=1.0,
+            fade_in=1.5,
+            fade_out=0.0,
+        )
+        # Simulate Qt6 FFmpeg returning StoppedState right after play()
+        lp._driver_timer.stop()
+        lp._finished = False
+        lp._duration_sec = 10.0
+
+        fake_player = MagicMock()
+        fake_player.playbackState.return_value = QMediaPlayer.PlaybackState.PlayingState
+        fake_player.position.return_value = 1500
+        fake_audio = MagicMock()
+        lp._deck_pair = lambda idx=None: (fake_player, fake_audio)  # type: ignore[method-assign]
+
+        lp._on_deck_playback_state(0, QMediaPlayer.PlaybackState.PlayingState)
+        assert lp._driver_timer.isActive() is True
+        assert opacities and opacities[-1] == pytest.approx(1.0, abs=0.02)
+        fake_audio.setVolume.assert_called()
+        assert fake_audio.setVolume.call_args[0][0] == pytest.approx(0.8, abs=0.02)
+
+        # Transitioning back to PausedState stops the driver timer
+        lp._on_deck_playback_state(0, QMediaPlayer.PlaybackState.PausedState)
+        assert lp._driver_timer.isActive() is False
+    finally:
+        lp.shutdown()
