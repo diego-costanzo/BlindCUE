@@ -133,8 +133,8 @@ def test_text_cue_editor_ignores_nonfinite_position() -> None:
 def test_action_cue_editor_load_keys_and_deleted_target() -> None:
     """ActionCueEditor keeps Space/Delete inside list_cues and shows deleted targets."""
     _qapp()
-    c1 = Cue(cue_id=10, name="Musica Intro", file_path="/tmp/intro.mp3", media_type=MediaType.AUDIO)
-    c2 = Cue(cue_id=20, name="Video Sfondo", file_path="/tmp/bg.mp4", media_type=MediaType.VIDEO)
+    c1 = Cue(cue_id=10, name="Musica Intro", file_path="/tmp/intro.mp3", media_type=MediaType.AUDIO)  # nosec B108 - percorso fittizio in unit test
+    c2 = Cue(cue_id=20, name="Video Sfondo", file_path="/tmp/bg.mp4", media_type=MediaType.VIDEO)  # nosec B108 - percorso fittizio in unit test
     editor = ActionCueEditor()
     editor.set_catalog_provider(lambda: [c1, c2])
 

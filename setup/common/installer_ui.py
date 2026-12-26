@@ -502,7 +502,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         window = InstallerWindow(root)
-    except Exception:
+    except Exception:  # noqa: BLE001 - fallback errore fatale UI installer
         print("[FAIL] Impossibile costruire la finestra di installazione.", file=sys.stderr)
         traceback.print_exc()
         try:

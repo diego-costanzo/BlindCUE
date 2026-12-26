@@ -390,7 +390,7 @@ class RemoteManager(QObject):
 
             if not pixmap.isNull():
                 return pixmap
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - fallback QR SVG best-effort
             logger.debug("[REMOTE] qrcode SVG generation failed: %s", exc)
 
         # 2. Native pure-Python QR fallback (zero-dependency matrix)
@@ -398,7 +398,7 @@ class RemoteManager(QObject):
             pix = native_qr_generate(target_url, size=size)
             if pix is not None and not pix.isNull():
                 return pix
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - fallback QR nativo best-effort
             logger.debug("[REMOTE] Native QR fallback failed: %s", exc)
 
         return None

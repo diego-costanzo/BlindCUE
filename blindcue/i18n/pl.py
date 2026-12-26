@@ -15,8 +15,8 @@ T: dict[str, str] = {
         'Nie zdekodowano danych audio.',
     'Nessun secondo schermo rilevato: la superficie unica richiede almeno un proiettore esterno.':
         'Nie wykryto drugiego ekranu: wspólna powierzchnia wymaga co najmniej jednego zewnętrznego projektora.',
-    "Su Wayland un'unica finestra che copre due uscite può essere rifiutata dal compositore. Se i due proiettori non si uniscono, usa X11 oppure la modalità due uscite indipendenti.":
-        'W Wayland jedno okno na dwa wyjścia może zostać odrzucone przez kompozytor. Jeśli projektory się nie połączą, użyj X11 albo trybu dwóch niezależnych wyjść.',
+    "Su Wayland un'unica finestra che copre due uscite può essere rifiutata dal compositore. Se i due proiettori non si uniscono, usa la modalità due uscite indipendenti.":
+        'W Wayland jedno okno na dwa wyjścia może zostać odrzucone przez kompozytor. Jeśli projektory się nie połączą, użyj trybu dwóch niezależnych wyjść.',
     'La doppia uscita indipendente richiede due proiettori esterni (oltre al monitor di regia). Con un solo schermo esterno usa la modalità singola o la superficie unica.':
         'Dwa niezależne wyjścia wymagają dwóch zewnętrznych projektorów (oprócz monitora reżyserki). Przy jednym ekranie zewnętrznym użyj trybu pojedynczego albo wspólnej powierzchni.',
     'Predefinito di Sistema':

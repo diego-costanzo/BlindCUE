@@ -193,8 +193,8 @@ def _show_error(message: str) -> None:
         root.withdraw()
         messagebox.showerror("BlindCue", message, parent=root)
         root.destroy()
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001 - fallback finale UI se tkinter manca o fallisce
+        print(f"[FAIL] Impossibile mostrare il popup di errore ({exc}): {message}", file=sys.stderr)
 
 
 def _report_crash(exc: BaseException) -> None:
@@ -260,6 +260,6 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except SystemExit:
         raise
-    except BaseException as exc:
+    except BaseException as exc:  # noqa: BLE001 - top-level crash reporter installer
         _report_crash(exc)
         raise SystemExit(1)

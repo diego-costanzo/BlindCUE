@@ -86,7 +86,7 @@ def extract_audio_buffer_peaks(buf: Any) -> tuple[float, float]:
         else:
             lvl_r = lvl_l
         return lvl_l, lvl_r
-    except Exception:
+    except Exception:  # noqa: BLE001 - audio buffer decode best-effort
         return 0.0, 0.0
 
 
@@ -143,7 +143,7 @@ class TestPlayer(_BaseCuePlayer):
                     self._audio_buffer_output = _QAudioBufferOutput(self)
                     self._player.setAudioBufferOutput(self._audio_buffer_output)
                     self._audio_buffer_output.audioBufferReceived.connect(self._on_audio_buffer_received)
-                except Exception:
+                except Exception:  # noqa: BLE001 - fallback senza audio buffer output
                     self._audio_buffer_output = None
 
             self._enforce_mute()
@@ -758,7 +758,7 @@ class TestPlayer(_BaseCuePlayer):
             else:
                 self._player.setLoops(loop_count)
             self._ensure_driver_timer()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - failsafe preview media
             logger.error("[TEST] set_loop() failed: %s", exc)
 
     def is_paused(self) -> bool:
@@ -777,7 +777,7 @@ class TestPlayer(_BaseCuePlayer):
         """Current backend playhead position in milliseconds."""
         try:
             return int(self._player.position())
-        except Exception:
+        except Exception:  # noqa: BLE001 - boundary Qt media duration
             return 0
 
     def set_in_out(self, start: float, end: float | None = None,
@@ -810,5 +810,5 @@ class TestPlayer(_BaseCuePlayer):
             self._reset_audio_levels()
             self._player.stop()
             logger.info("[TEST] Shutdown complete")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - failsafe shutdown player
             logger.error("[TEST] Shutdown error: %s", exc)

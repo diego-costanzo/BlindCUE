@@ -58,7 +58,7 @@ def saved_language() -> str:
 
         value = QSettings("BlindCue", "BlindCue").value(SETTINGS_KEY, DEFAULT_LANGUAGE)
         value = str(value or DEFAULT_LANGUAGE)
-    except Exception:  # pragma: no cover - Qt missing / settings unreadable
+    except Exception:  # noqa: BLE001  # pragma: no cover - Qt missing / settings unreadable
         value = DEFAULT_LANGUAGE
     return value if value in LANGUAGES else DEFAULT_LANGUAGE
 

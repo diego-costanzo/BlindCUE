@@ -1746,6 +1746,13 @@ class OutputWindow(QWidget):
         """
         if not self._is_valid_screen(screen):
             return
+        if (QGuiApplication.platformName() or "").lower().startswith("wayland"):
+            self.setScreen(screen)
+            handle = self.windowHandle()
+            if handle is not None:
+                handle.setScreen(screen)
+            self.showFullScreen()
+            return
         geo = screen.geometry()
         self.setGeometry(geo)
         self.show()
@@ -1839,7 +1846,10 @@ class OutputWindow(QWidget):
             return
         if not self._is_valid_screen(target):
             return
-        if target.geometry().contains(self.frameGeometry().center()):
+        if (QGuiApplication.platformName() or "").lower().startswith("wayland"):
+            if self.screen() == target:
+                return
+        elif target.geometry().contains(self.frameGeometry().center()):
             return
         logger.info("[OUTPUT] Window moved off '%s' by the system - placing it again", target.name())
         self.configure_screen(target, is_external=self._is_external)

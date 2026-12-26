@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from typing import ClassVar
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -26,14 +27,11 @@ APP_DIR = ROOT / "blindcue"
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
-import pytest  # noqa: E402
-
-from PySide6.QtWidgets import QApplication  # noqa: E402
-
-import engine.device_manager as dm_module  # noqa: E402
-from engine.device_manager import DeviceManager  # noqa: E402
-from engine.show_engine import ShowEngine, demote_live_on_layer  # noqa: E402
-from models.cue import (  # noqa: E402
+import engine.device_manager as dm_module
+import pytest
+from engine.device_manager import DeviceManager
+from engine.show_engine import ShowEngine, demote_live_on_layer
+from models.cue import (
     Cue,
     CueStatus,
     FollowMode,
@@ -45,13 +43,14 @@ from models.cue import (  # noqa: E402
     resolve_output_target,
     runtime_layer,
 )
-from models.output_config import OutputMode  # noqa: E402
+from models.output_config import OutputMode
+from PySide6.QtWidgets import QApplication
 
 
 class _FakeSettings:
     """In-memory replacement for QSettings so tests never touch user config."""
 
-    store: dict[str, object] = {}
+    store: ClassVar[dict[str, object]] = {}
 
     def __init__(self, *args, **kwargs) -> None:
         pass
@@ -441,7 +440,7 @@ def test_dual_uses_the_projectors_chosen_by_the_operator(monkeypatch):
 
 def test_audio_routing_requires_a_second_output_device(monkeypatch):
     monkeypatch.setattr(
-        DeviceManager, "get_available_audio_devices", staticmethod(lambda: [])
+        DeviceManager, "get_available_audio_devices", staticmethod(list)
     )
     mgr = DeviceManager()
     assert mgr.audio_output_count() == 0

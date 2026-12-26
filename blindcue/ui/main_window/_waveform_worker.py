@@ -64,7 +64,7 @@ class _WaveformWorkerMixin:
                 self._on_analyzer_error, Qt.ConnectionType.QueuedConnection
             )
             self._thread_pool.start(analyzer)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - worker waveform isolato dal main thread
             logger.error("Waveform request failed: %s", exc)
 
     def _cancel_active_analyzers(self) -> None:

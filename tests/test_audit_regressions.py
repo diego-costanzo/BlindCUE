@@ -26,29 +26,28 @@ BLINDCUE_DIR = ROOT / "blindcue"
 if str(BLINDCUE_DIR) not in sys.path:
     sys.path.insert(0, str(BLINDCUE_DIR))
 
-from PySide6.QtCore import QCoreApplication, Qt  # noqa: E402
-from PySide6.QtGui import QAction, QImage, QShortcut  # noqa: E402
-from PySide6.QtMultimedia import QMediaPlayer  # noqa: E402
-from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QComboBox  # noqa: E402
-
-from engine.device_manager import DeviceManager  # noqa: E402
-from engine.hardware_profile import clear_hardware_cache, get_hardware_details  # noqa: E402
-from engine.player_live import LivePlayer  # noqa: E402
-from engine.show_engine import ShowEngine  # noqa: E402
-from engine.sleep_inhibitor import SleepInhibitor  # noqa: E402
-from models.cue import Cue, CueStatus, FollowMode, GroupMode, MediaType  # noqa: E402
-from models.project_manager import ProjectManager  # noqa: E402
-from models.surface import SurfaceDefinition, create_default_surface  # noqa: E402
-from services.osc_protocol import parse_osc_message  # noqa: E402
-from services.osc_server import OscServer  # noqa: E402
-from services.web_server import _HTML_MONITOR_PAGE, _HTML_PAGE, WebRemoteServer  # noqa: E402
-from ui.cue_table import ROLE_PHASE_TXT  # noqa: E402
-from ui.live_show_view import LiveShowPanel  # noqa: E402
-from ui.live_status_panel import LiveStatusPanel  # noqa: E402
-from ui.main_window import MainWindow  # noqa: E402
-from ui.output_window import OutputWindow  # noqa: E402
-from ui.surface_mapping_dialog import SurfaceMappingDialog  # noqa: E402
+from engine.device_manager import DeviceManager
+from engine.hardware_profile import clear_hardware_cache, get_hardware_details
+from engine.player_live import LivePlayer
+from engine.show_engine import ShowEngine
+from engine.sleep_inhibitor import SleepInhibitor
+from models.cue import Cue, CueStatus, FollowMode, GroupMode, MediaType
+from models.project_manager import ProjectManager
+from models.surface import SurfaceDefinition, create_default_surface
+from PySide6.QtCore import QCoreApplication, Qt
+from PySide6.QtGui import QAction, QImage, QShortcut
+from PySide6.QtMultimedia import QMediaPlayer
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QComboBox
+from services.osc_protocol import parse_osc_message
+from services.osc_server import OscServer
+from services.web_server import _HTML_MONITOR_PAGE, _HTML_PAGE, WebRemoteServer
+from ui.cue_table import ROLE_PHASE_TXT
+from ui.live_show_view import LiveShowPanel
+from ui.live_status_panel import LiveStatusPanel
+from ui.main_window import MainWindow
+from ui.output_window import OutputWindow
+from ui.surface_mapping_dialog import SurfaceMappingDialog
 
 
 @pytest.fixture(scope="module")
@@ -395,7 +394,7 @@ def test_web_remote_sse_terminates_promptly_on_revoke_and_supports_pause_resume(
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=2.0) as resp:
+            with urllib.request.urlopen(req, timeout=2.0) as resp:  # nosec B310 - loopback http di test
                 assert resp.status == 200
         QCoreApplication.processEvents()
         assert pauses == ["pause", "resume", "toggle"]
@@ -405,7 +404,7 @@ def test_web_remote_sse_terminates_promptly_on_revoke_and_supports_pause_resume(
 
         def _sse_reader():
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/events?pin=654321", timeout=4.0) as resp:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/events?pin=654321", timeout=4.0) as resp:  # nosec B310 - loopback http di test
                     # Read initial state chunk
                     line = resp.readline()
                     assert line.startswith(b"data:")
@@ -581,7 +580,7 @@ def test_cue_from_dict_sanitizes_corrupt_numbers():
         "cue_id": 42,
         "name": "Corrupt",
         "media_type": "VIDEO",
-        "file_path": "/tmp/fake.mp4",
+        "file_path": "/tmp/fake.mp4",  # nosec B108 - percorso fittizio in unit test
         "layer": 99,
         "volume": float("nan"),
         "opacity": 5.0,
@@ -695,9 +694,10 @@ def test_engine_has_no_ui_imports_and_hardware_profile_caches():
                 for alias in node.names:
                     if alias.name == "ui" or alias.name.startswith("ui."):
                         violations.append(f"{py_file.name}: import {alias.name}")
-            elif isinstance(node, ast.ImportFrom):
-                if node.module and (node.module == "ui" or node.module.startswith("ui.")):
-                    violations.append(f"{py_file.name}: from {node.module} import ...")
+            elif isinstance(node, ast.ImportFrom) and node.module and (
+                node.module == "ui" or node.module.startswith("ui.")
+            ):
+                violations.append(f"{py_file.name}: from {node.module} import ...")
     assert violations == [], f"Violazioni architetturali engine -> ui: {violations}"
 
     clear_hardware_cache()
@@ -767,8 +767,8 @@ def test_surface_mapping_dialog_lotto4b_fixes(qapp):
 
 
 def test_output_window_lotto4b_robustness(qapp):
-    from PySide6.QtGui import QGuiApplication, QImage, QPainter
     from models.surface import SurfaceDefinition, SurfaceMode
+    from PySide6.QtGui import QGuiApplication, QImage, QPainter
 
     out = OutputWindow()
     try:
@@ -906,7 +906,11 @@ def test_lotto1_models_and_persistence_resilience(qapp, tmp_path):
 
 def test_lotto6a_transport_and_mirror_fixes(qapp, tmp_path):
     from PySide6.QtCore import QSettings
-    from ui.main_window._transport import FADE_ALL_DEFAULT_SEC, FADE_ALL_SETTINGS_KEY, read_fade_all_sec
+    from ui.main_window._transport import (
+        FADE_ALL_DEFAULT_SEC,
+        FADE_ALL_SETTINGS_KEY,
+        read_fade_all_sec,
+    )
 
     settings = QSettings("BlindCue", "BlindCue")
     prev = settings.value(FADE_ALL_SETTINGS_KEY, None)
@@ -1023,3 +1027,58 @@ def test_lotto6b_groups_move_and_undo_fixes(qapp, tmp_path):
         assert 9202 not in win._live_fractions
     finally:
         _cleanup_window(win, out)
+
+
+# ── Audit V2-1: _set_cue_color import & HelpDialog singleton / language reload
+
+
+def test_v2_1_set_cue_color_sanitizes_and_assigns(qapp, tmp_path):
+    win, out = _make_window(qapp, tmp_path)
+    try:
+        img = _make_png(tmp_path / "color_cue.png")
+        win._add_cue_from_file(str(img), MediaType.IMAGE)
+        win._cue_list.clearSelection()
+        win._cue_list.selectRow(0)
+        win._cue_list.setCurrentRow(0)
+
+        win._set_cue_color("#FF8800")
+        assert win._cues[0].color == "#ff8800"
+
+        # Invalid hex clears color instead of crashing with NameError
+        win._set_cue_color("not-a-color")
+        assert win._cues[0].color == ""
+    finally:
+        _cleanup_window(win, out)
+
+
+def test_v2_1_help_dialog_handles_deleted_parent_and_language_change(qapp, monkeypatch):
+    from PySide6.QtWidgets import QWidget
+    from ui import help_dialog
+
+    help_dialog._dialog = None
+    monkeypatch.setattr("i18n.current_language", lambda: "it")
+
+    parent = QWidget()
+    help_dialog.show_help(parent)
+    first_dlg = help_dialog._dialog
+    assert first_dlg is not None
+    assert first_dlg._file.name == "manual_it.html"
+
+    # Switching UI language reloads the corresponding manual file
+    monkeypatch.setattr("i18n.current_language", lambda: "en")
+    help_dialog.show_help(parent)
+    assert help_dialog._dialog is first_dlg
+    assert first_dlg._file.name == "manual_en.html"
+
+    # Destroying the parent deletes the C++ QDialog; show_help() must recreate it
+    from shiboken6 import delete as _shiboken_delete
+
+    _shiboken_delete(parent)
+    help_dialog.show_help(None)
+    recreated = help_dialog._dialog
+    assert recreated is not None
+    assert recreated is not first_dlg
+    recreated.close()
+    recreated.deleteLater()
+    help_dialog._dialog = None
+    QCoreApplication.processEvents()

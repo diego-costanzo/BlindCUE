@@ -47,7 +47,7 @@ class ProjectManager:
         """Ensure config and autosave directories exist."""
         try:
             self.autosave_dir.mkdir(parents=True, exist_ok=True)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - directory autosave best-effort
             logger.warning("[PROJECT] Could not create autosave dir %s: %s", self.autosave_dir, exc)
 
     # ── Atomic JSON File Write ────────────────────────────────────────
@@ -211,7 +211,7 @@ class ProjectManager:
             rel = f"{media_dir.name}/{target.name}"
             mapping[key] = rel
             return rel
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - cleanup atomico prima del rilancio
             if temp_target is not None and temp_target.exists():
                 try:
                     temp_target.unlink()
@@ -355,8 +355,8 @@ class ProjectManager:
             self._atomic_write_json(path, project_data)
             logger.info("[PROJECT] Successfully saved show to: %s (%d cues)", path, len(cues))
             return True
-        except Exception as exc:
-            logger.error("[PROJECT] Failed to save show to %s: %s", path, exc, exc_info=True)
+        except Exception:
+            logger.exception("[PROJECT] Failed to save show to %s", path)
             return False
 
     def save_project_bundled(
@@ -438,7 +438,7 @@ class ProjectManager:
                 data = json.load(f)
 
             if not isinstance(data, dict):
-                raise ValueError("Corrupted show file: root is not a dictionary.")
+                raise ValueError("Corrupted show file: root is not a dictionary.")  # noqa: TRY004 - contratto pubblico load_project
 
             # Validate app compatibility
             app_id = data.get("app")
@@ -530,7 +530,7 @@ class ProjectManager:
                     # Reset LIVE or PREVIZ runtime status to OFFLINE or LOADED
                     cue.status = CueStatus.LOADED if Path(cue.file_path).is_file() else CueStatus.OFFLINE
                     loaded_cues.append(cue)
-                except Exception as cue_exc:
+                except Exception as cue_exc:  # noqa: BLE001 - una cue corrotta non blocca il caricamento
                     # A single corrupted/traversal cue must never abort the whole show load
                     logger.warning("[PROJECT] Skipping invalid cue item: %s (%s)", item, cue_exc)
 
@@ -540,8 +540,8 @@ class ProjectManager:
         except json.JSONDecodeError as exc:
             logger.error("[PROJECT] JSON decode error in %s: %s", path, exc)
             raise ValueError(f"Invalid JSON format in {path}: {exc}") from exc
-        except Exception as exc:
-            logger.error("[PROJECT] Failed to load %s: %s", path, exc, exc_info=True)
+        except Exception:
+            logger.exception("[PROJECT] Failed to load %s", path)
             raise
 
     # ── Autosave & Crash Recovery ─────────────────────────────────────
@@ -583,7 +583,7 @@ class ProjectManager:
             self._atomic_write_json(self.autosave_file, payload)
             logger.debug("[AUTOSAVE] Saved %d cues to %s", payload.get("cues_count", 0), self.autosave_file)
             return True
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - autosave non deve bloccare lo show
             logger.warning("[AUTOSAVE] Autosave failed: %s", exc)
             return False
 
@@ -619,7 +619,7 @@ class ProjectManager:
                 data["exit_at"] = datetime.now().isoformat()
                 self._atomic_write_json(self.autosave_file, data)
                 logger.info("[PROJECT] Marked session clean exit")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - marcatura clean exit best-effort
             logger.debug("[PROJECT] Could not mark clean exit: %s", exc)
 
     def check_crash_recovery(self) -> dict[str, Any] | None:
@@ -649,7 +649,7 @@ class ProjectManager:
             logger.info("[PROJECT] Unclean session found! (saved_at: %s, cues: %d)",
                         data.get("saved_at"), len(cues_list))
             return data
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - lettura recovery best-effort
             logger.warning("[PROJECT] Failed to read autosave for recovery check: %s", exc)
             return None
 
@@ -666,7 +666,7 @@ class ProjectManager:
                 self.autosave_file.replace(target)
                 logger.info("[PROJECT] Autosave set aside as %s", target)
                 return target
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - archiviazione autosave best-effort
             logger.warning("[PROJECT] Could not set the autosave aside: %s", exc)
         return None
 
@@ -676,6 +676,6 @@ class ProjectManager:
             if self.autosave_file.is_file():
                 self.autosave_file.unlink()
                 logger.info("[PROJECT] Cleared autosave file")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - eliminazione autosave best-effort
             logger.warning("[PROJECT] Could not delete autosave file: %s", exc)
 

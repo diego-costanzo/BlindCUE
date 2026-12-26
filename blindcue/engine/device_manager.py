@@ -100,7 +100,7 @@ class DeviceManager(QObject):
             self._media_devices = QMediaDevices(self)
             self._master_device = self._resolve_audio("master")
             self._monitor_device = self._resolve_audio("monitor")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - boundary driver audio Qt
             logger.warning("[DEVICE-MGR] Could not query default audio output: %s", exc)
 
         # Detect screens: projectors are always preferred over the director
@@ -132,7 +132,7 @@ class DeviceManager(QObject):
         if self._media_devices is not None:
             try:
                 self._media_devices.audioOutputsChanged.connect(self._on_audio_outputs_changed)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - backend Qt può non esporre il segnale
                 logger.debug("[DEVICE-MGR] audioOutputsChanged signal connect failed: %s", exc)
 
         app = QGuiApplication.instance()
@@ -140,7 +140,7 @@ class DeviceManager(QObject):
             try:
                 app.screenAdded.connect(self._on_screens_changed)
                 app.screenRemoved.connect(self._on_screens_changed)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - backend Qt può non esporre i segnali schermo
                 logger.debug("[DEVICE-MGR] screenAdded/Removed signals not available: %s", exc)
 
     # ── Consumers Registration ────────────────────────────────────────
@@ -222,7 +222,7 @@ class DeviceManager(QObject):
         """Return list of all recognized audio output devices."""
         try:
             return list(QMediaDevices.audioOutputs())
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - boundary driver audio Qt
             logger.warning("[DEVICE-MGR] Error querying audioOutputs: %s", exc)
             return []
 
@@ -608,7 +608,7 @@ class DeviceManager(QObject):
             return (
                 "Su Wayland un'unica finestra che copre due uscite può essere "
                 "rifiutata dal compositore. Se i due proiettori non si uniscono, "
-                "usa X11 oppure la modalità due uscite indipendenti."
+                "usa la modalità due uscite indipendenti."
             )
         return None
 
@@ -699,7 +699,7 @@ class DeviceManager(QObject):
             try:
                 window.configure_screen(screens[0], is_external=True)
                 secondary.configure_screen(screens[1], is_external=True)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - fallback automatico a singola uscita
                 logger.error("[DEVICE-MGR] Errore configurazione doppia uscita: %s", exc)
                 self._fallback_to_single("Configurazione doppia uscita fallita")
                 return False

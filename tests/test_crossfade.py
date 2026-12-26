@@ -13,12 +13,11 @@ APP_DIR = ROOT / "blindcue"
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
-import pytest  # noqa: E402
-from PySide6.QtCore import QCoreApplication  # noqa: E402
-from PySide6.QtGui import QColor, QPixmap  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
-
-from models.cue import Cue, MediaType  # noqa: E402
+import pytest
+from models.cue import Cue, MediaType
+from PySide6.QtCore import QCoreApplication
+from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtWidgets import QApplication
 
 
 @pytest.fixture(scope="module")

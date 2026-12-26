@@ -298,15 +298,26 @@ class _CueTableMixin:
         app = QApplication.instance()
         if app is None or getattr(self, "_force_closing", False):
             return
-        center = self.frameGeometry().center()
-        on_screen = any(s.geometry().contains(center) for s in app.screens())
-        covered = False
-        for out in (self._output, getattr(self, "_output_b", None)):
-            if out is None or not out.isVisible() or out.isMinimized():
-                continue
-            on_top = bool(out.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
-            if on_top and out.frameGeometry().contains(center):
-                covered = True
+        if (app.platformName() or "").lower().startswith("wayland"):
+            director_screen = self.screen()
+            on_screen = director_screen in app.screens()
+            covered = False
+            for out in (self._output, getattr(self, "_output_b", None)):
+                if out is None or not out.isVisible() or out.isMinimized():
+                    continue
+                on_top = bool(out.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+                if on_top and out.screen() == director_screen:
+                    covered = True
+        else:
+            center = self.frameGeometry().center()
+            on_screen = any(s.geometry().contains(center) for s in app.screens())
+            covered = False
+            for out in (self._output, getattr(self, "_output_b", None)):
+                if out is None or not out.isVisible() or out.isMinimized():
+                    continue
+                on_top = bool(out.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+                if on_top and out.frameGeometry().contains(center):
+                    covered = True
         if on_screen and not covered and not self.isMinimized():
             return
         logger.info("[MAIN-WIN] Director window brought back after a display change "

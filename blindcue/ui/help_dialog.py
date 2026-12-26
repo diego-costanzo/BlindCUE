@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid as _shiboken_is_valid
 
 HELP_DIR = Path(__file__).resolve().parent.parent / "help"
 FALLBACK_LANGUAGE = "en"
@@ -89,8 +90,16 @@ _dialog: HelpDialog | None = None
 def show_help(parent: QWidget | None = None) -> None:
     """Open (or raise) the single manual window."""
     global _dialog
-    if _dialog is None:
+    if _dialog is None or not _shiboken_is_valid(_dialog):
         _dialog = HelpDialog(parent)
+    else:
+        target_file = manual_file()
+        if target_file != _dialog._file:
+            _dialog._file = target_file
+            if target_file.is_file():
+                _dialog.browser.setSource(QUrl.fromLocalFile(str(target_file)))
+            else:
+                _dialog.browser.setHtml(f"<p>Manuale non trovato: {target_file}</p>")
     _dialog.show()
     _dialog.raise_()
     _dialog.activateWindow()

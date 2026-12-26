@@ -31,17 +31,14 @@ APP_DIR = ROOT / "blindcue"
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
-import pytest  # noqa: E402
-
-from PySide6.QtCore import QCoreApplication  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
-
-from engine import audio_analyzer  # noqa: E402
-from models.project_manager import ProjectManager  # noqa: E402
-from services.osc_protocol import parse_osc_message  # noqa: E402
-from services.osc_server import OscServer  # noqa: E402
-from services.web_server import WebRemoteServer  # noqa: E402
-
+import pytest
+from engine import audio_analyzer
+from models.project_manager import ProjectManager
+from PySide6.QtCore import QCoreApplication
+from PySide6.QtWidgets import QApplication
+from services.osc_protocol import parse_osc_message
+from services.osc_server import OscServer
+from services.web_server import WebRemoteServer
 
 # ── Fixtures ─────────────────────────────────────────────────────────
 
@@ -190,7 +187,7 @@ def test_web_remote_chaos_concurrent_http_and_sse_abort(qt_core_app):
             for body in bodies:
                 try:
                     _http_request(port, "POST", "/api/action", body)
-                except Exception:  # noqa: BLE001 - il chaos è l'obiettivo del test
+                except Exception:  # noqa: BLE001, S110 - il chaos è l'obiettivo del test
                     pass
 
         workers = [threading.Thread(target=hammer, daemon=True) for _ in range(8)]

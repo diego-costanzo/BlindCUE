@@ -15,12 +15,12 @@ Esecuzione:
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import sys
 import threading
 import time
-import json
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -30,15 +30,13 @@ APP_DIR = ROOT / "blindcue"
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
-import struct  # noqa: E402
-import pytest  # noqa: E402
+import struct
 
-from PySide6.QtCore import QCoreApplication, QThreadPool, QTimer  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
-
-from services.osc_protocol import parse_osc_message  # noqa: E402
-from services.remote_manager import RemoteManager  # noqa: E402
-
+import pytest
+from PySide6.QtCore import QCoreApplication, QThreadPool, QTimer
+from PySide6.QtWidgets import QApplication
+from services.osc_protocol import parse_osc_message
+from services.remote_manager import RemoteManager
 
 # ── Fixtures ─────────────────────────────────────────────────────────
 
@@ -135,7 +133,7 @@ def test_osc_datagram_reaches_remote_manager_signals(qt_app):
     rm.panic_requested.connect(lambda: panic_calls.append(1))
     rm.cue_go_requested.connect(cue_calls.append)
 
-    ok_web, ok_osc = rm.start_all(web_port=0, osc_port=0)
+    _ok_web, ok_osc = rm.start_all(web_port=0, osc_port=0)
     assert ok_osc
     try:
         port = rm.osc_server._socket.localPort()
@@ -262,8 +260,8 @@ def test_output_window_force_close_stops_all_timers(qt_app):
 def test_main_window_boots_and_closes_headless(qt_app):
     """MainWindow deve costruirsi e chiudersi senza eccezioni e senza thread residui."""
     try:
-        from ui.output_window import OutputWindow
         from ui.main_window import MainWindow
+        from ui.output_window import OutputWindow
         output = OutputWindow()
         win = MainWindow(output)
     except Exception as exc:  # noqa: BLE001
@@ -334,8 +332,8 @@ def test_autosave_io_runs_off_gui_thread(qt_app, tmp_path):
     """Il salvataggio deve avvenire su un worker thread: la GUI non deve mai
     eseguire l'I/O bloccante (JSON + fsync) della scrittura su disco."""
     try:
-        from ui.output_window import OutputWindow
         from ui.main_window import MainWindow
+        from ui.output_window import OutputWindow
         output = OutputWindow()
         win = MainWindow(output)
     except Exception as exc:  # noqa: BLE001
@@ -393,8 +391,8 @@ def test_autosave_deferred_call_is_flushed_not_lost(qt_app, tmp_path):
     """Se un secondo autosave arriva mentre il primo è in corso, non deve essere
     perso: il pool (1 thread) serializza e lo stato finale finisce su disco."""
     try:
-        from ui.output_window import OutputWindow
         from ui.main_window import MainWindow
+        from ui.output_window import OutputWindow
         output = OutputWindow()
         win = MainWindow(output)
     except Exception as exc:  # noqa: BLE001

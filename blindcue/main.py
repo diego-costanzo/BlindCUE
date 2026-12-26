@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """BlindCue – Minimal failsafe cue player for live shows.
 
 100% Native Wayland & Linux architecture.
@@ -37,11 +36,9 @@ os.environ["LC_NUMERIC"] = "C"
 # error inside a log handler is noise at best and a hard failure at worst.
 # Force UTF-8 with a lossless fallback on every platform.
 for _stream in (sys.stdout, sys.stderr):
-    try:
+    with contextlib.suppress(Exception):
         if _stream is not None and hasattr(_stream, "reconfigure"):
             _stream.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
 
 # ── Logging ───────────────────────────────────────────────────────────
 # INFO by default: DEBUG-level chatter is written synchronously by the console
@@ -231,6 +228,10 @@ def _parse_args() -> argparse.Namespace:
         "--debug", action="store_true",
         help="Enable verbose DEBUG logging (for troubleshooting only; "
              "INFO is the default for live shows).")
+    parser.add_argument(
+        "--smoke-test", action="store_true",
+        help="Instantiate QmlOutputWindow and MainWindow headlessly, close "
+             "them cleanly and exit 0 (used by CI/installers).")
     return parser.parse_args()
 
 
@@ -404,6 +405,14 @@ def _wire_countdown_overlay(
     return _countdown_window
 
 
+_ALL_RUNTIME_LAYERS = (1, 2, 3, 4, 5, 6)
+
+
+def _local_layer(layer: int) -> int:
+    """Map a runtime layer 1-6 to the 1-3 layer index inside its window."""
+    return int(layer) - 3 if int(layer) > 3 else int(layer)
+
+
 def _execute_fade_all(
     seconds: float,
     *,
@@ -416,7 +425,8 @@ def _execute_fade_all(
     clear_layer_fn,
 ) -> None:
     """Stop active countdown, unpause transport, and fade out every live layer over *seconds*."""
-    countdown_ctrl.emergency_stop()
+    if countdown_ctrl is not None:
+        countdown_ctrl.emergency_stop()
     scheduler.cancel_all()
     scheduler.set_paused(False)
     for out in output_windows:
@@ -464,6 +474,26 @@ def main() -> int:
     # ── UI language (IT / EN / PL): must run before any widget exists ──
     import i18n
     i18n.install()
+
+    # ── Fast headless smoke test (CI / frozen binary verification) ────
+    if args.smoke_test:
+        from ui.output_qml.qml_output_window import QmlOutputWindow
+
+        smoke_out = QmlOutputWindow()
+        try:
+            if smoke_out.rootObject() is None:
+                raise RuntimeError("OutputScene.qml rootObject is None")
+            smoke_win = MainWindow(smoke_out)
+            try:
+                smoke_win.force_close() if hasattr(smoke_win, "force_close") else smoke_win.close()
+            finally:
+                smoke_win.deleteLater()
+        finally:
+            smoke_out.force_close() if hasattr(smoke_out, "force_close") else smoke_out.close()
+            smoke_out.deleteLater()
+        app.processEvents()
+        logger.info("[MAIN] Smoke test completed successfully")
+        return 0
 
     app_icon = _load_app_icon()
     if not app_icon.isNull():
@@ -548,52 +578,15 @@ def main() -> int:
     output_win_b = create_output_window()
 
     # Live players: runtime layers 1-3 → output A, 4-6 → output B.
-    _ALL_RUNTIME_LAYERS = (1, 2, 3, 4, 5, 6)
-
-    def _out_window(layer: int) -> OutputWindow:
-        """Return the projector window (A or B) that owns a runtime layer 1-6."""
-        return output_win_b if int(layer) > 3 else output_win
-
-    def _local_layer(layer: int) -> int:
-        """Map a runtime layer 1-6 to the 1-3 layer index inside its window."""
-        return int(layer) - 3 if int(layer) > 3 else int(layer)
-
-    def _set_layer_opacity(layer: int, opacity: float) -> None:
-        _out_window(layer).set_layer_opacity(_local_layer(layer), opacity)
-
-    def _clear_layer(layer: int) -> None:
-        _out_window(layer).clear_layer(_local_layer(layer))
-
-    def _dual_output_active() -> bool:
-        """True when the two independent projector outputs are currently active."""
-        try:
-            return device_mgr.get_output_mode() == "dual"
-        except (NameError, AttributeError):
-            return False
-
-    def _effective_layer(cue: Cue) -> int:
-        """Runtime layer 1-6 actually used by *cue* for the active output mode.
-
-        A cue assigned to output B while the dual mode is off would land on the
-        hidden second window and never reach the audience, so it is projected
-        on output A instead.
-        """
-        return runtime_layer(
-            cue.layer,
-            resolve_output_target(cue.output_target, _dual_output_active()),
-        )
-
-    def _cue_window(cue: Cue) -> OutputWindow:
-        return _out_window(_effective_layer(cue))
-
     live_players: dict[int, LivePlayer] = {}
     for layer in _ALL_RUNTIME_LAYERS:
+        out_win = output_win_b if int(layer) > 3 else output_win
         try:
             live_players[layer] = LivePlayer(
-                video_widget=_out_window(layer).get_video_widget(_local_layer(layer))
+                video_widget=out_win.get_video_widget(_local_layer(layer))
             )
             logger.info("[MAIN] Live player L%d initialised", layer)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - failsafe creazione player live per layer
             logger.critical("[MAIN] Could not create live player L%d: %s", layer, exc)
             if layer == 1:
                 QMessageBox.critical(
@@ -618,7 +611,7 @@ def main() -> int:
     try:
         test_player = TestPlayer(video_widget=main_win.get_preview_video_widget())
         logger.info("[MAIN] Test player initialised (MUTED)")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - failsafe avvio senza TestPlayer
         logger.error("[MAIN] Could not create test player: %s", exc)
 
     # ── Device & Hardware Routing Manager ─────────────────────────────
@@ -654,23 +647,155 @@ def main() -> int:
     device_mgr.register_countdown_audio(countdown_sfx)
     main_win.set_countdown_controller(countdown_ctrl)
 
-    _countdown_window = _wire_countdown_overlay(
-        countdown_ctrl,
-        output_win,
-        output_win_b,
-        _dual_output_active,
+    scheduler = ShowScheduler(main_win)
+    # Allow Python signal handlers to run while the Qt event loop blocks
+    signal_timer = QTimer(main_win)
+    signal_timer.timeout.connect(lambda: None)
+
+    controller = wire_live_controller(
+        main_win=main_win,
+        output_win=output_win,
+        output_win_b=output_win_b,
+        live_players=live_players,
+        test_player=test_player,
+        device_mgr=device_mgr,
+        remote_mgr=remote_mgr,
+        countdown_ctrl=countdown_ctrl,
+        countdown_sfx=countdown_sfx,
+        scheduler=scheduler,
+        sleep_inhibitor=sleep_inhibitor,
+        app=app,
+        signal_timer=signal_timer,
     )
 
-    def _on_countdown_zero(action: str, cue_id) -> None:
-        try:
-            _dispatch_countdown_zero(main_win, action, cue_id)
-        except Exception as exc:
-            logger.error("[COUNTDOWN] Error executing ZERO action (%s): %s", action, exc, exc_info=True)
+    _perform_shutdown = controller["perform_shutdown"]
+    _shutdown_state = controller["shutdown_state"]
 
-    countdown_ctrl.zero_triggered.connect(_on_countdown_zero)
-    countdown_ctrl.status_changed.connect(main_win.set_countdown_status_pill)
-    countdown_ctrl.tick_sound_requested.connect(countdown_sfx.play)
-    countdown_ctrl.zero_sound_requested.connect(countdown_sfx.play)
+    app.aboutToQuit.connect(lambda: _perform_shutdown(from_about_to_quit=True))
+
+    def _shutdown(*_args) -> None:
+        # Python signal handlers run in the main thread, but may fire mid-slot
+        # (re-entrant). Defer the teardown to the next event-loop turn and run once.
+        if _shutdown_state["signalled"]:
+            return
+        _shutdown_state["signalled"] = True
+        logger.info("[MAIN] Shutdown signal received")
+        QTimer.singleShot(0, _perform_shutdown)
+
+    signal.signal(signal.SIGINT, _shutdown)
+    signal.signal(signal.SIGTERM, _shutdown)
+    signal_timer.start(200)
+
+    logger.info("═══ %s %s started (platform: %s) ═══", APP_NAME, APP_VERSION, app.platformName())
+
+    # ── Python GC tuning for live stability ───────────────────────────
+    # Long-lived objects (Qt widget tree, modules, the loaded show) are moved
+    # to the permanent generation, so full collections no longer scan them.
+    # Measured effect: the worst GUI-thread stall drops from seconds to a
+    # fraction of a second while several videos are decoding.
+    try:
+        gc.collect()
+        gc.freeze()
+        logger.info(
+            "[MAIN] GC frozen: %d objects excluded from future collections",
+            gc.get_freeze_count(),
+        )
+    except Exception:
+        logger.warning("[MAIN] Could not freeze the GC", exc_info=True)
+
+    # Ask about an interrupted session only now, with the output windows,
+    # the DeviceManager and the monitor hotplug handling in place. Scheduled
+    # from the MainWindow constructor, the question ran inside the
+    # processEvents() of OutputWindow.configure_screen(), half-way through
+    # this boot: the output stayed full screen and on top, and unplugging the
+    # projector left it covering the director screen.
+    QTimer.singleShot(150, main_win._check_crash_recovery)
+
+    exit_code = app.exec()
+    # Destroy top-level widget/window trees in strict parent->child order before
+    # PySide::destroyQCoreApplication() tears down surviving wrappers in
+    # hash-table order at interpreter exit (avoids re-entrant double-delete).
+    for obj in (main_win, output_win, output_win_b):
+        with contextlib.suppress(RuntimeError):
+            obj.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    QCoreApplication.processEvents()
+    return exit_code
+
+
+def wire_live_controller(
+    *,
+    main_win: MainWindow,
+    output_win: OutputWindow,
+    output_win_b: OutputWindow,
+    live_players: dict[int, LivePlayer],
+    test_player: TestPlayer | None,
+    device_mgr,
+    remote_mgr,
+    countdown_ctrl,
+    countdown_sfx,
+    scheduler: ShowScheduler | None = None,
+    sleep_inhibitor: SleepInhibitor | None = None,
+    app: QApplication | None = None,
+    signal_timer: QTimer | None = None,
+) -> dict[str, object]:
+    """Wire live playback, timing scheduler, action cues, preview and shutdown.
+
+    Extracted from ``main()`` so the full live orchestration can be exercised
+    headless without starting ``app.exec()``, ``SingleInstance``, or
+    ``SleepInhibitor``.
+    """
+    def _out_window(layer: int) -> OutputWindow:
+        """Return the projector window (A or B) that owns a runtime layer 1-6."""
+        return output_win_b if int(layer) > 3 else output_win
+
+    def _set_layer_opacity(layer: int, opacity: float) -> None:
+        _out_window(layer).set_layer_opacity(_local_layer(layer), opacity)
+
+    def _clear_layer(layer: int) -> None:
+        _out_window(layer).clear_layer(_local_layer(layer))
+
+    def _dual_output_active() -> bool:
+        """True when the two independent projector outputs are currently active."""
+        try:
+            return device_mgr.get_output_mode() == "dual"
+        except (NameError, AttributeError):
+            return False
+
+    def _effective_layer(cue: Cue) -> int:
+        """Runtime layer 1-6 actually used by *cue* for the active output mode.
+
+        A cue assigned to output B while the dual mode is off would land on the
+        hidden second window and never reach the audience, so it is projected
+        on output A instead.
+        """
+        return runtime_layer(
+            cue.layer,
+            resolve_output_target(cue.output_target, _dual_output_active()),
+        )
+
+    def _cue_window(cue: Cue) -> OutputWindow:
+        return _out_window(_effective_layer(cue))
+
+    if countdown_ctrl is not None:
+        _wire_countdown_overlay(
+            countdown_ctrl,
+            output_win,
+            output_win_b,
+            _dual_output_active,
+        )
+
+        def _on_countdown_zero(action: str, cue_id) -> None:
+            try:
+                _dispatch_countdown_zero(main_win, action, cue_id)
+            except Exception:
+                logger.exception("[COUNTDOWN] Error executing ZERO action (%s)", action)
+
+        countdown_ctrl.zero_triggered.connect(_on_countdown_zero)
+        countdown_ctrl.status_changed.connect(main_win.set_countdown_status_pill)
+        if countdown_sfx is not None:
+            countdown_ctrl.tick_sound_requested.connect(countdown_sfx.play)
+            countdown_ctrl.zero_sound_requested.connect(countdown_sfx.play)
 
     # ── Wire per-layer video deck swap + real-time opacity callbacks ──
     for layer, lp in live_players.items():
@@ -688,10 +813,13 @@ def main() -> int:
     known_file_durations: dict[str, float] = {}
     layer_fire_gen: dict[int, int] = {layer: 0 for layer in _ALL_RUNTIME_LAYERS}
     live_positions: dict[int, float] = {layer: 0.0 for layer in _ALL_RUNTIME_LAYERS}
+    live_durations: dict[int, float] = {layer: 0.0 for layer in _ALL_RUNTIME_LAYERS}
+    preview_manual_position = False
+    test_duration = 0.0
     live_image_envelopes: dict[int, dict] = {}
     live_img_timer = QTimer(main_win)
     live_img_timer.setInterval(33)
-    scheduler = ShowScheduler(main_win)
+    scheduler = scheduler if scheduler is not None else ShowScheduler(main_win)
     paused_layers_by_global: set[int] = set()
     # Layers fading out after a stop (cut / Fade All): their EOF must not start
     # a Post-Delay or an auto-follow – the operator asked them to stop.
@@ -747,17 +875,17 @@ def main() -> int:
             gain_factor = 10.0 ** (cue.auto_gain_db / 20.0)
             effective_vol = max(0.0, min(1.0, cue.volume * gain_factor))
 
-        kwargs = dict(
-            base_volume=effective_vol,
-            base_opacity=cue.opacity,
-            fade_in=cue.fade_in,
-            fade_out=cue.fade_out,
-            fade_curve=cue.fade_curve,
-            volume_points=cue.volume_points,
-            opacity_points=cue.opacity_points,
-            sections=cue.sections,
-            loop_fade=getattr(cue, "loop_fade", 0.0),
-        )
+        kwargs = {
+            "base_volume": effective_vol,
+            "base_opacity": cue.opacity,
+            "fade_in": cue.fade_in,
+            "fade_out": cue.fade_out,
+            "fade_curve": cue.fade_curve,
+            "volume_points": cue.volume_points,
+            "opacity_points": cue.opacity_points,
+            "sections": cue.sections,
+            "loop_fade": getattr(cue, "loop_fade", 0.0),
+        }
         if isinstance(player, TestPlayer):
             kwargs["apply_envelope"] = apply_envelope
         if hot:
@@ -884,8 +1012,8 @@ def main() -> int:
 
                 if cue_item.hold_time <= 0 and elapsed > entry["anim_end"] + 0.05:
                     done_layers.append(l_idx)
-            except Exception as exc:
-                logger.error("[MAIN] Error in live image envelope tick L%d: %s", l_idx, exc, exc_info=True)
+            except Exception:
+                logger.exception("[MAIN] Error in live image envelope tick L%d", l_idx)
                 done_layers.append(l_idx)
 
         for l_idx in done_layers:
@@ -1185,8 +1313,8 @@ def main() -> int:
                         live_img_timer.start()
                 logger.info("[MAIN] Image cue fired on Layer %d: %s", layer, cue)
 
-        except Exception as exc:
-            logger.error("[MAIN] Error firing cue on L%d: %s", layer, exc, exc_info=True)
+        except Exception:
+            logger.exception("[MAIN] Error firing cue on L%d", layer)
             live_image_envelopes.pop(layer, None)
             _clear_layer(layer)
             active_live_cues.pop(layer, None)
@@ -1213,8 +1341,8 @@ def main() -> int:
                 _launch_cue_now(_resolve_current_cue(win.cue), win.layer, win.generation)
             elif win.phase == "POST":
                 _finalize_cue_exit(_resolve_current_cue(win.cue), win.layer, expected_gen=win.generation)
-        except Exception as exc:
-            logger.error("[MAIN] Scheduler finished error on L%d (%s): %s", win.layer, win.phase, exc, exc_info=True)
+        except Exception:
+            logger.exception("[MAIN] Scheduler finished error on L%d (%s)", win.layer, win.phase)
 
     scheduler.tick_updated.connect(_on_scheduler_tick)
     scheduler.window_finished.connect(_on_scheduler_finished)
@@ -1341,16 +1469,19 @@ def main() -> int:
                 for l_idx in layers:
                     # A looping file or section, and/or a "Loop Scena" group
                     # that would start its first child again: both end after this pass.
-                    by_player = live_players[l_idx].release_loop()
+                    lp = live_players.get(l_idx)
+                    by_player = lp.release_loop() if lp is not None else False
                     by_group = main_win.release_loop_scene_of(active_live_cues.get(l_idx))
                     if by_player or by_group:
                         released.append(l_idx)
                 layers = released
             elif kind == ACTION_LEVEL:
                 for l_idx in layers:
-                    lp = live_players[l_idx]
-                    trim = level_trim_after(spec, lp.level_trim(), active_live_cues[l_idx].volume)
-                    lp.ramp_level(trim, seconds, curve)
+                    lp = live_players.get(l_idx)
+                    active_c = active_live_cues.get(l_idx)
+                    if lp is not None and active_c is not None:
+                        trim = level_trim_after(spec, lp.level_trim(), active_c.volume)
+                        lp.ramp_level(trim, seconds, curve)
             elif kind == ACTION_OPACITY:
                 for l_idx in layers:
                     _out_window(l_idx).fade_layer_master(
@@ -1359,8 +1490,8 @@ def main() -> int:
             elif kind in (ACTION_NOTE, ACTION_CHECKLIST):
                 main_win.show_operator_note(cue)
             logger.info("[ACTION] '%s' (%s) on layers %s", cue.name, kind, layers)
-        except Exception as exc:
-            logger.error("[ACTION] '%s' failed: %s", cue.name, exc, exc_info=True)
+        except Exception:
+            logger.exception("[ACTION] '%s' failed", cue.name)
         main_win.action_cue_done(cue, layers)
         if _follows_on_its_own(cue):
             # Wait for the action's own fade/ramp plus the Post-Delay; a short
@@ -1418,7 +1549,7 @@ def main() -> int:
                     live_players[layer].stop()
                 _out_window(layer).hide_video_widget(layer=_local_layer(layer))
             logger.info("[MAIN] Live media finished on Layer %d (EOF)", layer)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - failsafe live EOF callback
             logger.error("[MAIN] Error on live L%d EOF: %s", layer, exc)
 
     def _on_live_error(layer: int, err_msg: str) -> None:
@@ -1427,6 +1558,15 @@ def main() -> int:
         try:
             if layer in live_players:
                 live_players[layer].stop()
+            post_win = scheduler.pending_for_layer(layer, "POST")
+            if post_win is not None:
+                main_win.set_cue_phase_badge(post_win.cue.cue_id, "")
+            scheduler.cancel_layer(layer, "POST")
+            fading_layers.discard(layer)
+            paused_layers_by_global.discard(layer)
+            live_image_envelopes.pop(layer, None)
+            live_durations[layer] = 0.0
+            live_positions[layer] = 0.0
             _clear_layer(layer)
             c = active_live_cues.pop(layer, None)
             if c is not None:
@@ -1434,12 +1574,8 @@ def main() -> int:
             main_win._reset_live_label(layer)
             main_win._refresh_cue_list()
             main_win._status_label.setText(f"ATTENZIONE: Errore Live L{layer} ({err_msg})")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - failsafe recovery layer
             logger.error("[MAIN] Error during live fallback recovery on L%d: %s", layer, exc)
-
-    live_durations: dict[int, float] = {layer: 0.0 for layer in _ALL_RUNTIME_LAYERS}
-    preview_manual_position = False
-    test_duration = 0.0
 
     def _live_effective_bounds(cue: Cue, dur_sec: float) -> tuple[float, float, bool]:
         start_sec = max(0.0, cue.in_point)
@@ -1590,7 +1726,7 @@ def main() -> int:
         is_jam = getattr(main_win, "_jam_mode_active", False)
         if (getattr(selected, "normalize_audio", False) or is_jam) and getattr(selected, "auto_gain_db", 0.0) != 0.0:
             gain_factor = 10.0 ** (selected.auto_gain_db / 20.0)
-            effective_vol_int = int(round(max(0, min(100, vol * gain_factor))))
+            effective_vol_int = round(max(0, min(100, vol * gain_factor)))
         for layer, c in active_live_cues.items():
             if c.cue_id == selected.cue_id and layer in live_players:
                 live_players[layer].set_volume(effective_vol_int)
@@ -1654,13 +1790,14 @@ def main() -> int:
                 active_live_cues.pop(layer, None)
                 fading_layers.discard(layer)
             logger.info("[MAIN] Layer %d cleared (fade %.2fs)", layer, fade_time)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - failsafe pulizia layer
             logger.error("[MAIN] Error clearing layer %d: %s", layer, exc)
 
     def _on_blackout_requested() -> None:
         """Master Blackout: micro-fade out ALL active layers and reveal Layer 0 (Tappo)."""
         try:
-            countdown_ctrl.emergency_stop()
+            if countdown_ctrl is not None:
+                countdown_ctrl.emergency_stop()
             scheduler.cancel_all()
             scheduler.set_paused(False)
             for out in (output_win, output_win_b):
@@ -1675,16 +1812,18 @@ def main() -> int:
                 live_positions[l_idx] = 0.0
             for lp in live_players.values():
                 lp.fade_out(0.2, stop_after=True)
+                lp.invalidate_warm_cue()
             active_live_cues.clear()
             fading_layers.clear()
             logger.info("[MAIN] Master Blackout executed across all layers (0.2s micro-fade)")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - failsafe blackout
             logger.error("[MAIN] Error executing blackout: %s", exc)
 
     def _on_panic_requested() -> None:
         """Immediate 0ms PANIC hard stop across every player, timer, and output layer."""
         try:
-            countdown_ctrl.emergency_stop()
+            if countdown_ctrl is not None:
+                countdown_ctrl.emergency_stop()
             scheduler.cancel_all()
             scheduler.set_paused(False)
             for out in (output_win, output_win_b):
@@ -1699,10 +1838,11 @@ def main() -> int:
                 live_positions[l_idx] = 0.0
             for lp in live_players.values():
                 lp.stop()
+                lp.invalidate_warm_cue()
             active_live_cues.clear()
             fading_layers.clear()
             logger.warning("[MAIN] 0ms PANIC STOP ALL completed")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - failsafe PANIC
             logger.error("[MAIN] Error executing PANIC: %s", exc)
 
     def _on_fade_all_requested(seconds: float) -> None:
@@ -1719,7 +1859,7 @@ def main() -> int:
                 clear_layer_fn=_on_layer_clear_requested,
             )
             logger.info("[MAIN] Fade All over %.2fs", seconds)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - failsafe Fade All
             logger.error("[MAIN] Error executing Fade All: %s", exc)
 
     main_win.layer_clear_requested.connect(_on_layer_clear_requested)
@@ -1844,6 +1984,12 @@ def main() -> int:
                 if main_win._live_mirror_active and cue.status != CueStatus.LIVE:
                     _cue_window(cue).set_layer_opacity(cue.layer, cue.opacity)
 
+        preview_probe_gen = 0
+        cut_seek_throttle_timer = QTimer(main_win)
+        cut_seek_throttle_timer.setSingleShot(True)
+        cut_seek_fallback_timer = QTimer(main_win)
+        cut_seek_fallback_timer.setSingleShot(True)
+
         def _on_preview_seek(sec: float) -> None:
             nonlocal preview_manual_position, preview_probe_gen
             preview_manual_position = True
@@ -1875,16 +2021,11 @@ def main() -> int:
 
         test_player.signals.error_occurred.connect(_on_test_error)
 
-        preview_probe_gen = 0
         visible_frame_cache: OrderedDict[tuple[str, float, float], tuple[object, float] | None] = OrderedDict()
         active_preview_probes: dict[int, object] = {}
         cut_seek_gen = 0
         cut_seek_target: float | None = None
         cut_seek_pending_seq = -1
-        cut_seek_throttle_timer = QTimer(main_win)
-        cut_seek_throttle_timer.setSingleShot(True)
-        cut_seek_fallback_timer = QTimer(main_win)
-        cut_seek_fallback_timer.setSingleShot(True)
 
         class _CutFrameReceiver(QObject):
             @Slot(int, str, float, object, float)
@@ -2112,7 +2253,7 @@ def main() -> int:
                 else:
                     test_player.stop()
                     main_win.clear_preview()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - failsafe anteprima cue
                 logger.error("[MAIN] Cue preview request failed: %s", exc)
 
         main_win.cue_preview_requested.connect(_on_cue_preview_requested)
@@ -2158,7 +2299,7 @@ def main() -> int:
                 tp.set_loop(cue.loop, cue.loop_count, loop_fade=getattr(cue, "loop_fade", 0.0))
                 tp.play()
                 logger.info("[MAIN] Preview playing: %s", cue.file_path)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - failsafe test play
                 logger.error("[MAIN] Test play failed: %s", exc)
 
         def _on_test_pause() -> None:
@@ -2186,6 +2327,13 @@ def main() -> int:
             return
         stopped: list[str] = []
         for layer in (4, 5, 6):
+            for ph in ("PRE", "POST"):
+                pw = scheduler.pending_for_layer(layer, ph)
+                if pw is not None:
+                    main_win.set_cue_phase_badge(pw.cue.cue_id, "")
+            scheduler.cancel_layer(layer)
+            paused_layers_by_global.discard(layer)
+            fading_layers.discard(layer)
             cue = active_live_cues.pop(layer, None)
             layer_fire_gen[layer] = layer_fire_gen.get(layer, 0) + 1
             live_durations[layer] = 0.0
@@ -2219,18 +2367,20 @@ def main() -> int:
             return
         _shutdown_state["performed"] = True
         logger.info("[MAIN] Performing graceful shutdown")
-        try:
-            remote_mgr.stop_all()
-        except Exception:
-            logger.debug("[MAIN] remote_mgr.stop_all failed during shutdown", exc_info=True)
+        if remote_mgr is not None:
+            try:
+                remote_mgr.stop_all()
+            except Exception:
+                logger.debug("[MAIN] remote_mgr.stop_all failed during shutdown", exc_info=True)
         try:
             scheduler.cancel_all()
         except Exception:
-            pass
+            logger.debug("[MAIN] scheduler.cancel_all failed during shutdown", exc_info=True)
         live_img_timer.stop()
         warm_sync_timer.stop()
         video_budget_timer.stop()
-        timer.stop()
+        if signal_timer is not None:
+            signal_timer.stop()
         main_win._force_closing = True
         for lp in live_players.values():
             try:
@@ -2247,70 +2397,44 @@ def main() -> int:
                 countdown_sfx.shutdown()
             except Exception:
                 logger.debug("[MAIN] CountdownAudioPlayer shutdown failed", exc_info=True)
-        try:
-            sleep_inhibitor.release()
-        except Exception:
-            pass
+        if sleep_inhibitor is not None:
+            try:
+                sleep_inhibitor.release()
+            except Exception:
+                logger.debug("[MAIN] sleep_inhibitor.release failed during shutdown", exc_info=True)
         output_win.force_close()
         output_win_b.force_close()
         if not from_about_to_quit:
             main_win.close()
-            app.quit()
+            if app is not None:
+                app.quit()
 
-    app.aboutToQuit.connect(lambda: _perform_shutdown(from_about_to_quit=True))
-
-    def _shutdown(*_args) -> None:
-        # Python signal handlers run in the main thread, but may fire mid-slot
-        # (re-entrant). Defer the teardown to the next event-loop turn and run once.
-        if _shutdown_state["signalled"]:
-            return
-        _shutdown_state["signalled"] = True
-        logger.info("[MAIN] Shutdown signal received")
-        QTimer.singleShot(0, _perform_shutdown)
-
-    signal.signal(signal.SIGINT, _shutdown)
-    signal.signal(signal.SIGTERM, _shutdown)
-
-    # Allow Python signal handlers to run while the Qt event loop blocks
-    timer = QTimer(main_win)
-    timer.start(200)
-    timer.timeout.connect(lambda: None)
-
-    logger.info("═══ %s %s started (platform: %s) ═══", APP_NAME, APP_VERSION, app.platformName())
-
-    # ── Python GC tuning for live stability ───────────────────────────
-    # Long-lived objects (Qt widget tree, modules, the loaded show) are moved
-    # to the permanent generation, so full collections no longer scan them.
-    # Measured effect: the worst GUI-thread stall drops from seconds to a
-    # fraction of a second while several videos are decoding.
-    try:
-        gc.collect()
-        gc.freeze()
-        logger.info(
-            "[MAIN] GC frozen: %d objects excluded from future collections",
-            gc.get_freeze_count(),
-        )
-    except Exception:
-        logger.warning("[MAIN] Could not freeze the GC", exc_info=True)
-
-    # Ask about an interrupted session only now, with the output windows,
-    # the DeviceManager and the monitor hotplug handling in place. Scheduled
-    # from the MainWindow constructor, the question ran inside the
-    # processEvents() of OutputWindow.configure_screen(), half-way through
-    # this boot: the output stayed full screen and on top, and unplugging the
-    # projector left it covering the director screen.
-    QTimer.singleShot(150, main_win._check_crash_recovery)
-
-    exit_code = app.exec()
-    # Destroy top-level widget/window trees in strict parent->child order before
-    # PySide::destroyQCoreApplication() tears down surviving wrappers in
-    # hash-table order at interpreter exit (avoids re-entrant double-delete).
-    for obj in (main_win, output_win, output_win_b):
-        with contextlib.suppress(RuntimeError):
-            obj.deleteLater()
-    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-    QCoreApplication.processEvents()
-    return exit_code
+    return {
+        "active_live_cues": active_live_cues,
+        "layer_fire_gen": layer_fire_gen,
+        "live_durations": live_durations,
+        "live_positions": live_positions,
+        "live_image_envelopes": live_image_envelopes,
+        "paused_layers_by_global": paused_layers_by_global,
+        "fading_layers": fading_layers,
+        "scheduler": scheduler,
+        "live_img_timer": live_img_timer,
+        "warm_sync_timer": warm_sync_timer,
+        "video_budget_timer": video_budget_timer,
+        "set_global_paused": _set_global_paused,
+        "finalize_cue_exit": _finalize_cue_exit,
+        "on_cue_fired": _on_cue_fired,
+        "on_live_eof": _on_live_eof,
+        "on_live_error": _on_live_error,
+        "on_output_mode_changed": _on_output_mode_changed,
+        "on_layer_clear_requested": _on_layer_clear_requested,
+        "on_blackout_requested": _on_blackout_requested,
+        "on_panic_requested": _on_panic_requested,
+        "on_fade_all_requested": _on_fade_all_requested,
+        "on_live_img_tick": _on_live_img_tick,
+        "perform_shutdown": _perform_shutdown,
+        "shutdown_state": _shutdown_state,
+    }
 
 
 if __name__ == "__main__":

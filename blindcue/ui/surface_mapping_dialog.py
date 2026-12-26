@@ -649,24 +649,24 @@ class SurfaceCanvasWidget(QWidget):
             if self._drag_mode.startswith("corner_"):
                 c_idx = int(self._drag_mode.split("_")[1])
                 c_norm = active_surf.corners[c_idx]
-                px_x = int(round(c_norm[0] * self._output_res[0]))
-                px_y = int(round(c_norm[1] * self._output_res[1]))
+                px_x = round(c_norm[0] * self._output_res[0])
+                px_y = round(c_norm[1] * self._output_res[1])
                 pct_x = c_norm[0] * 100.0
                 pct_y = c_norm[1] * 100.0
                 hud_text = f"C{c_idx+1} ({corner_names[c_idx]}): {px_x} px, {px_y} px  ({pct_x:.1f}%, {pct_y:.1f}%)"
             elif self._drag_mode in ("move_hole", "resize_hole"):
                 sw_px = max(1.0, float(self._output_res[0]) * active_surf.w)
                 sh_px = max(1.0, float(self._output_res[1]) * active_surf.h)
-                hx_px = int(round(active_surf.hole_x * sw_px))
-                hy_px = int(round(active_surf.hole_y * sh_px))
-                hw_px = int(round(active_surf.hole_w * sw_px))
-                hh_px = int(round(active_surf.hole_h * sh_px))
+                hx_px = round(active_surf.hole_x * sw_px)
+                hy_px = round(active_surf.hole_y * sh_px)
+                hw_px = round(active_surf.hole_w * sw_px)
+                hh_px = round(active_surf.hole_h * sh_px)
                 hud_text = f"🔲 Buco: {hx_px}, {hy_px} px · Dim: {hw_px} × {hh_px} px"
             else:
-                px_x = int(round(active_surf.x * self._output_res[0]))
-                px_y = int(round(active_surf.y * self._output_res[1]))
-                px_w = int(round(active_surf.w * self._output_res[0]))
-                px_h = int(round(active_surf.h * self._output_res[1]))
+                px_x = round(active_surf.x * self._output_res[0])
+                px_y = round(active_surf.y * self._output_res[1])
+                px_w = round(active_surf.w * self._output_res[0])
+                px_h = round(active_surf.h * self._output_res[1])
                 hud_text = f"Pos: {px_x}, {px_y} px · Dim: {px_w} × {px_h} px"
 
             fm = painter.fontMetrics()

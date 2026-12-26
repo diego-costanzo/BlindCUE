@@ -358,7 +358,10 @@ import services.web_server            # noqa: F401
 import ui.main_window                 # noqa: F401
 import ui.output_window               # noqa: F401
 import ui.output_qml.qml_output_window  # noqa: F401
-print("  [OK] Tutti i moduli BlindCue importati correttamente")
+from ui.output_qml.qml_output_window import QmlOutputWindow
+win = QmlOutputWindow()
+win.close()
+print("  [OK] Tutti i moduli BlindCue e QmlOutputWindow verificati correttamente")
 PYEOF
 ); then
     log_success "Smoke test applicazione superato"

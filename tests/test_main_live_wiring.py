@@ -1,0 +1,941 @@
+"""Headless integration tests for the live orchestration extracted in ``blindcue/main.py``.
+
+Verifies ``wire_live_controller`` with lightweight fake ``LivePlayer`` doubles
+and real offscreen ``OutputWindow`` + ``MainWindow`` + ``ShowScheduler``:
+- ``cue_fired`` with/without ``pre_delay`` -> ``post_delay`` -> ``_finalize_cue_exit`` + ``AUTO_FOLLOW``
+  (including ``preserve_for_crossfade`` and its fallback cleanup);
+- ``ACTION_STOP`` (``STOP_SILENCE`` during ``PRE`` and ``STOP_CANCEL_START``),
+  ``ACTION_RELEASE`` on ``GroupMode.LOOP``, ``ACTION_LEVEL`` and ``ACTION_OPACITY``;
+- ``_set_global_paused(True/False)`` with timed images + cues in ``PRE``/``POST``;
+- ``_on_output_mode_changed`` (``dual`` -> ``single`` stops/clears Output B layers 4–6);
+- ``_on_live_error`` (per-layer failsafe recovery without disturbing other layers);
+- ``_perform_shutdown`` idempotency.
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Signal
+from PySide6.QtGui import QColor, QImage
+from PySide6.QtWidgets import QApplication
+
+_BLINDCUE_DIR = str(Path(__file__).resolve().parents[1] / "blindcue")
+if _BLINDCUE_DIR not in sys.path:
+    sys.path.insert(0, _BLINDCUE_DIR)
+
+import main as blindcue_main
+from engine.show_scheduler import ShowScheduler
+from models.cue import (
+    ACTION_LEVEL,
+    ACTION_OPACITY,
+    ACTION_RELEASE,
+    ACTION_STOP,
+    ACTION_TARGET_CUES,
+    ACTION_TARGET_LAYER,
+    Cue,
+    CueStatus,
+    FollowMode,
+    GroupMode,
+    MediaType,
+)
+from ui.main_window import MainWindow
+from ui.output_window import OutputWindow
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([])
+    return app
+
+
+def _pump_events(duration_sec: float) -> None:
+    """Process Qt events for *duration_sec* seconds in short slices."""
+    deadline = time.monotonic() + duration_sec
+    while time.monotonic() < deadline:
+        QCoreApplication.processEvents()
+        time.sleep(0.01)
+    QCoreApplication.processEvents()
+
+
+def _wait_until(predicate, timeout_sec: float = 1.5) -> bool:
+    """Pump Qt events until *predicate()* is truthy or *timeout_sec* expires."""
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        QCoreApplication.processEvents()
+        if predicate():
+            return True
+        time.sleep(0.01)
+    QCoreApplication.processEvents()
+    return bool(predicate())
+
+
+class _FakePlayerSignals(QObject):
+    position_changed = Signal(float)
+    duration_changed = Signal(float)
+    section_changed = Signal(int)
+    eof_reached = Signal()
+    error_occurred = Signal(str)
+
+
+class _FakeLivePlayer(QObject):
+    """Minimal, deterministic ``LivePlayer`` test double."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.signals = _FakePlayerSignals()
+        self.playing: bool = False
+        self.loaded_path: str = ""
+        self.load_calls: list[tuple[str, float, float | None]] = []
+        self.play_calls: int = 0
+        self.pause_calls: int = 0
+        self.stop_calls: int = 0
+        self.shutdown_calls: int = 0
+        self.fade_out_calls: list[tuple[float, bool]] = []
+        self.ramp_level_calls: list[tuple[float, float, str]] = []
+        self.release_loop_calls: int = 0
+        self.warm_invalidated: int = 0
+        self.loop_active: bool = False
+        self._trim: float = 1.0
+        self._duration: float = 10.0
+
+    def set_secondary_video_output(self, _item) -> None:
+        pass
+
+    def set_deck_switch_callback(self, _cb) -> None:
+        pass
+
+    def set_deck_crossfade_callback(self, _cb) -> None:
+        pass
+
+    def set_opacity_callback(self, _cb) -> None:
+        pass
+
+    def load(self, file_path: str, start: float = 0.0, end: float | None = None) -> None:
+        self.loaded_path = file_path
+        self.load_calls.append((file_path, start, end))
+        self._trim = 1.0
+
+    def set_aspect_ratio(self, _ar: str) -> None:
+        pass
+
+    def set_scale(self, _scale: float) -> None:
+        pass
+
+    def set_crop(self, _crop) -> None:
+        pass
+
+    def configure_automation(self, **_kwargs) -> None:
+        pass
+
+    def hot_update_automation(self, **_kwargs) -> None:
+        pass
+
+    def set_loop(self, loop: bool, _count: int = 0, *, loop_fade: float = 0.0) -> None:
+        self.loop_active = bool(loop)
+
+    def play(self) -> None:
+        self.playing = True
+        self.play_calls += 1
+
+    def pause(self) -> None:
+        self.playing = False
+        self.pause_calls += 1
+
+    def stop(self) -> None:
+        self.playing = False
+        self.stop_calls += 1
+
+    def is_playing(self) -> bool:
+        return self.playing
+
+    def duration_seconds(self) -> float:
+        return self._duration
+
+    def fade_out(self, duration_sec: float, *, stop_after: bool = True, callback=None) -> None:
+        self.fade_out_calls.append((float(duration_sec), bool(stop_after)))
+        if stop_after:
+            self.playing = False
+        if callback is not None:
+            callback()
+
+    def release_loop(self) -> bool:
+        self.release_loop_calls += 1
+        was = self.loop_active
+        self.loop_active = False
+        return was
+
+    def level_trim(self) -> float:
+        return self._trim
+
+    def ramp_level(self, target_trim: float, duration_sec: float, curve: str = "linear") -> None:
+        self._trim = float(target_trim)
+        self.ramp_level_calls.append((float(target_trim), float(duration_sec), str(curve)))
+
+    def warm_cue(self, *_args, **_kwargs) -> None:
+        pass
+
+    def invalidate_warm_cue(self) -> None:
+        self.warm_invalidated += 1
+
+    def shutdown(self) -> None:
+        self.playing = False
+        self.shutdown_calls += 1
+
+
+class _FakeDeviceManager(QObject):
+    output_mode_changed = Signal(str)
+
+    def __init__(self, mode: str = "single") -> None:
+        super().__init__()
+        self._mode = mode
+
+    def get_output_mode(self) -> str:
+        return self._mode
+
+    def set_output_mode(self, mode: str) -> None:
+        self._mode = mode
+        self.output_mode_changed.emit(mode)
+
+
+class _FakeRemoteManager:
+    def __init__(self) -> None:
+        self.stop_all_calls = 0
+
+    def stop_all(self) -> None:
+        self.stop_all_calls += 1
+
+
+class _FakeCountdownCtrl(QObject):
+    frame_ready = Signal(str, int, object)
+    overlay_cleared = Signal(str, int)
+    zero_triggered = Signal(str, object)
+    status_changed = Signal(str)
+    tick_sound_requested = Signal(str)
+    zero_sound_requested = Signal(str)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.emergency_stop_calls = 0
+
+    def emergency_stop(self) -> None:
+        self.emergency_stop_calls += 1
+
+
+class _FakeCountdownSfx:
+    def __init__(self) -> None:
+        self.play_calls: list[str] = []
+        self.shutdown_calls = 0
+
+    def play(self, sound: str) -> None:
+        self.play_calls.append(sound)
+
+    def shutdown(self) -> None:
+        self.shutdown_calls += 1
+
+
+class _FakeSleepInhibitor:
+    def __init__(self) -> None:
+        self.release_calls = 0
+
+    def release(self) -> None:
+        self.release_calls += 1
+
+
+@pytest.fixture
+def live_harness(qapp):
+    """Build a full headless ``wire_live_controller`` rig and clean it up on exit."""
+    output_win = OutputWindow()
+    output_win_b = OutputWindow()
+    main_win = MainWindow(output_window=output_win, secondary_output_window=output_win_b)
+    live_players = {layer: _FakeLivePlayer() for layer in (1, 2, 3, 4, 5, 6)}
+    device_mgr = _FakeDeviceManager("single")
+    remote_mgr = _FakeRemoteManager()
+    countdown_ctrl = _FakeCountdownCtrl()
+    countdown_sfx = _FakeCountdownSfx()
+    sleep_inhibitor = _FakeSleepInhibitor()
+    scheduler = ShowScheduler(main_win)
+
+    controller = blindcue_main.wire_live_controller(
+        main_win=main_win,
+        output_win=output_win,
+        output_win_b=output_win_b,
+        live_players=live_players,
+        test_player=None,
+        device_mgr=device_mgr,
+        remote_mgr=remote_mgr,
+        countdown_ctrl=countdown_ctrl,
+        countdown_sfx=countdown_sfx,
+        scheduler=scheduler,
+        sleep_inhibitor=sleep_inhibitor,
+        app=None,
+        signal_timer=None,
+    )
+
+    yield {
+        "main_win": main_win,
+        "output_win": output_win,
+        "output_win_b": output_win_b,
+        "live_players": live_players,
+        "device_mgr": device_mgr,
+        "remote_mgr": remote_mgr,
+        "countdown_ctrl": countdown_ctrl,
+        "countdown_sfx": countdown_sfx,
+        "sleep_inhibitor": sleep_inhibitor,
+        "scheduler": scheduler,
+        "controller": controller,
+    }
+
+    controller["perform_shutdown"](from_about_to_quit=True)
+    for obj in (main_win, output_win, output_win_b):
+        obj.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    QCoreApplication.processEvents()
+
+
+def _make_png(tmp_path: Path, name: str = "frame.png") -> str:
+    path = tmp_path / name
+    img = QImage(16, 16, QImage.Format.Format_RGBA8888)
+    img.fill(QColor(40, 120, 220, 255))
+    assert img.save(str(path))
+    return str(path)
+
+
+def _make_dummy_media(tmp_path: Path, name: str) -> str:
+    path = tmp_path / name
+    path.write_bytes(b"\x00" * 64)
+    return str(path)
+
+
+def test_cue_fired_post_delay_finalize_and_auto_follow(live_harness, tmp_path):
+    """Immediate GO -> EOF -> POST delay -> _finalize_cue_exit -> AUTO_FOLLOW next cue."""
+    mw = live_harness["main_win"]
+    lp1 = live_harness["live_players"][1]
+    ctrl = live_harness["controller"]
+    scheduler = live_harness["scheduler"]
+
+    f1 = _make_dummy_media(tmp_path, "intro.wav")
+    f2 = _make_dummy_media(tmp_path, "main.wav")
+    cue1 = Cue(
+        cue_id=10,
+        name="Intro Audio",
+        file_path=f1,
+        media_type=MediaType.AUDIO,
+        layer=1,
+        post_delay=0.06,
+        follow_mode=FollowMode.AUTO_FOLLOW.value,
+    )
+    cue2 = Cue(
+        cue_id=11,
+        name="Main Track",
+        file_path=f2,
+        media_type=MediaType.AUDIO,
+        layer=1,
+        status=CueStatus.LOADED,
+    )
+    mw._cues = [cue1, cue2]
+    mw._refresh_cue_list()
+
+    mw.cue_fired.emit(cue1)
+    assert ctrl["active_live_cues"][1] is cue1
+    assert cue1.status == CueStatus.LIVE
+    assert lp1.playing is True
+    assert lp1.loaded_path == f1
+
+    # EOF enters POST delay without firing cue2 yet
+    lp1.signals.eof_reached.emit()
+    assert scheduler.pending_for_layer(1, "POST") is not None
+    assert lp1.playing is False
+    assert ctrl["active_live_cues"][1] is cue1
+    assert cue2.status == CueStatus.LOADED
+
+    # Once POST delay expires, _finalize_cue_exit triggers AUTO_FOLLOW -> cue2
+    assert _wait_until(lambda: ctrl["active_live_cues"].get(1) is cue2, timeout_sec=1.0)
+    assert cue2.status == CueStatus.LIVE
+    assert lp1.playing is True
+    assert lp1.loaded_path == f2
+
+
+def test_cue_fired_pre_delay_and_preserve_for_crossfade(live_harness, tmp_path, monkeypatch):
+    """Pre-delay launch + preserve_for_crossfade keeps layer alive across AUTO_FOLLOW."""
+    mw = live_harness["main_win"]
+    out_a = live_harness["output_win"]
+    lp1 = live_harness["live_players"][1]
+    ctrl = live_harness["controller"]
+    scheduler = live_harness["scheduler"]
+
+    cue1 = Cue(
+        cue_id=20,
+        name="Clip A",
+        file_path=str(tmp_path / "clip_a.mp4"),
+        media_type=MediaType.VIDEO,
+        layer=1,
+        pre_delay=0.06,
+        follow_mode=FollowMode.AUTO_FOLLOW.value,
+    )
+    cue2 = Cue(
+        cue_id=21,
+        name="Clip B",
+        file_path=str(tmp_path / "clip_b.mp4"),
+        media_type=MediaType.VIDEO,
+        layer=1,
+        crossfade=0.45,
+        pre_delay=0.0,
+    )
+    mw._cues = [cue1, cue2]
+    mw._refresh_cue_list()
+
+    xfade_calls: list[tuple[int, float]] = []
+    clear_calls: list[int] = []
+    orig_xfade = out_a.begin_crossfade
+    orig_clear = out_a.clear_layer
+
+    def _spy_xfade(layer: int, duration_sec: float) -> None:
+        xfade_calls.append((layer, duration_sec))
+        orig_xfade(layer, duration_sec)
+
+    def _spy_clear(layer: int) -> None:
+        clear_calls.append(layer)
+        orig_clear(layer)
+
+    monkeypatch.setattr(out_a, "begin_crossfade", _spy_xfade)
+    monkeypatch.setattr(out_a, "clear_layer", _spy_clear)
+
+    # Fire cue1 -> scheduled in PRE, not playing yet
+    mw.cue_fired.emit(cue1)
+    assert scheduler.pending_for_layer(1, "PRE") is not None
+    assert lp1.playing is False
+    assert lp1.warm_invalidated >= 1
+
+    # Wait for PRE to launch cue1
+    assert _wait_until(lambda: ctrl["active_live_cues"].get(1) is cue1, timeout_sec=1.0)
+    assert lp1.playing is True
+
+    stops_before_eof = lp1.stop_calls
+    clear_calls.clear()
+
+    # EOF triggers _finalize_cue_exit with preserve_for_crossfade=True
+    lp1.signals.eof_reached.emit()
+    assert ctrl["active_live_cues"].get(1) is cue2
+    assert lp1.stop_calls == stops_before_eof
+    assert clear_calls == []
+    assert xfade_calls == [(1, 0.45)]
+
+    # Fallback branch: if trigger_auto_follow_from does not advance generation, cleanup runs
+    cue2.follow_mode = FollowMode.AUTO_FOLLOW.value
+    cue3 = Cue(
+        cue_id=22,
+        name="Clip C",
+        file_path=str(tmp_path / "clip_c.mp4"),
+        media_type=MediaType.VIDEO,
+        layer=1,
+        crossfade=0.3,
+    )
+    mw._cues.append(cue3)
+    monkeypatch.setattr(mw, "trigger_auto_follow_from", lambda _cue: None)
+    stops_before_fallback = lp1.stop_calls
+    clear_calls.clear()
+
+    ctrl["finalize_cue_exit"](cue2, 1, expected_gen=ctrl["layer_fire_gen"][1])
+    assert lp1.stop_calls == stops_before_fallback + 1
+    assert 1 in clear_calls
+
+
+def test_action_stop_silence_during_pre_and_cancel_start(live_harness, tmp_path):
+    """ACTION_STOP executes STOP_SILENCE (preserving PRE) and STOP_CANCEL_START (preserving LIVE)."""
+    mw = live_harness["main_win"]
+    lp1 = live_harness["live_players"][1]
+    lp2 = live_harness["live_players"][2]
+    ctrl = live_harness["controller"]
+    scheduler = live_harness["scheduler"]
+
+    # Layer 1: cue_a LIVE, cue_b waiting in PRE -> stop only cue_a => STOP_SILENCE
+    cue_a = Cue(
+        cue_id=30,
+        name="Bed A",
+        file_path=str(tmp_path / "bed_a.wav"),
+        media_type=MediaType.AUDIO,
+        layer=1,
+        follow_mode=FollowMode.AUTO_FOLLOW.value,
+    )
+    cue_b = Cue(
+        cue_id=31,
+        name="Next B",
+        file_path=str(tmp_path / "next_b.wav"),
+        media_type=MediaType.AUDIO,
+        layer=1,
+        pre_delay=5.0,
+    )
+    stop_a = Cue(
+        cue_id=32,
+        name="Stop Bed A",
+        file_path="",
+        media_type=MediaType.ACTION,
+        action_spec={
+            "kind": ACTION_STOP,
+            "target": ACTION_TARGET_CUES,
+            "cue_ids": [30],
+        },
+    )
+
+    # Layer 2: cue_c LIVE, cue_d waiting in PRE -> stop only cue_d => STOP_CANCEL_START
+    cue_c = Cue(
+        cue_id=33,
+        name="Bed C",
+        file_path=str(tmp_path / "bed_c.wav"),
+        media_type=MediaType.AUDIO,
+        layer=2,
+    )
+    cue_d = Cue(
+        cue_id=34,
+        name="Queued D",
+        file_path=str(tmp_path / "queued_d.wav"),
+        media_type=MediaType.AUDIO,
+        layer=2,
+        pre_delay=5.0,
+    )
+    cancel_d = Cue(
+        cue_id=35,
+        name="Cancel D",
+        file_path="",
+        media_type=MediaType.ACTION,
+        action_spec={
+            "kind": ACTION_STOP,
+            "target": ACTION_TARGET_CUES,
+            "cue_ids": [34],
+        },
+    )
+
+    mw._cues = [cue_a, cue_b, stop_a, cue_c, cue_d, cancel_d]
+    mw._refresh_cue_list()
+
+    # Start cue_a then schedule cue_b in PRE on Layer 1
+    mw.cue_fired.emit(cue_a)
+    mw.cue_fired.emit(cue_b)
+    assert ctrl["active_live_cues"][1] is cue_a
+    assert scheduler.pending_for_layer(1, "PRE") is not None
+
+    # Fire STOP targeting only cue_a -> STOP_SILENCE
+    mw.cue_fired.emit(stop_a)
+    assert 1 in ctrl["fading_layers"]
+    assert lp1.fade_out_calls[-1] == (0.05, False)
+    assert scheduler.pending_for_layer(1, "PRE") is not None
+
+    # EOF arriving while layer 1 is in fading_layers must NOT trigger POST or AUTO_FOLLOW
+    pre_gen = ctrl["layer_fire_gen"][1]
+    lp1.signals.eof_reached.emit()
+    assert ctrl["layer_fire_gen"][1] == pre_gen
+    assert scheduler.pending_for_layer(1, "POST") is None
+
+    # Start cue_c then schedule cue_d in PRE on Layer 2
+    mw.cue_fired.emit(cue_c)
+    mw.cue_fired.emit(cue_d)
+    assert ctrl["active_live_cues"][2] is cue_c
+    assert scheduler.pending_for_layer(2, "PRE") is not None
+
+    # Fire STOP targeting only cue_d -> STOP_CANCEL_START
+    mw.cue_fired.emit(cancel_d)
+    assert scheduler.pending_for_layer(2, "PRE") is None
+    assert ctrl["active_live_cues"][2] is cue_c
+    assert lp2.playing is True
+
+
+def test_action_release_on_loop_group(live_harness, tmp_path):
+    """ACTION_RELEASE releases both player loop and GroupMode.LOOP scene wrap-around."""
+    mw = live_harness["main_win"]
+    lp1 = live_harness["live_players"][1]
+    ctrl = live_harness["controller"]
+
+    grp = Cue(
+        cue_id=40,
+        name="Loop Scene",
+        file_path="",
+        media_type=MediaType.GROUP,
+        group_mode=GroupMode.LOOP.value,
+    )
+    child1 = Cue(
+        cue_id=41,
+        name="Part 1",
+        file_path=str(tmp_path / "part1.wav"),
+        media_type=MediaType.AUDIO,
+        layer=1,
+        parent_id=40,
+        loop=True,
+    )
+    child2 = Cue(
+        cue_id=42,
+        name="Part 2",
+        file_path=str(tmp_path / "part2.wav"),
+        media_type=MediaType.AUDIO,
+        layer=1,
+        parent_id=40,
+    )
+    release_act = Cue(
+        cue_id=43,
+        name="Release Loop",
+        file_path="",
+        media_type=MediaType.ACTION,
+        action_spec={
+            "kind": ACTION_RELEASE,
+            "target": ACTION_TARGET_LAYER,
+            "layer": 1,
+        },
+    )
+    mw._cues = [grp, child1, child2, release_act]
+    mw._refresh_cue_list()
+
+    mw.cue_fired.emit(child1)
+    assert lp1.loop_active is True
+
+    # Fire ACTION_RELEASE while child1 is active
+    mw.cue_fired.emit(release_act)
+    assert lp1.release_loop_calls == 1
+    assert lp1.loop_active is False
+    assert 40 in mw._released_groups
+
+    # Child 1 finishes -> still advances to Child 2 (the last child of the group)
+    lp1.signals.eof_reached.emit()
+    assert ctrl["active_live_cues"].get(1) is child2
+
+    # Child 2 (last child) finishes -> must NOT loop back to Child 1 because group is released
+    lp1.signals.eof_reached.emit()
+    assert 1 not in ctrl["active_live_cues"]
+
+
+def test_action_level_and_action_opacity(live_harness, tmp_path, monkeypatch):
+    """ACTION_LEVEL ramps LivePlayer trim and ACTION_OPACITY fades OutputWindow layer master."""
+    mw = live_harness["main_win"]
+    out_a = live_harness["output_win"]
+    lp1 = live_harness["live_players"][1]
+
+    audio_cue = Cue(
+        cue_id=50,
+        name="Music",
+        file_path=str(tmp_path / "music.wav"),
+        media_type=MediaType.AUDIO,
+        layer=1,
+        volume=0.8,
+    )
+    video_cue = Cue(
+        cue_id=51,
+        name="Backdrop",
+        file_path=str(tmp_path / "backdrop.mp4"),
+        media_type=MediaType.VIDEO,
+        layer=2,
+        opacity=1.0,
+    )
+    level_act = Cue(
+        cue_id=52,
+        name="Duck -6dB",
+        file_path="",
+        media_type=MediaType.ACTION,
+        action_spec={
+            "kind": ACTION_LEVEL,
+            "target": ACTION_TARGET_LAYER,
+            "layer": 1,
+            "mode": "relative",
+            "db": -6.0,
+            "duration": 0.5,
+            "curve": "scurve",
+        },
+    )
+    opacity_act = Cue(
+        cue_id=53,
+        name="Dim Backdrop",
+        file_path="",
+        media_type=MediaType.ACTION,
+        action_spec={
+            "kind": ACTION_OPACITY,
+            "target": ACTION_TARGET_LAYER,
+            "layer": 2,
+            "level": 0.35,
+            "duration": 0.4,
+            "curve": "linear",
+        },
+    )
+    mw._cues = [audio_cue, video_cue, level_act, opacity_act]
+    mw._refresh_cue_list()
+
+    fade_master_calls: list[tuple[int, float, float, str]] = []
+    orig_fade_master = out_a.fade_layer_master
+
+    def _spy_fade_master(layer: int, target: float, duration_sec: float, curve: str = "linear") -> None:
+        fade_master_calls.append((layer, target, duration_sec, curve))
+        orig_fade_master(layer, target, duration_sec, curve)
+
+    monkeypatch.setattr(out_a, "fade_layer_master", _spy_fade_master)
+
+    mw.cue_fired.emit(audio_cue)
+    mw.cue_fired.emit(video_cue)
+
+    mw.cue_fired.emit(level_act)
+    assert len(lp1.ramp_level_calls) == 1
+    trim, dur, curve = lp1.ramp_level_calls[0]
+    assert math.isclose(trim, 10.0 ** (-6.0 / 20.0), rel_tol=1e-4)
+    assert dur == pytest.approx(0.5)
+    assert curve == "scurve"
+
+    mw.cue_fired.emit(opacity_act)
+    assert fade_master_calls == [(2, 0.35, 0.4, "linear")]
+
+
+def test_set_global_paused_timed_image_and_pre_post(live_harness, tmp_path):
+    """Global Pause freezes timed image envelope + PRE + POST delays, and resumes them cleanly."""
+    mw = live_harness["main_win"]
+    lp2 = live_harness["live_players"][2]
+    lp3 = live_harness["live_players"][3]
+    ctrl = live_harness["controller"]
+    scheduler = live_harness["scheduler"]
+
+    img_path = _make_png(tmp_path)
+    img_cue = Cue(
+        cue_id=60,
+        name="Timed Slide",
+        file_path=img_path,
+        media_type=MediaType.IMAGE,
+        layer=1,
+        hold_time=0.14,
+    )
+    pre_cue = Cue(
+        cue_id=61,
+        name="Delayed Audio",
+        file_path=str(tmp_path / "delayed.wav"),
+        media_type=MediaType.AUDIO,
+        layer=2,
+        pre_delay=0.14,
+    )
+    post_cue = Cue(
+        cue_id=62,
+        name="Tail Audio",
+        file_path=str(tmp_path / "tail.wav"),
+        media_type=MediaType.AUDIO,
+        layer=3,
+        post_delay=0.14,
+    )
+    mw._cues = [img_cue, pre_cue, post_cue]
+    mw._refresh_cue_list()
+
+    mw.cue_fired.emit(img_cue)
+    mw.cue_fired.emit(pre_cue)
+    mw.cue_fired.emit(post_cue)
+    lp3.signals.eof_reached.emit()  # layer 3 enters POST
+
+    assert 1 in ctrl["live_image_envelopes"]
+    assert scheduler.pending_for_layer(2, "PRE") is not None
+    assert scheduler.pending_for_layer(3, "POST") is not None
+
+    # Freeze everything
+    ctrl["set_global_paused"](True)
+    assert scheduler.is_paused() is True
+    assert mw._is_global_paused is True
+    assert ctrl["live_img_timer"].isActive() is False
+    assert "paused_at" in ctrl["live_image_envelopes"][1]
+
+    # Wait longer than the 0.14s timers: nothing may expire while paused
+    _pump_events(0.22)
+    assert 1 in ctrl["active_live_cues"]
+    assert scheduler.pending_for_layer(2, "PRE") is not None
+    assert lp2.playing is False
+    assert scheduler.pending_for_layer(3, "POST") is not None
+    assert 3 in ctrl["active_live_cues"]
+
+    # Resume everything -> all three windows finish
+    ctrl["set_global_paused"](False)
+    assert scheduler.is_paused() is False
+    assert mw._is_global_paused is False
+    assert "paused_at" not in ctrl["live_image_envelopes"][1]
+    assert ctrl["live_img_timer"].isActive() is True
+
+    assert _wait_until(
+        lambda: (
+            1 not in ctrl["active_live_cues"]
+            and ctrl["active_live_cues"].get(2) is pre_cue
+            and 3 not in ctrl["active_live_cues"]
+        ),
+        timeout_sec=1.2,
+    )
+    assert lp2.playing is True
+
+
+def test_output_mode_changed_dual_to_single_clears_output_b(live_harness, tmp_path, monkeypatch):
+    """Leaving dual mode stops and clears Output B layers 4–6 while preserving Output A."""
+    mw = live_harness["main_win"]
+    out_b = live_harness["output_win_b"]
+    device_mgr = live_harness["device_mgr"]
+    lps = live_harness["live_players"]
+    ctrl = live_harness["controller"]
+    scheduler = live_harness["scheduler"]
+
+    device_mgr.set_output_mode("dual")
+    img_path = _make_png(tmp_path, "out_b.png")
+
+    cue_a1 = Cue(
+        cue_id=70,
+        name="Out A Audio",
+        file_path=str(tmp_path / "a1.wav"),
+        media_type=MediaType.AUDIO,
+        layer=1,
+        output_target="A",
+    )
+    cue_b4 = Cue(
+        cue_id=71,
+        name="Out B Audio",
+        file_path=str(tmp_path / "b4.wav"),
+        media_type=MediaType.AUDIO,
+        layer=1,
+        output_target="B",
+    )
+    cue_b5 = Cue(
+        cue_id=72,
+        name="Out B Pre",
+        file_path=str(tmp_path / "b5.wav"),
+        media_type=MediaType.AUDIO,
+        layer=2,
+        output_target="B",
+        pre_delay=5.0,
+    )
+    cue_b6 = Cue(
+        cue_id=73,
+        name="Out B Image",
+        file_path=img_path,
+        media_type=MediaType.IMAGE,
+        layer=3,
+        output_target="B",
+        hold_time=5.0,
+    )
+    mw._cues = [cue_a1, cue_b4, cue_b5, cue_b6]
+    mw._refresh_cue_list()
+
+    cleared_b: list[int] = []
+    orig_clear_b = out_b.clear_layer
+
+    def _spy_clear_b(layer: int) -> None:
+        cleared_b.append(layer)
+        orig_clear_b(layer)
+
+    monkeypatch.setattr(out_b, "clear_layer", _spy_clear_b)
+
+    mw.cue_fired.emit(cue_a1)
+    mw.cue_fired.emit(cue_b4)
+    mw.cue_fired.emit(cue_b5)
+    mw.cue_fired.emit(cue_b6)
+
+    assert ctrl["active_live_cues"][1] is cue_a1
+    assert ctrl["active_live_cues"][4] is cue_b4
+    assert scheduler.pending_for_layer(5, "PRE") is not None
+    assert ctrl["active_live_cues"][6] is cue_b6
+    assert 6 in ctrl["live_image_envelopes"]
+
+    cleared_b.clear()
+    device_mgr.set_output_mode("single")
+
+    # Output A layer 1 untouched
+    assert ctrl["active_live_cues"][1] is cue_a1
+    assert lps[1].playing is True
+
+    # Output B layers 4, 5, 6 stopped & cleared
+    for layer in (4, 5, 6):
+        assert layer not in ctrl["active_live_cues"]
+        assert layer not in ctrl["live_image_envelopes"]
+        assert scheduler.pending_for_layer(layer) is None
+        assert lps[layer].stop_calls >= 1
+    assert sorted(cleared_b) == [1, 2, 3]
+    assert cue_b4.status == CueStatus.LOADED
+    assert cue_b6.status == CueStatus.LOADED
+    assert "Out B Audio" in mw._status_label.text()
+
+
+def test_on_live_error_failsafe_single_layer_recovery(live_harness, tmp_path):
+    """Playback error on one layer clears only that layer without disturbing other active layers."""
+    mw = live_harness["main_win"]
+    lp1 = live_harness["live_players"][1]
+    lp2 = live_harness["live_players"][2]
+    ctrl = live_harness["controller"]
+
+    cue1 = Cue(
+        cue_id=80,
+        name="Faulty Clip",
+        file_path=str(tmp_path / "faulty.mp4"),
+        media_type=MediaType.VIDEO,
+        layer=1,
+    )
+    cue2 = Cue(
+        cue_id=81,
+        name="Healthy Audio",
+        file_path=str(tmp_path / "healthy.wav"),
+        media_type=MediaType.AUDIO,
+        layer=2,
+    )
+    mw._cues = [cue1, cue2]
+    mw._refresh_cue_list()
+
+    mw.cue_fired.emit(cue1)
+    mw.cue_fired.emit(cue2)
+    assert ctrl["active_live_cues"][1] is cue1
+    assert ctrl["active_live_cues"][2] is cue2
+
+    lp1.signals.error_occurred.emit("decoder failure")
+
+    # Layer 1 recovered cleanly
+    assert 1 not in ctrl["active_live_cues"]
+    assert cue1.status == CueStatus.LOADED
+    assert lp1.stop_calls >= 1
+    assert "Errore Live L1" in mw._status_label.text()
+
+    # Layer 2 completely untouched
+    assert ctrl["active_live_cues"][2] is cue2
+    assert cue2.status == CueStatus.LIVE
+    assert lp2.playing is True
+    assert lp2.stop_calls == 0
+
+
+def test_perform_shutdown_idempotent(live_harness, monkeypatch):
+    """Calling _perform_shutdown multiple times executes teardown exactly once."""
+    mw = live_harness["main_win"]
+    out_a = live_harness["output_win"]
+    out_b = live_harness["output_win_b"]
+    lps = live_harness["live_players"]
+    remote_mgr = live_harness["remote_mgr"]
+    countdown_sfx = live_harness["countdown_sfx"]
+    sleep_inhibitor = live_harness["sleep_inhibitor"]
+    ctrl = live_harness["controller"]
+
+    close_counts = {"a": 0, "b": 0}
+    orig_a = out_a.force_close
+    orig_b = out_b.force_close
+
+    def _spy_a() -> None:
+        close_counts["a"] += 1
+        orig_a()
+
+    def _spy_b() -> None:
+        close_counts["b"] += 1
+        orig_b()
+
+    monkeypatch.setattr(out_a, "force_close", _spy_a)
+    monkeypatch.setattr(out_b, "force_close", _spy_b)
+
+    ctrl["perform_shutdown"](from_about_to_quit=False)
+    first_close_counts = dict(close_counts)
+    ctrl["perform_shutdown"](from_about_to_quit=True)
+    ctrl["perform_shutdown"](from_about_to_quit=False)
+
+    assert ctrl["shutdown_state"]["performed"] is True
+    assert mw._force_closing is True
+    assert remote_mgr.stop_all_calls == 1
+    assert countdown_sfx.shutdown_calls == 1
+    assert sleep_inhibitor.release_calls == 1
+    assert first_close_counts["a"] >= 1
+    assert first_close_counts["b"] >= 1
+    # Subsequent shutdown calls are strict no-ops (no additional force_close)
+    assert close_counts == first_close_counts
+    assert all(lp.shutdown_calls == 1 for lp in lps.values())
+    assert ctrl["live_img_timer"].isActive() is False
+    assert ctrl["warm_sync_timer"].isActive() is False
+    assert ctrl["video_budget_timer"].isActive() is False

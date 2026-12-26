@@ -24,8 +24,8 @@ APP_DIR = ROOT / "blindcue"
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
-from engine.envelope import SectionSequencer  # noqa: E402
-from models.cue import CueSection  # noqa: E402
+from engine.envelope import SectionSequencer
+from models.cue import CueSection
 
 
 @pytest.fixture(scope="session")
@@ -100,10 +100,10 @@ class TestSkipIsHonouredEveryPass:
 # ── Latch sui confini (doppio avanzamento) ────────────────────────────
 
 class _StubAudio:
-    def setVolume(self, value: float) -> None:  # noqa: N802 - API Qt
+    def setVolume(self, value: float) -> None:
         self.volume = value
 
-    def setMuted(self, muted: bool) -> None:  # noqa: N802 - API Qt
+    def setMuted(self, muted: bool) -> None:
         self.muted = muted
 
 
@@ -113,10 +113,10 @@ class _StubDeck:
     def __init__(self) -> None:
         self.pos = 0
 
-    def playbackState(self):  # noqa: N802 - API Qt
+    def playbackState(self):
         return QMediaPlayer.PlaybackState.PlayingState
 
-    def setPosition(self, ms: int) -> None:  # noqa: N802 - API Qt
+    def setPosition(self, ms: int) -> None:
         self.pos = ms
 
     def position(self) -> int:

@@ -54,7 +54,7 @@ def get_memory_details() -> dict:
                         total_mb = int(line.split()[1]) // 1024
                     elif line.startswith("MemAvailable:"):
                         avail_mb = int(line.split()[1]) // 1024
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - probe hardware best-effort
             logger.debug("[HW-INFO] Could not read /proc/meminfo: %s", exc)
 
     elif sys.platform == "darwin":
@@ -70,7 +70,7 @@ def get_memory_details() -> dict:
                 total_b = int(res.stdout.strip())
                 total_mb = total_b // (1024 * 1024)
                 avail_mb = max(1024, total_mb // 2)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - probe hardware best-effort
             logger.debug("[HW-INFO] macOS sysctl hw.memsize failed: %s", exc)
 
     elif sys.platform.startswith("win"):
@@ -95,7 +95,7 @@ def get_memory_details() -> dict:
             if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
                 total_mb = int(stat.ullTotalPhys // (1024 * 1024))
                 avail_mb = int(stat.ullAvailPhys // (1024 * 1024))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - probe hardware best-effort
             logger.debug("[HW-INFO] Windows GlobalMemoryStatusEx failed: %s", exc)
 
     return {
@@ -123,10 +123,8 @@ def _probe_linux_vaapi(is_software_gl: bool) -> bool:
                 **child_process_kwargs(),
             )
             combined = (res.stdout or "") + "\n" + (res.stderr or "")
-            if res.returncode == 0 and "VAEntrypointVLD" in combined:
-                return True
-            return False
-        except Exception as exc:
+            return res.returncode == 0 and "VAEntrypointVLD" in combined
+        except Exception as exc:  # noqa: BLE001 - probe hardware best-effort
             logger.debug("[HW-INFO] vainfo probe failed: %s", exc)
 
     # Fallback when vainfo CLI is not installed: require any DRM render node (renderD128, renderD129, ...)
@@ -189,7 +187,7 @@ def _probe_static_hardware() -> dict[str, object]:
                             ctx.doneCurrent()
                 finally:
                     surface.destroy()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - probe OpenGL best-effort
         logger.debug("[HW-INFO] OpenGL hardware query failed: %s", exc)
 
     if gpu_vendor and gpu_renderer:
@@ -232,7 +230,7 @@ def get_hardware_details() -> dict:
             for s in QGuiApplication.screens():
                 geom = s.geometry()
                 screens.append(f"{s.name()} ({geom.width()}x{geom.height()})")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - probe schermi Qt best-effort
             logger.debug("[HW-INFO] Screen detection failed: %s", exc)
 
     wayland_session = os.environ.get("WAYLAND_DISPLAY", "")
@@ -318,7 +316,7 @@ class ShowRuntimeGuard:
             gc.set_threshold(50000, 50, 50)
             cls._active = True
             logger.info("[RUNTIME-GUARD] Live Show Guard ACTIVE (GC deferred: %s)", gc.get_threshold())
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - guard runtime non fatale
             logger.warning("[RUNTIME-GUARD] Could not adjust GC thresholds: %s", exc)
 
     @classmethod
@@ -331,7 +329,7 @@ class ShowRuntimeGuard:
             gc.collect()
             cls._active = False
             logger.info("[RUNTIME-GUARD] Live Show Guard RESTORED to standard GC: %s", cls._original_thresholds)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - guard runtime non fatale
             logger.warning("[RUNTIME-GUARD] Could not restore GC thresholds: %s", exc)
 
     @classmethod

@@ -11,8 +11,8 @@ T: dict[str, str] = {
         'Dynamic optimisation failed.',
     'Nessun secondo schermo rilevato: la superficie unica richiede almeno un proiettore esterno.':
         'No second screen detected: the single surface needs at least one external projector.',
-    "Su Wayland un'unica finestra che copre due uscite può essere rifiutata dal compositore. Se i due proiettori non si uniscono, usa X11 oppure la modalità due uscite indipendenti.":
-        'On Wayland a single window covering two outputs may be refused by the compositor. If the two projectors do not merge, use X11 or the two independent outputs mode.',
+    "Su Wayland un'unica finestra che copre due uscite può essere rifiutata dal compositore. Se i due proiettori non si uniscono, usa la modalità due uscite indipendenti.":
+        'On Wayland a single window covering two outputs may be refused by the compositor. If the two projectors do not merge, use the two independent outputs mode.',
     'La doppia uscita indipendente richiede due proiettori esterni (oltre al monitor di regia). Con un solo schermo esterno usa la modalità singola o la superficie unica.':
         'Independent dual output requires two external projectors (besides the control monitor). With a single external screen use single mode or the single surface.',
     'Predefinito di Sistema':

@@ -18,7 +18,9 @@ import hmac
 import http.server
 import json
 import logging
+import os
 import queue
+import socket
 import threading
 import time
 import urllib.parse
@@ -2556,6 +2558,7 @@ class WebRemoteBridge(QObject):
 
 class _ThreadingHttpServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
+    allow_reuse_address = os.name != "nt"
     MAX_CONCURRENT_REQUESTS = 40
 
     def __init__(self, server_address, RequestHandlerClass, controller: WebRemoteServer):
@@ -2563,6 +2566,12 @@ class _ThreadingHttpServer(http.server.ThreadingHTTPServer):
         super().__init__(server_address, RequestHandlerClass)
         self.controller = controller
         self._request_sem = threading.BoundedSemaphore(self.MAX_CONCURRENT_REQUESTS)
+
+    def server_bind(self) -> None:
+        """Enforce exclusive port ownership on Windows so duplicate binds fail fast."""
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
     def process_request(self, request, client_address) -> None:
         """Cap concurrent worker threads to prevent LAN floods from exhausting threads/GIL."""
@@ -3062,7 +3071,7 @@ class WebRemoteServer:
         if self._state_provider:
             try:
                 return self._state_provider()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - state provider isolato dal server HTTP
                 logger.error("[WEB] Error evaluating state provider: %s", exc)
         return {"show_title": "BlindCue", "is_live": False, "cues": []}
 
@@ -3089,7 +3098,7 @@ class WebRemoteServer:
             self._thread.start()
             logger.info("[WEB] Remote Web Server running at http://0.0.0.0:%d (PIN Protected: %s)", self.port, self._pin_required)
             return True
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - avvio server HTTP non fatale per lo show
             logger.error("[WEB] Could not start HTTP server on port %d: %s", self.port, exc)
             self._running = False
             self._httpd = None

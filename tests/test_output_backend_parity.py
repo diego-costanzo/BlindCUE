@@ -518,6 +518,64 @@ def test_parity_force_close_cleanup_and_external_protection(qapp, monkeypatch, t
     assert not win._video_fade_timers
     assert not win._layer_fade_timers
     assert not win._deck_swap_timers
+
+
+@pytest.mark.parametrize("backend", ["raster", "qml"])
+def test_parity_wayland_screen_check_and_direct_fullscreen(qapp, monkeypatch, backend):
+    """On Wayland, xdg_toplevel reports local frameGeometry (0, 0, w, h) even
+    when fullscreen on a second monitor (x > 0). Both backends must check
+    self.screen() == target and go fullscreen directly without intermediate show()."""
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QGuiApplication
+
+    class _FakeScreen:
+        def __init__(self, name: str, geo: QRect):
+            self._name = name
+            self._geo = geo
+
+        def name(self) -> str:
+            return self._name
+
+        def geometry(self) -> QRect:
+            return self._geo
+
+    primary = _FakeScreen("eDP-1", QRect(0, 0, 1920, 1080))
+    external = _FakeScreen("HDMI-A-1", QRect(1920, 0, 1920, 1080))
+
+    win = _make_window(monkeypatch, backend)
+    calls: list[tuple[object, bool]] = []
+    events: list[str] = []
+    try:
+        monkeypatch.setattr(QGuiApplication, "platformName", staticmethod(lambda: "wayland"))
+        monkeypatch.setattr(win, "_is_valid_screen", lambda s: s in (primary, external))
+        monkeypatch.setattr(win, "isVisible", lambda: True)
+        monkeypatch.setattr(win, "frameGeometry", lambda: QRect(0, 0, 1920, 1080))
+        monkeypatch.setattr(win, "configure_screen", lambda s, is_external=True: calls.append((s, is_external)))
+
+        win._target_screen = external
+        win._is_external = True
+        win._span_screens = []
+
+        # Already on external screen (local frameGeometry at 0,0): no reposition!
+        monkeypatch.setattr(win, "screen", lambda: external)
+        win.ensure_on_target_screen()
+        assert calls == []
+
+        # System moved window back to primary screen: must reconfigure on external!
+        monkeypatch.setattr(win, "screen", lambda: primary)
+        win.ensure_on_target_screen()
+        assert calls == [(external, True)]
+
+        # _show_fullscreen_on on Wayland skips intermediate show()
+        monkeypatch.setattr(win, "setScreen", lambda s: events.append(f"setScreen:{s.name()}"))
+        monkeypatch.setattr(win, "show", lambda: events.append("show"))
+        monkeypatch.setattr(win, "showFullScreen", lambda: events.append("showFullScreen"))
+        win._show_fullscreen_on(external)
+        assert "show" not in events
+        assert events == ["setScreen:HDMI-A-1", "showFullScreen"]
+    finally:
+        win.force_close()
+        win.deleteLater()
     assert not win._master_fade_timers
     assert not win._xfade_timers
     assert not win._master_fade_clocks

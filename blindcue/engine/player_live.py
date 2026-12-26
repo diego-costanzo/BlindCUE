@@ -1332,7 +1332,7 @@ class LivePlayer(_BaseCuePlayer):
             else:
                 player, _ = self._deck_pair()
                 self._apply_envelope_at(player.position() / 1000.0)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - failsafe live media
             logger.error("[LIVE] set_volume() failed: %s", exc)
 
     def set_loop(self, loop: bool, loop_count: int = 0, loop_fade: float | None = None) -> None:
@@ -1389,7 +1389,7 @@ class LivePlayer(_BaseCuePlayer):
             if loop and (self._is_video_cue and self._end_ms is not None or self._loop_fade_sec > 0.0):
                 self._pre_cue_next_target()
             self._ensure_driver_timer()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - failsafe live media
             logger.error("[LIVE] set_loop() failed: %s", exc)
 
     def fade_in(self, target_volume: int, duration_sec: float) -> None:
@@ -1425,7 +1425,7 @@ class LivePlayer(_BaseCuePlayer):
 
             timer.timeout.connect(_tick)
             timer.start(step_interval)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - failsafe live media
             logger.error("[LIVE] fade_in() failed: %s", exc)
             self.set_volume(target_volume)
 
@@ -1471,7 +1471,7 @@ class LivePlayer(_BaseCuePlayer):
 
             timer.timeout.connect(_tick)
             timer.start(15)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - failsafe live media
             logger.error("[LIVE] fade_out() failed: %s", exc)
             self._deck_pair()[1].setVolume(0.0)
             if stop_after:
@@ -1606,5 +1606,5 @@ class LivePlayer(_BaseCuePlayer):
             if self._standby_player is not None:
                 self._standby_player.stop()
             logger.info("[LIVE] Shutdown complete")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - failsafe shutdown player
             logger.error("[LIVE] Shutdown error: %s", exc)

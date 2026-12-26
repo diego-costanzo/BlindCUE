@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from typing import ClassVar
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -24,24 +25,22 @@ APP_DIR = ROOT / "blindcue"
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
-import pytest  # noqa: E402
-
-from PySide6.QtWidgets import QApplication  # noqa: E402
-
-import engine.device_manager as dm_module  # noqa: E402
-from engine.device_manager import DeviceManager  # noqa: E402
-from models.output_config import (  # noqa: E402
+import engine.device_manager as dm_module
+import pytest
+from engine.device_manager import DeviceManager
+from models.output_config import (
     OutputConfig,
     OutputMode,
     normalize_output_mode,
 )
-from ui.output_window import OutputWindow  # noqa: E402
+from PySide6.QtWidgets import QApplication
+from ui.output_window import OutputWindow
 
 
 class _FakeSettings:
     """In-memory replacement for QSettings so tests never touch user config."""
 
-    store: dict[str, object] = {}
+    store: ClassVar[dict[str, object]] = {}
 
     def __init__(self, *args, **kwargs) -> None:
         pass

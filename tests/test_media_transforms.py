@@ -136,7 +136,6 @@ class TestMaskDialogPaint:
         from PySide6.QtCore import QPointF, Qt
         from PySide6.QtGui import QColor, QImage, QMouseEvent
         from PySide6.QtWidgets import QApplication
-
         from ui.mask_dialog import ImageMaskDialog
 
         image_path = tmp_path / "mask.png"
@@ -171,7 +170,6 @@ class TestMaskDialogPaint:
         from PySide6.QtCore import QPointF, Qt
         from PySide6.QtGui import QColor, QImage, QMouseEvent
         from PySide6.QtWidgets import QApplication
-
         from ui.mask_dialog import ImageMaskDialog
 
         image_path = tmp_path / "mask2.png"
@@ -211,7 +209,6 @@ class TestMaskDialogPaint:
         from PySide6.QtCore import QPointF, Qt
         from PySide6.QtGui import QColor, QImage, QMouseEvent
         from PySide6.QtWidgets import QApplication
-
         from ui.mask_dialog import ImageMaskDialog
 
         image_path = tmp_path / "mask3.png"
@@ -250,7 +247,6 @@ class TestMaskDialogPaint:
         """No flat tint inside the mask: only the ramp band may be highlighted."""
         from PySide6.QtGui import QColor, QImage
         from PySide6.QtWidgets import QApplication
-
         from ui.mask_dialog import ImageMaskDialog
 
         image_path = tmp_path / "tint.png"
@@ -280,7 +276,6 @@ class TestMaskDialogPaint:
         from PySide6.QtCore import QPointF, Qt
         from PySide6.QtGui import QColor, QImage, QWheelEvent
         from PySide6.QtWidgets import QApplication
-
         from ui.mask_dialog import ImageMaskDialog
 
         image_path = tmp_path / "zoom.png"
@@ -421,13 +416,12 @@ class TestRecentProjects:
     @staticmethod
     def _harness(tmp_path):
         from PySide6.QtCore import QSettings
-
         from ui.main_window._persistence import _PersistenceMixin
 
         store = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
 
         class _Harness(_PersistenceMixin):
-            def _settings(self):  # noqa: D102 - override in tests
+            def _settings(self):
                 return store
 
         return _Harness()

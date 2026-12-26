@@ -69,22 +69,10 @@ jobs:
 
           $env:QT_QPA_PLATFORM = "offscreen"
           $env:QSG_RHI_BACKEND = "software"
-          $env:QML2_IMPORT_PATH = (Resolve-Path $qmlRoot).Path
-          $bundledQmlScene = (Resolve-Path (Join-Path $internal "ui\output_qml\qml\OutputScene.qml")).Path
-          & .\build\venv\Scripts\python.exe -c @"
-          import sys
-          sys.path.insert(0, 'blindcue')
-          from pathlib import Path
-          from PySide6.QtWidgets import QApplication
-          app = QApplication(sys.argv)
-          import ui.output_qml.qml_output_window as qow
-          qow._QML_SCENE_PATH = Path(r'$bundledQmlScene')
-          win = qow.QmlOutputWindow()
-          assert win.rootObject() is not None, 'OutputScene.qml rootObject is None'
-          win.close()
-          print('[OK] Headless OutputScene.qml loaded from bundle without errors')
-          "@
-          if ($LASTEXITCODE -ne 0) { throw "Headless OutputScene.qml smoke test failed" }
+          $exe = (Resolve-Path "dist\BlindCue\BlindCue.exe").Path
+          & $exe --smoke-test
+          if ($LASTEXITCODE -ne 0) { throw "Frozen BlindCue.exe --smoke-test failed (exit $LASTEXITCODE)" }
+          Write-Host "[OK] Frozen BlindCue.exe --smoke-test passed"
 
       - uses: actions/upload-artifact@v4
         with:

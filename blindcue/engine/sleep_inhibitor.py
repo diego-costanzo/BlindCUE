@@ -80,7 +80,7 @@ class SleepInhibitor:
                 self._register_atexit()
                 logger.info("[POWER] Sleep/idle inhibition active via systemd-inhibit (pid=%d)", self._proc.pid)
                 return True
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - power management OS best-effort
                 logger.warning("[POWER] Could not start systemd-inhibit: %s", exc)
                 self._proc = None
                 return False
@@ -100,7 +100,7 @@ class SleepInhibitor:
                 self._register_atexit()
                 logger.info("[POWER] Sleep/idle inhibition active via caffeinate (pid=%d)", self._proc.pid)
                 return True
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - power management OS best-effort
                 logger.warning("[POWER] Could not start caffeinate: %s", exc)
                 self._proc = None
                 return False
@@ -121,7 +121,7 @@ class SleepInhibitor:
                     self._register_atexit()
                     logger.info("[POWER] Sleep/display inhibition active via SetThreadExecutionState")
                     return True
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - power management OS best-effort
                 logger.warning("[POWER] Could not set Windows execution state: %s", exc)
             return False
 

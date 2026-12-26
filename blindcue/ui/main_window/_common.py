@@ -8,8 +8,69 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import QEvent, QObject, QRunnable, QSettings, Qt, QThreadPool, QTimer, Signal, Slot
-from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QIcon, QImageReader, QKeySequence, QShortcut
+from engine.audio_analyzer import (
+    DynamicsOptimizer,
+    LoudnessScanner,
+    WaveformAnalyzer,
+)
+from engine.earcon import EarconManager
+from engine.envelope import (
+    evaluate_cue_level,
+    merge_section_at,
+    normalize_sections,
+    split_sections_at,
+)
+from engine.live_state import LiveClocks, ends_soon, short_time_text
+from engine.show_engine import (
+    START_FROM_TOP,
+    START_RESUME,
+    START_SELECTED,
+    ShowEngine,
+    block_end,
+    chain_indices,
+    insert_position,
+    live_start_choices,
+)
+from engine.show_engine import (
+    demote_live_on_layer as _demote_live_on_layer,
+)
+from models.cue import (
+    Cue,
+    CueStatus,
+    FollowMode,
+    GroupMode,
+    LayerConflict,
+    MediaType,
+    _sanitize_hex_color,
+    detect_layer_conflicts,
+    layer_label,
+    normalize_output_target,
+    resolve_output_target,
+    runtime_layer,
+)
+from models.project_manager import ProjectManager
+from models.surface import SurfaceDefinition, create_default_surface
+from PySide6.QtCore import (
+    QEvent,
+    QObject,
+    QRunnable,
+    QSettings,
+    Qt,
+    QThreadPool,
+    QTimer,
+    Signal,
+    Slot,
+)
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QColor,
+    QFont,
+    QIcon,
+    QImageReader,
+    QKeySequence,
+    QShortcut,
+)
 from PySide6.QtMultimedia import QVideoSink
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -34,47 +95,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from engine.audio_analyzer import (
-    DynamicsOptimizer,
-    LoudnessScanner,
-    WaveformAnalyzer,
-)
-from engine.earcon import EarconManager
-from engine.live_state import LiveClocks, ends_soon, short_time_text
-from engine.envelope import (
-    evaluate_cue_level,
-    merge_section_at,
-    normalize_sections,
-    split_sections_at,
-)
-from engine.show_engine import (
-    START_FROM_TOP,
-    START_RESUME,
-    START_SELECTED,
-    ShowEngine,
-    block_end,
-    chain_indices,
-    demote_live_on_layer as _demote_live_on_layer,
-    insert_position,
-    live_start_choices,
-)
-from models.cue import (
-    Cue,
-    CueStatus,
-    FollowMode,
-    GroupMode,
-    LayerConflict,
-    MediaType,
-    _sanitize_hex_color,
-    detect_layer_conflicts,
-    layer_label,
-    normalize_output_target,
-    resolve_output_target,
-    runtime_layer,
-)
-from models.project_manager import ProjectManager
-from models.surface import SurfaceDefinition, create_default_surface
-from ui.surface_mapping_dialog import SurfaceMappingDialog
 from ui.cue_list_panel import CueListPanel
 from ui.cue_table import (
     ROLE_CHILD_COUNT,
@@ -119,6 +139,7 @@ from ui.output_window import OutputWindow
 from ui.preview_monitor import StudioPreviewMonitor
 from ui.preview_panel import PreviewControlPanel
 from ui.spinboxes import InPointSpinBox, OutPointSpinBox, SmartDoubleSpinBox
+from ui.surface_mapping_dialog import SurfaceMappingDialog
 from ui.theme import (
     AUDIO_EXT,
     CLR_LIVE,
@@ -174,7 +195,7 @@ class _AutosaveWorker(QRunnable):
         # QRunnable being freed by the pool while the queued signal is pending.
         self.setAutoDelete(False)
 
-    def run(self) -> None:  # noqa: D102
+    def run(self) -> None:
         """Write one autosave snapshot on a worker thread (QRunnable override)."""
         try:
             self._project_manager.write_autosave_payload(self._payload)

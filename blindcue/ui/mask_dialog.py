@@ -177,7 +177,7 @@ class _MaskCanvas(QWidget):
 
     def zoom_percent(self) -> int:
         """Current zoom as a percentage, for the dialog label."""
-        return int(round(self._zoom * 100.0))
+        return round(self._zoom * 100.0)
 
     def _clamp_pan(self) -> None:
         """Keep the zoomed image covering the widget instead of drifting away."""
@@ -562,7 +562,7 @@ class ImageMaskDialog(QDialog):
     @staticmethod
     def _feather_to_slider(feather: float) -> int:
         """Map a normalised feather to the 0–100 slider."""
-        return int(round(max(0.0, min(MASK_MAX_FEATHER, float(feather))) / MASK_MAX_FEATHER * 100.0))
+        return round(max(0.0, min(MASK_MAX_FEATHER, float(feather))) / MASK_MAX_FEATHER * 100.0)
 
     def _slider_to_feather(self) -> float:
         """Current slider position as a normalised feather."""

@@ -140,7 +140,7 @@ def test_live_status_panel_nan_safety_wheel_zero_and_scrub_abort(qt_app):
             "cue_id": 101,
             "name": "Track A",
             "media_type": MediaType.AUDIO.value,
-            "file_path": "/tmp/track.wav",
+            "file_path": "/tmp/track.wav",  # nosec B108 - percorso fittizio in unit test
             "layer": 1,
         }
     )

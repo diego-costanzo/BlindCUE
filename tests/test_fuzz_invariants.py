@@ -250,7 +250,7 @@ def test_fuzz_show_engine_state_machine(seed: int) -> None:
             cue_id=cid,
             name=f"C{cid}",
             media_type=mtype,
-            file_path="" if mtype == MediaType.ACTION else f"/tmp/fuzz_{cid}.mp4",
+            file_path="" if mtype == MediaType.ACTION else f"/tmp/fuzz_{cid}.mp4",  # nosec B108 - percorso fittizio in fuzz test
             layer=rng.choice([1, 2, 3]),
             output_target=rng.choice(["A", "B"]),
             follow_mode=rng.choice([m.value for m in FollowMode]),
@@ -396,7 +396,7 @@ def test_fuzz_show_scheduler_reentrancy_and_invariants(qt_app, seed: int) -> Non
     rng = random.Random(seed)
     sched = ShowScheduler()
     cues = [
-        Cue(cue_id=i + 1, name=f"SC{i + 1}", media_type=MediaType.AUDIO, file_path=f"/tmp/s{i}.wav")
+        Cue(cue_id=i + 1, name=f"SC{i + 1}", media_type=MediaType.AUDIO, file_path=f"/tmp/s{i}.wav")  # nosec B108 - percorso fittizio in fuzz test
         for i in range(6)
     ]
 

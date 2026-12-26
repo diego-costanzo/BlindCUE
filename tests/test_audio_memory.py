@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from typing import ClassVar
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -19,10 +20,9 @@ APP_DIR = ROOT / "blindcue"
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
-import pytest  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
-
-import engine.device_manager as dm  # noqa: E402
+import engine.device_manager as dm
+import pytest
+from PySide6.QtWidgets import QApplication
 
 
 class FakeDevice:
@@ -49,7 +49,7 @@ USB = FakeDevice(b"{0.0.0}.{usb-port-1}", "USB DAC")
 
 class FakeMedia:
     """Stands in for QMediaDevices: what Windows exposes right now."""
-    outputs: list[FakeDevice] = []
+    outputs: ClassVar[list[FakeDevice]] = []
     default: FakeDevice = REALTEK
 
     @classmethod
@@ -62,7 +62,7 @@ class FakeMedia:
 
 
 class FakeSettings:
-    store: dict[str, object] = {}
+    store: ClassVar[dict[str, object]] = {}
 
     def __init__(self, *_a) -> None:
         pass
@@ -117,7 +117,7 @@ def test_nothing_chosen_follows_the_windows_default(manager):
 
 
 def test_chosen_speakers_are_stored_for_this_computer(manager):
-    mgr, player, notices = manager()
+    mgr, player, _notices = manager()
     mgr.choose_master_audio(PROJECTOR)
     assert FakeSettings.store["audio/master_id"] == PROJECTOR.id().hex()
     assert FakeSettings.store["audio/master_name"] == PROJECTOR.description()

@@ -119,7 +119,7 @@ class _PersistenceMixin:
                     else:
                         cue.status = CueStatus.LOADED if os.path.isfile(cue.file_path) else CueStatus.OFFLINE
                     self._cues.append(cue)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - recovery cue best-effort
                     logger.warning("[RECOVERY] Error recovering cue: %s", exc)
             raw_idx = recovery.get("current_cue_index", -1)
             try:
@@ -148,7 +148,7 @@ class _PersistenceMixin:
                         continue
                     try:
                         parsed_surfaces.append(SurfaceDefinition.from_dict(d))
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001 - recovery surface best-effort
                         logger.warning("[RECOVERY] Error restoring surface: %s", exc)
                 self._surfaces = parsed_surfaces or [create_default_surface()]
             else:
@@ -253,7 +253,7 @@ class _PersistenceMixin:
             raw = self._settings().value(
                 self._RECENT_PROJECTS_KEY, [], type=list
             )
-        except Exception as exc:  # a broken settings backend must not block the UI
+        except Exception as exc:  # noqa: BLE001 - a broken settings backend must not block the UI
             logger.warning("[PROJECT] Cannot read recent projects: %s", exc)
             return []
         paths = [str(p) for p in (raw or []) if isinstance(p, str) and p.strip()]
@@ -268,7 +268,7 @@ class _PersistenceMixin:
         """Move *file_path* to the top of the recent list and persist it."""
         try:
             path = self._recent_key(file_path)
-        except Exception:
+        except Exception:  # noqa: BLE001 - percorso non risolvibile, ignora recent project
             return
         if not path:
             return
@@ -277,26 +277,26 @@ class _PersistenceMixin:
         recent = recent[: self._RECENT_PROJECTS_LIMIT]
         try:
             self._settings().setValue(self._RECENT_PROJECTS_KEY, recent)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - settings recent projects best-effort
             logger.warning("[PROJECT] Cannot store recent projects: %s", exc)
 
     def _forget_recent_project(self, file_path: str) -> None:
         """Drop one entry (used when the file disappeared from disk)."""
         try:
             gone = {str(file_path), self._recent_key(file_path)}
-        except Exception:
+        except Exception:  # noqa: BLE001 - percorso non risolvibile, rimuovi voce
             gone = {str(file_path)}
         recent = [p for p in self._recent_projects() if p not in gone]
         try:
             self._settings().setValue(self._RECENT_PROJECTS_KEY, recent)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - settings recent projects best-effort
             logger.warning("[PROJECT] Cannot update recent projects: %s", exc)
 
     def _clear_recent_projects(self) -> None:
         """Empty the recent list."""
         try:
             self._settings().remove(self._RECENT_PROJECTS_KEY)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - settings recent projects best-effort
             logger.warning("[PROJECT] Cannot clear recent projects: %s", exc)
 
     def _open_recent_project(self, file_path: str) -> None:
@@ -325,7 +325,7 @@ class _PersistenceMixin:
                     cue.file_path = render_text_png(cue.text_spec)
                     if os.path.isfile(cue.file_path):
                         cue.status = CueStatus.LOADED
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - rigenerazione text cue non fatale
                     logger.warning("Could not re-render text cue %s: %s", cue.cue_id, exc)
 
     def _open_project_file(self, file_path: str) -> None:
@@ -359,7 +359,7 @@ class _PersistenceMixin:
                         continue
                     try:
                         parsed_surfaces.append(SurfaceDefinition.from_dict(d))
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001 - ripristino surface non fatale
                         logger.warning("[PROJECT] Error restoring surface: %s", exc)
                 self._surfaces = parsed_surfaces or [create_default_surface()]
             else:

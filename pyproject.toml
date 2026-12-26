@@ -21,3 +21,9 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 filterwarnings = ["ignore::pytest.PytestCollectionWarning"]
 
+[tool.ruff]
+target-version = "py310"
+
+[tool.ruff.lint.per-file-ignores]
+"blindcue/ui/main_window/_common.py" = ["F401"]
+

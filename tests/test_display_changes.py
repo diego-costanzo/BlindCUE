@@ -20,12 +20,11 @@ APP_DIR = ROOT / "blindcue"
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
-import pytest  # noqa: E402
-from PySide6.QtCore import QCoreApplication, Qt  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
-
-import ui.output_window as output_module  # noqa: E402
-from ui.output_window import OutputWindow  # noqa: E402
+import pytest
+import ui.output_window as output_module
+from PySide6.QtCore import QCoreApplication, Qt
+from PySide6.QtWidgets import QApplication
+from ui.output_window import OutputWindow
 
 
 @pytest.fixture(scope="module")
@@ -160,3 +159,84 @@ def test_director_comes_back_after_a_display_change(qt_app, monkeypatch):
         output.force_close()
         win.close()
         _pump(0.1)
+
+
+def test_wayland_director_visibility_uses_screen_not_local_geometry(qt_app, monkeypatch):
+    """On Wayland xdg_toplevel reports local frameGeometry() at (0, 0) on every
+    monitor; _ensure_director_visible() must compare QScreen objects."""
+    from PySide6.QtCore import QRect
+    from ui.main_window import MainWindow
+
+    class _FakeScreen:
+        def __init__(self, name: str, geo: QRect):
+            self._name = name
+            self._geo = geo
+
+        def name(self) -> str:
+            return self._name
+
+        def geometry(self) -> QRect:
+            return self._geo
+
+    primary = _FakeScreen("eDP-1", QRect(0, 0, 1920, 1080))
+    external = _FakeScreen("HDMI-A-1", QRect(1920, 0, 1920, 1080))
+
+    output = OutputWindow()
+    win = MainWindow(output)
+    rebound: list[bool] = []
+    monkeypatch.setattr(qt_app, "platformName", lambda: "wayland")
+    monkeypatch.setattr(qt_app, "screens", lambda: [primary, external])
+    monkeypatch.setattr(win, "bind_to_primary_screen", lambda screen=None: rebound.append(True))
+    monkeypatch.setattr(win, "screen", lambda: primary)
+    monkeypatch.setattr(win, "isMinimized", lambda: False)
+    monkeypatch.setattr(win, "frameGeometry", lambda: QRect(0, 0, 1280, 720))
+    monkeypatch.setattr(output, "isVisible", lambda: True)
+    monkeypatch.setattr(output, "isMinimized", lambda: False)
+    monkeypatch.setattr(output, "frameGeometry", lambda: QRect(0, 0, 1920, 1080))
+    monkeypatch.setattr(
+        output,
+        "windowFlags",
+        lambda: Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Window,
+    )
+    try:
+        # Output is on external screen (local frameGeometry overlaps (0,0)): director is NOT covered.
+        monkeypatch.setattr(output, "screen", lambda: external)
+        win._ensure_director_visible()
+        assert rebound == []
+
+        # Output moved onto the director's screen: director IS covered and brought back.
+        monkeypatch.setattr(output, "screen", lambda: primary)
+        win._ensure_director_visible()
+        assert rebound == [True]
+    finally:
+        win._force_closing = True
+        output.force_close()
+        win.close()
+        _pump(0.1)
+
+
+def test_wayland_span_warning_omits_x11_suggestion(qt_app, monkeypatch):
+    from engine.device_manager import DeviceManager
+    from PySide6.QtCore import QRect
+
+    class _FakeScreen:
+        def __init__(self, name: str, geo: QRect):
+            self._name = name
+            self._geo = geo
+
+        def name(self) -> str:
+            return self._name
+
+        def geometry(self) -> QRect:
+            return self._geo
+
+    ext1 = _FakeScreen("HDMI-A-1", QRect(1920, 0, 1920, 1080))
+    ext2 = _FakeScreen("HDMI-A-2", QRect(3840, 0, 1920, 1080))
+    mgr = DeviceManager.__new__(DeviceManager)
+    monkeypatch.setattr(mgr, "get_external_screens", lambda: [ext1, ext2])
+    monkeypatch.setattr(qt_app, "platformName", lambda: "wayland")
+
+    msg = mgr.span_warning()
+    assert msg is not None
+    assert "X11" not in msg
+    assert "due uscite indipendenti" in msg

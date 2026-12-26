@@ -115,8 +115,12 @@ class OscServer(QObject):
         self._port = port
         self._socket = QUdpSocket(self)
 
-        # Bind to all IPv4 interfaces
-        ok = self._socket.bind(QHostAddress.SpecialAddress.AnyIPv4, self._port)
+        # Bind to all IPv4 interfaces exclusively (prevents duplicate binds / hijacking on Windows)
+        ok = self._socket.bind(
+            QHostAddress.SpecialAddress.AnyIPv4,
+            self._port,
+            QUdpSocket.BindFlag.DontShareAddress,
+        )
         if not ok:
             logger.error("[OSC] Could not bind UDP socket to port %d", self._port)
             self._socket.deleteLater()
@@ -352,7 +356,7 @@ class OscServer(QObject):
             host = QHostAddress(ip)
             sent = self._socket.writeDatagram(data, host, port)
             return sent > 0
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - feedback OSC non fatale
             logger.error("[OSC] Error sending feedback to %s:%d: %s", ip, port, exc)
             return False
 
