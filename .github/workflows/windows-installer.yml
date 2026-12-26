@@ -70,8 +70,13 @@ jobs:
           $env:QT_QPA_PLATFORM = "offscreen"
           $env:QSG_RHI_BACKEND = "software"
           $exe = (Resolve-Path "dist\BlindCue\BlindCue.exe").Path
-          & $exe --smoke-test
-          if ($LASTEXITCODE -ne 0) { throw "Frozen BlindCue.exe --smoke-test failed (exit $LASTEXITCODE)" }
+          # BlindCue.exe is a GUI-subsystem binary (console=False in blindcue.spec):
+          # invoking it with "&" would not wait for it and $LASTEXITCODE would be
+          # unreliable. Start-Process -Wait -PassThru gives the real exit code.
+          $proc = Start-Process -FilePath $exe -ArgumentList "--smoke-test" -Wait -PassThru -NoNewWindow
+          if ($null -eq $proc.ExitCode -or $proc.ExitCode -ne 0) {
+            throw "Frozen BlindCue.exe --smoke-test failed (exit $($proc.ExitCode))"
+          }
           Write-Host "[OK] Frozen BlindCue.exe --smoke-test passed"
 
       - uses: actions/upload-artifact@v4

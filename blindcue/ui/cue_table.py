@@ -644,14 +644,20 @@ class CueTableDelegate(QStyledItemDelegate):
             editor.setPlaceholderText("Q-...")
         return editor
 
-    def setEditorData(self, editor: QLineEdit, index) -> None:
+    def setEditorData(self, editor: QWidget, index) -> None:
         """Seed the inline editor with the current cell text."""
+        if not isinstance(editor, QLineEdit):
+            super().setEditorData(editor, index)
+            return
         val = str(index.data(Qt.ItemDataRole.EditRole) or "")
         editor.setText(val)
         editor.selectAll()
 
-    def setModelData(self, editor: QLineEdit, model, index) -> None:
+    def setModelData(self, editor: QWidget, model, index) -> None:
         """Commit the edited text back to the cue table model."""
+        if not isinstance(editor, QLineEdit):
+            super().setModelData(editor, model, index)
+            return
         model.setData(index, editor.text().strip(), Qt.ItemDataRole.EditRole)
 
 
@@ -694,11 +700,15 @@ class CueSequenceTable(QTableWidget):
         self.setColumnWidth(0, 50)
         self.setColumnWidth(1, 52)
 
-        self.horizontalHeaderItem(0).setToolTip("Numero progressivo di posizione in scaletta (doppio click = GO)")
-        self.horizontalHeaderItem(1).setToolTip("Richiamo copione Q (doppio click per modificare)")
-        self.horizontalHeaderItem(2).setToolTip(
-            "Nome personalizzato scena / file (doppio click per rinominare; Ctrl/Shift+Click per selezione multipla)"
+        header_tips = (
+            "Numero progressivo di posizione in scaletta (doppio click = GO)",
+            "Richiamo copione Q (doppio click per modificare)",
+            "Nome personalizzato scena / file (doppio click per rinominare; Ctrl/Shift+Click per selezione multipla)",
         )
+        for col, tip in enumerate(header_tips):
+            header_item = self.horizontalHeaderItem(col)
+            if header_item is not None:
+                header_item.setToolTip(tip)
 
         self.setItemDelegate(CueTableDelegate(self))
         self.currentCellChanged.connect(self._on_current_cell_changed)

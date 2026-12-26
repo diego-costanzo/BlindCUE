@@ -94,6 +94,7 @@ blindcue/
 └── ui/                         # Solo presentazione e input
     ├── main_window/            # ★ Pacchetto di mixin (vedi §6)
     ├── output_window.py        # Factory create_output_window() + OutputWindow raster di fallback
+    ├── output_common.py        # Helper condivisi raster/QML: float finiti, maschere superficie (LRU), crop, overlay calibrazione
     ├── output_qml/             # Finestra di scena Qt Quick / RHI GPU Zero-Copy (QQuickView, QML)
     ├── live_show_view.py       # Modalità LIVE: scaletta estesa, GO, PAUSA, PANIC, orologio
     ├── inspector_panel.py      # Ispettore: tempi, geometria, audio, gruppi
@@ -240,9 +241,17 @@ Due dettagli che sembrano minori ma non lo sono:
 
 L'argomento `--output-screen N` forza lo schermo di uscita; `--debug` alza il log a DEBUG. Il default è **INFO**: DEBUG scrive molto e può rallentare il thread grafico.
 
-### Perché `main.py` resta intorno alle 1.300 righe
+L'argomento `--smoke-test` crea `QApplication`, una `QmlOutputWindow` (carica `OutputScene.qml`) e la `MainWindow`, le chiude con `force_close()` ed esce con codice 0, **senza** acquisire `SingleInstance`, senza `SleepInhibitor` e senza entrare in `app.exec()`. Lo usano la CI Windows (direttamente sul binario PyInstaller `dist\BlindCue\BlindCue.exe`, con `QT_QPA_PLATFORM=offscreen` e `QSG_RHI_BACKEND=software`) per verificare che l'eseguibile congelato contenga davvero QML e plugin Qt. Exit code diverso da 0 = pacchetto rotto.
 
-`main.py` **non contiene logica di dominio**: è un modulo di *bootstrap e wiring*. Le sue ~40 funzioni annidate sono callback e slot che devono condividere lo stesso stato di regia (`live_players`, `output_win`, `output_win_b`, `scheduler`, `active_live_cues`, `layer_fire_gen`, `live_durations`, `live_positions`, `live_image_envelopes`).
+### `wire_live_controller()`: il cablaggio live testabile
+
+Tutta la regia live (GO → scheduler, pre/post-delay, auto-follow, action cue, pausa globale, cambio modalità di uscita, recovery errori dei player, shutdown) vive nella funzione di modulo `wire_live_controller(...)` in `main.py`. `main()` la chiama dopo aver creato finestre, player e manager, passando gli oggetti per parola chiave (`main_win`, `output_win`, `output_win_b`, `live_players`, `test_player`, `device_mgr`, `remote_mgr`, `countdown_ctrl`, `countdown_sfx`, opzionali `scheduler`, `sleep_inhibitor`, `app`, `signal_timer`).
+
+Il motivo è la testabilità: `tests/test_main_live_wiring.py` la invoca headless con `LivePlayer` finti e finestre offscreen, senza `app.exec()`, `SingleInstance` o `SleepInhibitor`. Prima dell'estrazione queste ~1.800 righe non venivano mai eseguite da `pytest` (copertura `main.py` 9,3%).
+
+### Perché le closure di regia restano in `main.py`
+
+`main.py` **non contiene logica di dominio**: è un modulo di *bootstrap e wiring*. Le sue ~40 funzioni annidate dentro `wire_live_controller()` sono callback e slot che devono condividere lo stesso stato di regia (`live_players`, `output_win`, `output_win_b`, `scheduler`, `active_live_cues`, `layer_fire_gen`, `live_durations`, `live_positions`, `live_image_envelopes`).
 
 Estrarre quelle closure in moduli separati richiederebbe, per ogni chiamata, 10+ parametri oppure un oggetto di contesto condiviso: più righe totali, più accoppiamento e un rischio maggiore di regressione in live. Ogni logica che può essere testata senza Qt è già stata spostata in `engine/show_engine.py`; ogni logica di interfaccia è nei 22 mixin del pacchetto `ui/main_window/`.
 
@@ -502,6 +511,13 @@ pytest -q tests/test_show_engine_pure.py          # motore puro, millisecondi
 | `test_live_robustness.py` | Stress / caos | OSC sotto carico, input fuzz, file corrotti, zombie FFmpeg, archivio portatile |
 | `test_live_integration.py` | Integrazione | RemoteManager, segnali, cache stato, autosave, boot headless |
 | `test_audit_regressions.py` | Regressioni audit | Zero shortcut duplicati, fallback cancellabile, lock LIVE, deck idle, SSE/OSC, sleep inhibitor, confine `engine ↛ ui` |
+| `test_main_live_wiring.py` | Regia live headless | `wire_live_controller()`: pre/post-delay, auto-follow, action cue, pausa globale, `dual`→`single`, recovery errori, shutdown idempotente |
+| `test_output_backend_parity.py` | Parità backend | Stesso comportamento `raster`/`qml`: maschere, quad, Layer 0, crossfade, dual, hot-plug, Wayland |
+| `test_services_coverage.py` | Servizi di rete | Porte esclusive (Windows), riavvio Web Remote, `RemoteManager`, `SingleInstance`, feedback OSC |
+| `test_chaos_fault_injection.py` | Guasti simulati | File spariti, `ENOSPC`/`EACCES`, FFmpeg assente/lento, porte occupate, hot-plug |
+| `test_security_active.py` | Sicurezza attiva | XSS, DoS HTTP, traversal/symlink, rate-limit |
+| `test_fuzz_invariants.py` | Fuzzing a seed fisso | Invarianti di stato su sequenze casuali, parser JSON/OSC ostili |
+| `test_leak_soak_headless.py` | Soak / leak | 100 cicli GO→PANIC e 20 apri/chiudi progetto senza crescita di timer, thread, FD |
 
 ### Come scrivere un test
 

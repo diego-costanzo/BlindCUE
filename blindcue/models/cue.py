@@ -327,6 +327,13 @@ def _safe_float(
     return num
 
 
+def _as_sequence(value: object) -> list[Any] | tuple[Any, ...]:
+    """Return *value* if it is a list/tuple, otherwise an empty tuple."""
+    if isinstance(value, (list, tuple)):
+        return value
+    return ()
+
+
 def _safe_int(
     value: object,
     default: int,
@@ -338,7 +345,7 @@ def _safe_int(
     if value is None or isinstance(value, bool):
         return default
     try:
-        num = int(value)  # type: ignore[arg-type]
+        num = int(value)  # type: ignore[arg-type, call-overload]
     except (TypeError, ValueError, OverflowError):
         return default
     if min_val is not None:
@@ -820,11 +827,7 @@ class Cue:
             image_timeline_sec=_safe_float(data.get("image_timeline_sec", 10.0), 10.0, min_val=1.0),
             sections=[
                 CueSection.from_dict(raw)
-                for raw in (
-                    data.get("sections")
-                    if isinstance(data.get("sections"), (list, tuple))
-                    else ()
-                )
+                for raw in _as_sequence(data.get("sections"))
                 if isinstance(raw, dict)
             ],
             normalize_audio=bool(data.get("normalize_audio", False)),

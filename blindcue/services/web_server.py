@@ -2566,12 +2566,29 @@ class _ThreadingHttpServer(http.server.ThreadingHTTPServer):
         super().__init__(server_address, RequestHandlerClass)
         self.controller = controller
         self._request_sem = threading.BoundedSemaphore(self.MAX_CONCURRENT_REQUESTS)
+        self._active_sockets_lock = threading.Lock()
+        self._active_sockets: set[socket.socket] = set()
 
     def server_bind(self) -> None:
         """Enforce exclusive port ownership on Windows so duplicate binds fail fast."""
-        if os.name == "nt":
-            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        excl_opt = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if os.name == "nt" and excl_opt is not None:
+            self.socket.setsockopt(socket.SOL_SOCKET, excl_opt, 1)
         super().server_bind()
+
+    def close_active_requests(self) -> None:
+        """Close all accepted client sockets so Windows releases SO_EXCLUSIVEADDRUSE promptly."""
+        with self._active_sockets_lock:
+            sockets = list(self._active_sockets)
+        for sock in sockets:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except OSError:
+                pass
 
     def process_request(self, request, client_address) -> None:
         """Cap concurrent worker threads to prevent LAN floods from exhausting threads/GIL."""
@@ -2599,9 +2616,13 @@ class _ThreadingHttpServer(http.server.ThreadingHTTPServer):
 
     def process_request_thread(self, request, client_address) -> None:
         """Handle a single request on a worker thread and always release the concurrency slot."""
+        with self._active_sockets_lock:
+            self._active_sockets.add(request)
         try:
             super().process_request_thread(request, client_address)
         finally:
+            with self._active_sockets_lock:
+                self._active_sockets.discard(request)
             self._request_sem.release()
 
 
@@ -3083,26 +3104,59 @@ class WebRemoteServer:
 
     def start(self, port: int | None = None) -> bool:
         """Start the threaded HTTP server on the specified port."""
+        was_running = self._httpd is not None
         self.stop()
         if port is not None:
             self.port = port
 
-        try:
-            # Server di controllo remoto progettato per ascolto su rete locale di sala,
-            # protetto da PIN, limite concorrenza e senza CORS '*'.
-            self._httpd = _ThreadingHttpServer(("0.0.0.0", self.port), _BlindCueHttpRequestHandler, controller=self)  # nosec B104
-            self._running = True
-            self._serve_started.clear()
+        # On Windows with SO_EXCLUSIVEADDRUSE, an immediate stop()->start() restart
+        # can transiently hit WSAEACCES/WSAEADDRINUSE while accepted client sockets
+        # finish tearing down. Retry briefly only on restarts; fail fast otherwise.
+        retry_delays = (0.05, 0.10, 0.15) if (was_running and os.name == "nt") else ()
+        attempt = 0
+        while True:
+            try:
+                # Server di controllo remoto progettato per ascolto su rete locale di sala,
+                # protetto da PIN, limite concorrenza e senza CORS '*'.
+                self._httpd = _ThreadingHttpServer(
+                    ("0.0.0.0", self.port),  # nosec B104
+                    _BlindCueHttpRequestHandler,
+                    controller=self,
+                )
+                self._running = True
+                self._serve_started.clear()
 
-            self._thread = threading.Thread(target=self._run_server, daemon=True, name="BlindCue-WebServer")
-            self._thread.start()
-            logger.info("[WEB] Remote Web Server running at http://0.0.0.0:%d (PIN Protected: %s)", self.port, self._pin_required)
-            return True
-        except Exception as exc:  # noqa: BLE001 - avvio server HTTP non fatale per lo show
-            logger.error("[WEB] Could not start HTTP server on port %d: %s", self.port, exc)
-            self._running = False
-            self._httpd = None
-            return False
+                self._thread = threading.Thread(
+                    target=self._run_server, daemon=True, name="BlindCue-WebServer"
+                )
+                self._thread.start()
+                logger.info(
+                    "[WEB] Remote Web Server running at http://0.0.0.0:%d (PIN Protected: %s)",
+                    self.port,
+                    self._pin_required,
+                )
+                return True
+            except OSError as exc:
+                if attempt < len(retry_delays):
+                    delay = retry_delays[attempt]
+                    attempt += 1
+                    logger.debug(
+                        "[WEB] Transient bind error on port %d (%s); retrying in %.2fs",
+                        self.port,
+                        exc,
+                        delay,
+                    )
+                    time.sleep(delay)
+                    continue
+                logger.error("[WEB] Could not start HTTP server on port %d: %s", self.port, exc)
+                self._running = False
+                self._httpd = None
+                return False
+            except Exception as exc:  # noqa: BLE001 - avvio server HTTP non fatale per lo show
+                logger.error("[WEB] Could not start HTTP server on port %d: %s", self.port, exc)
+                self._running = False
+                self._httpd = None
+                return False
 
     def _run_server(self) -> None:
         if not self._httpd:
@@ -3119,6 +3173,11 @@ class WebRemoteServer:
         # Wake and terminate active SSE streams first so handler threads exit promptly
         self._close_all_sse_clients()
         if self._httpd:
+            # Close accepted client sockets so Windows releases exclusive port ownership promptly
+            try:
+                self._httpd.close_active_requests()
+            except Exception:
+                logger.debug("[WEB] Error closing active client sockets", exc_info=True)
             if (self._thread is not None
                     and threading.current_thread() is not self._thread):
                 # shutdown() deadlocks unless serve_forever() is already running

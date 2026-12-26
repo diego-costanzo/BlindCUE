@@ -61,8 +61,8 @@ below are implemented and tested, but the project is young.
 programming and verified on real hardware. It is not a commercial product with
 guaranteed support: it is an open-source project born from a real show.
 
-**How tested.** Every release passes about 230 automated checks on Linux:
-150 `pytest` tests plus five harnesses (functional, sections, live groups,
+**How tested.** Every release passes over 700 automated checks on Linux:
+more than 630 `pytest` tests plus five harnesses (functional, sections, live groups,
 integration, mixin fuzz) that drive the real application with real media. See
 [docs/TEST_FINDINGS.md](docs/TEST_FINDINGS.md) and
 [docs/AUDIT_LOGBOOK.md](docs/AUDIT_LOGBOOK.md).
@@ -178,12 +178,12 @@ strumenti di intelligenza artificiale (pair programming), poi verificato a mano
 su hardware reale. Non è un prodotto commerciale con supporto garantito: è un
 progetto open source che nasce dal bisogno concreto di uno spettacolo dal vivo.
 
-**Quanto è testato.** Ogni rilascio passa circa 230 verifiche automatiche su
+**Quanto è testato.** Ogni rilascio passa oltre 700 verifiche automatiche su
 Linux:
 
 | Verifica | Casi | Copre |
 |---|---|---|
-| `pytest tests/` | 150 | Macchina a stati, sezioni, envelope, persistenza, robustezza, integrazione, regressioni audit |
+| `pytest tests/` | 630+ | Macchina a stati, sezioni, envelope, persistenza, robustezza, integrazione, regressioni audit, sicurezza, fuzzing, parità backend |
 | suite funzionale | 49 | Rendering pixel-level, media reali, logica, gruppi, persistenza, doppia uscita |
 | sezioni live | 11 | Sezioni, skip, vamp, salti su playback audio e video reale |
 | gruppi live | 6 | STEP, SEQUENCE, SIMULTANEOUS, LOOP, RANDOM su media veri |
@@ -459,11 +459,14 @@ Dettaglio dei moduli, flusso dati e guida all'estensione: **[docs/ARCHITECTURE.m
 La suite gira **headless** (backend Qt `offscreen`) e non richiede un display:
 
 ```bash
-# Tutta la suite (150 test)
+# Tutta la suite (oltre 630 test)
 QT_QPA_PLATFORM=offscreen pytest -q tests/
 
 # Solo la macchina a stati dello show (nessuna dipendenza Qt, millisecondi)
 pytest -q tests/test_show_engine_pure.py
+
+# Smoke test rapido dell'applicazione (usato anche dalla CI sul binario Windows congelato)
+QT_QPA_PLATFORM=offscreen QSG_RHI_BACKEND=software python blindcue/main.py --smoke-test
 
 # Backend di uscita (opzionale, default: auto = Qt Quick / RHI GPU su display reali, raster in offscreen)
 BLINDCUE_OUTPUT_BACKEND=raster ./run.sh   # forza il backend raster legacy in caso di problemi driver GPU

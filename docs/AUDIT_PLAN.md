@@ -350,7 +350,7 @@ Lotti metodologici progettati per far emergere race condition, leak, crash su in
 
 ---
 
-### [x] Lotto 18 — Soak Test, Leak Check, Benchmark e Collaudo Reale Wayland
+### [x] Lotto 18 — Soak Test Headless, Leak Check e Benchmark *(collaudo manuale Wayland tracciato in `AUDIT_PLAN_V2.md`)*
 - **Modello consigliato**: **Helium (Low)** *(esecuzione locale; **Helium Medium** solo per analizzare report/anomalie)*
 - **Strumenti già presenti nel repository**:
   - `tools/stress_monitor.py` (campionamento RAM/FD/thread + log `ERROR`/`WARNING`/`Traceback`)

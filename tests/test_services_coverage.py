@@ -74,6 +74,68 @@ def test_web_server_start_returns_false_when_port_is_busy():
         assert srv.is_running() is False
 
 
+def test_threading_http_server_closes_active_client_sockets_on_stop():
+    """close_active_requests() shuts down and closes tracked client sockets."""
+    srv = object.__new__(_ThreadingHttpServer)
+    srv._active_sockets_lock = ws_mod.threading.Lock()
+    sock1 = MagicMock()
+    sock2 = MagicMock()
+    sock2.shutdown.side_effect = OSError("already closed")
+    srv._active_sockets = {sock1, sock2}
+
+    _ThreadingHttpServer.close_active_requests(srv)
+
+    sock1.shutdown.assert_called_once_with(socket.SHUT_RDWR)
+    sock1.close.assert_called_once()
+    sock2.shutdown.assert_called_once_with(socket.SHUT_RDWR)
+    sock2.close.assert_called_once()
+
+
+def test_web_server_restart_retries_transient_windows_rebind(monkeypatch):
+    """On Windows, stop()->start() retries transient bind OSError, while fresh start fails fast."""
+    monkeypatch.setattr(ws_mod.os, "name", "nt")
+    sleeps: list[float] = []
+    monkeypatch.setattr(ws_mod.time, "sleep", lambda sec: sleeps.append(sec))
+
+    calls = 0
+
+    class _FakeHttpd:
+        def __init__(self, *_args, **_kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise OSError("transient WSAEACCES")
+
+        def serve_forever(self):
+            return None
+
+        def shutdown(self):
+            return None
+
+        def server_close(self):
+            return None
+
+        def close_active_requests(self):
+            return None
+
+    monkeypatch.setattr(ws_mod, "_ThreadingHttpServer", _FakeHttpd)
+
+    # 1) Fresh start (was_running=False) fails immediately with no retry
+    fresh = WebRemoteServer(port=18080)
+    assert fresh.start(18080) is False
+    assert calls == 1
+    assert sleeps == []
+
+    # 2) Restart (was_running=True) retries once and succeeds
+    calls = 0
+    restarting = WebRemoteServer(port=18080)
+    restarting._httpd = MagicMock()  # simulate previously active server
+    assert restarting.start(18080) is True
+    assert calls == 2
+    assert sleeps == [0.05]
+    restarting.stop()
+
+
 def test_osc_server_binds_with_dont_share_address_and_sends_feedback(monkeypatch):
     """OscServer.start uses DontShareAddress and send_feedback delivers OSC datagrams."""
     recorded_flags: list[object] = []

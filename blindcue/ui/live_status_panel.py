@@ -396,11 +396,11 @@ class _LiveLayerBar(QWidget):
         if self._phase in ("PRE", "POST"):
             span = max(0.01, self._end_sec)
             progress = min(1.0, max(0.0, self._pos_sec / span))
-            remaining = max(0.0, span - self._pos_sec)
+            phase_remaining = max(0.0, span - self._pos_sec)
             prefix = "⏳ PRE" if self._phase == "PRE" else "⏱ POST"
             left_str = f"{prefix} {_fmt_mmss(self._pos_sec)}"
-            right_str = f"-{_fmt_mmss(remaining)}"
-            return True, progress, left_str, right_str, remaining
+            right_str = f"-{_fmt_mmss(phase_remaining)}"
+            return True, progress, left_str, right_str, phase_remaining
 
         is_timed = (self._media_type in (MediaType.AUDIO, MediaType.VIDEO)) or (
             self._media_type == MediaType.IMAGE and self._end_sec > self._start_sec
