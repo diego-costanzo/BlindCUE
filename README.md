@@ -54,7 +54,7 @@ not cover:
 
 ## Project status
 
-**Ready to use, still evolving.** The current version is `0.1.x`: the features
+**Ready to use, still evolving.** The current version is `0.2.x`: the features
 below are implemented and tested, but the project is young.
 
 **How it is built.** BlindCUE is developed by Diego Costanzo with AI pair
@@ -75,8 +75,9 @@ computer, projector and files — that applies to any live software.
 
 ## Highlights
 
-- Separate **director console** and **stage output**; three projection layers, six with two independent projectors.
-- **Cue list** for video, audio, images and groups (scenes) with pre/post-delay, fades and auto-follow.
+- Separate **director console** and **stage output**; three projection layers, six with two independent projectors, powered by a **Qt Quick / RHI GPU output backend** (with `BLINDCUE_OUTPUT_BACKEND=raster` fallback).
+- **Cue list** for video, audio, images, **text overlays** and groups (scenes) with pre/post-delay, fades and auto-follow.
+- **Live Timer & Countdown (`⏱ Timer`)**: system clock, countdown and stopwatch overlays with 5 styles, 9-zone placement, 10-second climax, optional synthesized SFX and automatic trigger at zero.
 - Groups in five modes: **simultaneous, sequential, step, random, loop**.
 - **Sections** (A/B/C…) with N-time loops or infinite vamp, jump and skip.
 - **Envelopes** for volume and opacity with keyframes and log/S-curve fades.
@@ -84,7 +85,8 @@ computer, projector and files — that applies to any live software.
 - **Media optimisation**: automatic scaled decoding of high-resolution photos in memory (no lag on first GO) plus an optional non-destructive **Optimise Show Media (Full HD / 2K)** tool that saves lightweight copies in `<show>_media/optimized/` without touching originals (1-click restore).
 - **Projection mapping**: automatic projector detection, span, dual independent outputs, surfaces, masks, keystone.
 - **LAN remote**: mobile-first web remote (QR + PIN), director monitor, native OSC server.
-- **Failsafes**: atomic saves, autosave + crash recovery (including surfaces), OS sleep/screensaver inhibition, global pause, panic, 40-step undo/redo, dedicated CPU budget.
+- **Accessibility & languages**: UI and built-in manual (`F1`) in **English, Italian and Polish**, selectable themes, optional **operator earcons** (subtle audio cues on GO/STOP/PAUSE).
+- **Failsafes**: atomic saves, autosave + crash recovery (including surfaces), OS sleep/screensaver inhibition, global pause, **Fade All (`Shift+Esc`)**, **forced GO (`Ctrl+Space`)**, panic, 40-step undo/redo, dedicated CPU budget.
 
 ## Install
 
@@ -111,7 +113,7 @@ uninstall).
 3. Drop audio/video/image files into the **Drop Zone**, or build cues from the cue list.
 4. Tune **pre-delay, fade, volume, layer and surface** in the inspector.
 5. Press **`F5`** to enter **LIVE mode**.
-6. **`SPACE`** for GO. **`Ctrl+B`** for blackout. **`ESC ×2`** (double tap within 0.6s) for Panic (or instant click on the PANIC button).
+6. **`SPACE`** for GO (`Ctrl+Space` forced GO). **`Shift+Esc`** for Fade All (1s). **`Ctrl+B`** for blackout. **`ESC ×2`** (double tap within 0.6s) for Panic (or instant click on the PANIC button). Press **`F1`** anytime for the built-in user manual.
 
 ---
 
@@ -132,6 +134,7 @@ italiano qui sotto.
 - [Requisiti](#requisiti)
 - [Installazione](#installazione)
 - [Avvio rapido](#avvio-rapido)
+- [Esempi rapidi d'uso](#esempi-rapidi-duso)
 - [Scorciatoie essenziali](#scorciatoie-essenziali)
 - [Struttura del progetto](#struttura-del-progetto)
 - [Test](#test)
@@ -169,7 +172,7 @@ BlindCue vuole essere l'alternativa che mancava:
 
 ## Stato del progetto
 
-**Pronto per l'uso, in evoluzione.** La versione attuale è la `0.1.x`: le funzioni
+**Pronto per l'uso, in evoluzione.** La versione attuale è la `0.2.x`: le funzioni
 descritte qui sotto sono implementate e collaudate, ma il progetto è giovane e
 continua a cambiare.
 
@@ -382,7 +385,14 @@ python blindcue/main.py
 3. Trascina file audio/video/immagini nella **Drop Zone**, oppure crea cue dalla scaletta.
 4. Regola **Pre-Delay**, **fade**, **volume**, layer e superficie nell'ispettore.
 5. Premi **`F5`** per entrare in **Modalità LIVE**.
-6. **`SPAZIO`** per il GO. **`Ctrl+B`** per il blackout. **`ESC ×2`** (entro 0,6 s) per il Panic da tastiera.
+6. **`SPAZIO`** per il GO (`Ctrl+Spazio` per GO forzato). **`Shift+Esc`** per la dissolvenza totale (1 s). **`Ctrl+B`** per il blackout. **`ESC ×2`** (entro 0,6 s) per il Panic da tastiera. Premi **`F1`** in qualsiasi momento per aprire il manuale utente integrato.
+
+## Esempi rapidi d'uso
+
+- **Teatro (inizio atto):** imposta la locandina come **Layer 0 (Tappo)**. Crea un **Gruppo simultaneo** con una musica di apertura (Audio) e una scritta *"Atto I"* (Testo su Layer 3). In modalità LIVE basta un solo `SPAZIO` per far partire entrambi insieme.
+- **Cambio immagine senza nero:** metti due foto consecutive sullo stesso layer (es. Layer 2) con fade di 2 s: il **doppio deck A/B** incrocia automaticamente l'uscita della prima con l'ingresso della seconda.
+- **Conferenza / Evento:** apri **`⏱ Timer`**, scegli **Conto alla rovescia** (es. 15 min) e assegnalo a uno schermo di servizio (**Uscita B**). Puoi mettere in pausa o aggiungere `+30 s` in diretta senza toccare la proiezione principale.
+- **Imprevisto in sala:** usa `Ctrl+B` per un blackout morbido a fine scena, `Shift+Esc` per sfumare tutto in 1 s (`Fade All`), oppure `ESC ×2` per tagliare tutto a 0 ms (**Panic**).
 
 ### Salvare uno show: collegamenti o archivio portatile
 
@@ -407,12 +417,16 @@ eventuali media mancanti.
 | Tasto | Azione |
 |---|---|
 | `SPAZIO` | GO — esegue la cue in standby |
+| `Ctrl+Spazio` | GO forzato (ignora eventuale cue esclusiva attiva) |
+| `Shift+Esc` | Dissolvenza totale (Fade All, 1 s) |
 | `ESC ×2` / `ESC` | PANIC in LIVE (doppia pressione entro 0,6 s) / stop anteprima in Progetto |
 | `Ctrl+B` | Blackout verso il tappo di sicurezza |
+| `F1` | Apri il manuale utente integrato |
 | `F5` / `Ctrl+L` | Entra/esci dalla Modalità LIVE |
 | `F7` | Studio superfici di proiezione e video mapping |
 | `Shift+F7` | Mostra/nascondi guide di calibrazione sul proiettore |
 | `F8` | Controllo remoto LAN (Web e OSC) |
+| `F11` | Finestra di uscita a schermo intero (con singolo monitor) |
 | `Ctrl+G` | Raggruppa le cue selezionate in una scena |
 | `Ctrl+Shift+G` | Estrai la cue selezionata dal gruppo |
 | `Del` / `Backspace` | Elimina cue selezionate |
@@ -431,14 +445,17 @@ Il riferimento completo è nel [Manuale Utente](docs/MANUAL.md#scorciatoie).
 BlindCUE/
 ├── blindcue/
 │   ├── main.py              # Entry point, bootstrap, wiring dei player
+│   ├── version.py           # Nome e versione dell'app (unica fonte di verità)
 │   ├── assets/              # Logo usato dal programma (Layer 0 e icona finestra)
+│   ├── help/                # Manuali HTML integrati generati da docs/manual/
 │   ├── models/              # Cue, superfici di proiezione, persistenza
 │   ├── engine/              # Player live, scheduler, envelope, loudness, show engine
 │   ├── services/            # Web Remote (HTTP+SSE), OSC, QR, coordinamento remoto
 │   └── ui/                  # Widget Qt; il pacchetto main_window/ è suddiviso in mixin
 ├── tests/                   # Suite headless: robustezza, integrazione, show engine
-├── docs/                    # ARCHITECTURE.md, MANUAL.md, TEST_FINDINGS.md, AUDIT_LOGBOOK.md
-├── immagini di progetto/    # Screenshot per questo README
+├── docs/                    # ARCHITECTURE.md, MANUAL.md, manual/, screenshots/, report
+├── tools/                   # build_manual.py, benchmark e script di supporto
+├── packaging/               # Script di pacchettizzazione (Windows installer)
 ├── setup.py                 # installer universale: rileva l'OS e apre la GUI
 ├── uninstall.py             # disinstallazione guidata: rimuove tutto, senza tracce
 ├── setup/

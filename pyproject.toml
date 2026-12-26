@@ -1,6 +1,6 @@
 [project]
 name = "blindcue"
-version = "0.1.0"
+version = "0.2.0"
 description = "Minimal failsafe audio/video cue player for live theatre"
 readme = "README.md"
 license = {text = "MIT"}

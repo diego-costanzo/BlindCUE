@@ -54,6 +54,16 @@ Il pubblico vede soltanto l'uscita. Qualsiasi cosa accada sul monitor di regia r
 
 Nel sistema operativo imposta sempre **"Estendi schermo"** (desktop esteso). **Mai "Duplica"**: in duplicazione la regia e il pubblico vedono la stessa cosa, e lo spettacolo mostra l'interfaccia.
 
+### Un esempio concreto per capire subito come funziona
+
+Immagina di dover gestire una breve **serata di teatro**:
+1. **Prima dell'inizio** → il proiettore mostra la locandina (**Layer 0 / Tappo**). Il pubblico non vede mai il desktop.
+2. **Cue 1 (Gruppo "Apertura")** → premi `SPAZIO` (GO): parte una musica di sottofondo (**Audio**) e contemporaneamente si accende un titolo su **Layer 3** (*"Atto I — Il Bosco"*).
+3. **Cue 2 (Video sfondo)** → premi `SPAZIO`: il video parte su **Layer 1** mentre la musica continua.
+4. **Cue 3 (Fine scena)** → premi `Ctrl+B` (**Blackout**): tutto sfuma dolcemente fino alla locandina. Se invece succede un imprevisto grave (es. file sbagliato o microfono aperto), premi `ESC ×2` (**Panic**): taglio immediato a 0 ms.
+
+> **In breve:** la **scaletta** è il copione tecnico; ogni **cue** è un singolo passo (un suono, un video, una foto, un testo o un gruppo); il **Layer** è il "foglio trasparente" su cui quel contenuto viene appoggiato (Layer 1 sotto, Layer 2 in mezzo, Layer 3 sopra).
+
 ---
 
 ## 2. Installazione e primo avvio
@@ -742,6 +752,8 @@ Fino a **40 passaggi**, con `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`. Anche le opera
 | Tasto | Azione |
 |---|---|
 | `SPAZIO` | GO — esegue la cue in standby |
+| `Ctrl+Spazio` | GO forzato — ignora eventuale cue esclusiva attiva |
+| `Shift+Esc` | Dissolvenza totale (Fade All, 1 s) |
 | `ESC ×2` / `ESC` | PANIC in LIVE (doppia pressione entro 0,6 s); stop anteprima in Progetto |
 | `Ctrl+B` | Blackout verso il tappo |
 | `F5` / `Ctrl+L` | Entra/esci dalla Modalità LIVE |
@@ -773,9 +785,11 @@ Fino a **40 passaggi**, con `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`. Anche le opera
 
 | Tasto | Azione |
 |---|---|
+| `F1` | Apri il manuale utente integrato (IT / EN / PL) |
 | `F7` | Studio superfici di proiezione e mapping |
 | `Shift+F7` | Guide di calibrazione sul proiettore |
 | `F8` | Controllo remoto LAN (Web e OSC) |
+| `F11` | Finestra di uscita a schermo intero (con un solo monitor) |
 
 ---
 
@@ -788,7 +802,13 @@ Fino a **40 passaggi**, con `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`. Anche le opera
 | Scena finita, serve buio concordato | `Ctrl+B` | Dissolvenza morbida verso il tappo |
 | Guasto o emergenza reale | `ESC ×2` (o click su **PANIC**) | Taglio a 0 ms, nero assoluto |
 
-**Differenza fondamentale**: il **Blackout** dissolve; il **Panic** taglia. Il primo è parte dello spettacolo, il secondo è un'emergenza.
+| **Differenza fondamentale** | **Quando usarla** | **Esempio pratico** |
+|---|---|---|
+| **Blackout** (`Ctrl+B`) | Dissolve dolcemente verso il tappo | Cambio atto concordato a fine scena |
+| **Fade All** (`Shift+Esc`) | Sfuma tutto in 1 secondo e si ferma | L'applauso copre il finale e vuoi uscire morbido |
+| **Panic** (`ESC ×2` o pulsante rosso) | Taglio istantaneo a 0 ms, nero assoluto | Parte per errore la cue sbagliata o scoppia un problema tecnico |
+
+Il primo è parte dello spettacolo, il secondo è un'uscita pulita d'emergenza, il terzo è il freno di sicurezza.
 
 ---
 
@@ -846,12 +866,23 @@ Il log è la prima cosa da guardare dopo un blocco o un comportamento anomalo: c
 - **Causa**: FFmpeg non installato.
 - **Soluzione**: rilancia l'installer (lo installa), oppure installa `ffmpeg` e riavvia. All'avvio BlindCue scrive un avviso esplicito nel log.
 
-### Il video scatta durante lo spettacolo
+### Il video scatta o mostra schermata nera (fallback backend GPU/raster)
 
 - Verifica di non avere analisi pesanti in corso (waveform/loudness).
 - Passa al profilo **Eco** o **Standard**.
 - Controlla che il driver GPU sia aggiornato: su Linux serve VA-API.
 - Chiudi browser e applicazioni pesanti sul computer di regia.
+- Se il driver GPU del computer ha problemi con il backend predefinito **Qt Quick / RHI**, avvia BlindCue forzando il backend software/raster legacy:
+  ```bash
+  BLINDCUE_OUTPUT_BACKEND=raster ./run.sh
+  ```
+
+### Lingua interfaccia, temi e accessibilità regia
+
+- **Lingua**: dal menu **View → Lingua / Language / Język** puoi scegliere tra **Italiano**, **English** e **Polski** (applicata al riavvio successivo).
+- **Temi**: dal menu **View → Tema Interfaccia** puoi scegliere tra i temi disponibili (inclusa un'opzione ad alto contrasto).
+- **Segnali acustici operatore (Earcons)**: attivabili da **View → Segnali Acustici Operatore** per ricevere un discreto segnale sonoro a ogni GO, STOP e PAUSA (utile anche per operatori non vedenti o quando si guarda il palco).
+- **Blocco layout**: **View → Blocca Larghezza Pannelli** impedisce spostamenti accidentali dei divisori durante lo spettacolo.
 
 ### Ho perso le modifiche per un crash
 
