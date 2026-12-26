@@ -8,10 +8,10 @@ so malformed or truncated UDP datagrams never raise uncaught exceptions.
 from __future__ import annotations
 
 import math
+import struct
 from typing import Any
 
 from pythonosc.osc_bundle import OscBundle
-from pythonosc.osc_bundle import ParseError as OscBundleParseError
 from pythonosc.osc_message import OscMessage
 from pythonosc.osc_message import ParseError as OscMessageParseError
 from pythonosc.osc_message_builder import BuildError, OscMessageBuilder
@@ -19,16 +19,29 @@ from pythonosc.parsing import osc_types
 
 _MAX_BUNDLE_DEPTH = 8
 _MAX_BUNDLE_MESSAGES = 64
+_MAX_PARAM_DEPTH = 16
+_OSC_PARSE_ERRORS = (
+    OscMessageParseError,
+    ValueError,
+    TypeError,
+    IndexError,
+    OverflowError,
+    UnicodeDecodeError,
+    RecursionError,
+    struct.error,
+)
 
 
-def _normalize_params(params: list[Any]) -> list[Any]:
+def _normalize_params(params: list[Any], _depth: int = 0) -> list[Any]:
     """Normalize parsed OSC arguments while preserving floats (including NaN/Inf for caller checks)."""
+    if _depth > _MAX_PARAM_DEPTH:
+        return []
     out: list[Any] = []
     for p in params:
         if isinstance(p, float):
             out.append(round(p, 4) if math.isfinite(p) else p)
         elif isinstance(p, list):
-            out.append(_normalize_params(p))
+            out.append(_normalize_params(p, _depth + 1))
         else:
             out.append(p)
     return out
@@ -57,7 +70,7 @@ def build_osc_message(address: str, *args: Any) -> bytes:
             builder.add_arg(str(arg), builder.ARG_TYPE_STRING)
     try:
         return builder.build().dgram
-    except (BuildError, ValueError, TypeError):
+    except (BuildError, ValueError, TypeError, OverflowError, struct.error):
         return b""
 
 
@@ -74,29 +87,48 @@ def parse_osc_datagram(data: bytes) -> list[tuple[str, list[Any]]]:
 
     messages: list[tuple[str, list[Any]]] = []
 
-    def _collect_message(msg: OscMessage) -> None:
-        if len(messages) >= _MAX_BUNDLE_MESSAGES:
-            return
-        addr = msg.address
-        if isinstance(addr, str) and addr.startswith("/") and addr.isascii():
-            messages.append((addr, _normalize_params(list(msg.params))))
-
-    def _collect_bundle(bundle: OscBundle, depth: int = 0) -> None:
-        if depth > _MAX_BUNDLE_DEPTH or len(messages) >= _MAX_BUNDLE_MESSAGES:
-            return
-        for item in bundle:
-            if len(messages) >= _MAX_BUNDLE_MESSAGES:
-                break
-            if isinstance(item, OscMessage):
-                _collect_message(item)
-            elif isinstance(item, OscBundle):
-                _collect_bundle(item, depth + 1)
+    def _collect_message_bytes(msg_bytes: bytes) -> bool:
+        if len(messages) >= _MAX_BUNDLE_MESSAGES or not OscMessage.dgram_is_message(msg_bytes):
+            return False
+        try:
+            msg = OscMessage(msg_bytes)
+            addr = msg.address
+            if isinstance(addr, str) and addr.startswith("/") and addr.isascii():
+                messages.append((addr, _normalize_params(list(msg.params))))
+                return True
+        except _OSC_PARSE_ERRORS:
+            return False
+        return False
 
     if OscBundle.dgram_is_bundle(raw):
-        try:
-            _collect_bundle(OscBundle(raw))
-        except (OscBundleParseError, OscMessageParseError, ValueError, TypeError, IndexError):
-            return []
+        # Parse #bundle containers iteratively with an explicit stack so hostile
+        # deeply-nested UDP bundles can never trigger RecursionError.
+        stack: list[tuple[bytes, int]] = [(raw, 0)]
+        while stack and len(messages) < _MAX_BUNDLE_MESSAGES:
+            buf, depth = stack.pop()
+            if depth > _MAX_BUNDLE_DEPTH or len(buf) < 16 or not buf.startswith(b"#bundle\x00"):
+                continue
+            offset = 16  # 8-byte "#bundle\0" + 8-byte OSC timetag
+            children: list[bytes] = []
+            while offset + 4 <= len(buf):
+                elem_size = struct.unpack_from(">i", buf, offset)[0]
+                offset += 4
+                if elem_size <= 0 or offset + elem_size > len(buf):
+                    # Truncated or invalid bundle element: reject whole bundle
+                    return []
+                children.append(buf[offset:offset + elem_size])
+                offset += elem_size
+            # Push in reverse so left-to-right message order is preserved
+            for elem in reversed(children):
+                if OscBundle.dgram_is_bundle(elem):
+                    if depth + 1 <= _MAX_BUNDLE_DEPTH:
+                        stack.append((elem, depth + 1))
+                elif OscMessage.dgram_is_message(elem):
+                    stack.append((elem, -1))
+            # Drain queued leaf messages immediately in order
+            while stack and stack[-1][1] == -1 and len(messages) < _MAX_BUNDLE_MESSAGES:
+                leaf, _ = stack.pop()
+                _collect_message_bytes(leaf)
         return messages
 
     if not OscMessage.dgram_is_message(raw):
@@ -108,15 +140,18 @@ def parse_osc_datagram(data: bytes) -> list[tuple[str, list[Any]]]:
         candidate = raw + b"\x00" * (4 - (len(raw) % 4))
 
     try:
-        _collect_message(OscMessage(candidate))
+        msg = OscMessage(candidate)
+        addr = msg.address
+        if isinstance(addr, str) and addr.startswith("/") and addr.isascii():
+            messages.append((addr, _normalize_params(list(msg.params))))
         return messages
-    except (OscMessageParseError, ValueError, TypeError, IndexError):
+    except _OSC_PARSE_ERRORS:
         # If the OSC address itself is valid and null-terminated, recover (address, []) safely
         if b"\x00" not in raw:
             return []
         try:
             addr, _ = osc_types.get_string(candidate, 0)
-        except (osc_types.ParseError, ValueError, TypeError, IndexError):
+        except (osc_types.ParseError, ValueError, TypeError, IndexError, UnicodeDecodeError):
             return []
         if isinstance(addr, str) and addr.startswith("/") and addr.isascii():
             return [(addr, [])]

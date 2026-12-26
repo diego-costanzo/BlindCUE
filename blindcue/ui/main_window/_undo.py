@@ -75,10 +75,23 @@ class _UndoRedoMixin:
             prev_file = self._cues[prev_row].file_path if 0 <= prev_row < len(self._cues) else None
 
             restored: list[Cue] = []
+            seen_live_slots: set[tuple[str, int]] = set()
+            dual_active = bool(getattr(self, "_dual_output_active", False))
             for raw in snapshot.get("cues", []):
                 cue = Cue.from_dict(raw)
                 if cue.cue_id in live_ids:
-                    cue.status = CueStatus.LIVE
+                    if cue.media_type == MediaType.GROUP:
+                        cue.status = CueStatus.LIVE
+                    else:
+                        slot_key = (
+                            resolve_output_target(getattr(cue, "output_target", "A"), dual_active),
+                            cue.layer,
+                        )
+                        if slot_key not in seen_live_slots:
+                            seen_live_slots.add(slot_key)
+                            cue.status = CueStatus.LIVE
+                        else:
+                            cue.status = CueStatus.LOADED
                 elif raw.get("status") == CueStatus.OFFLINE.value:
                     cue.status = CueStatus.OFFLINE
                 else:

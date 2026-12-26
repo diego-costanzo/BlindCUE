@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import math
 import os
+from typing import ClassVar
 
+from models.cue import Cue
 from PySide6.QtCore import QItemSelectionModel, QPointF, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
@@ -19,7 +22,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from models.cue import Cue
 from ui.theme import CLR_ACCENT, CLR_TEXT, CUE_COLOR_PALETTE, get_active_theme
 
 # Custom item roles for Cue Tables (Col 2 stores cue.name in EditRole)
@@ -60,7 +62,7 @@ ROLE_PLAYED = Qt.ItemDataRole.UserRole + 32          # started in this run of th
 
 def paint_live_progress(painter: QPainter, rect: QRect, fraction: float, warn: bool) -> None:
     """Thin played-part bar along the bottom of a cue cell."""
-    if fraction < 0:
+    if not math.isfinite(fraction) or fraction < 0:
         return
     bar = QRect(rect.left() + 2, rect.bottom() - 3, max(0, rect.width() - 4), 3)
     painter.save()
@@ -276,7 +278,7 @@ class CueTableDelegate(QStyledItemDelegate):
       while painting media type badge, elided cue name, layer pill, and LIVE/STANDBY badge.
     """
 
-    _MEDIA_BADGE = {
+    _MEDIA_BADGE: ClassVar[dict[str, tuple[str, QColor, QColor]]] = {
         "VIDEO": ("VID", QColor("#0284c7"), QColor("#e0f2fe")),
         "AUDIO": ("AUD", QColor("#0d9488"), QColor("#ccfbf1")),
         "IMAGE": ("IMG", QColor("#d97706"), QColor("#fef3c7")),
@@ -284,12 +286,12 @@ class CueTableDelegate(QStyledItemDelegate):
         "GROUP": ("GRP", QColor("#6d28d9"), QColor("#ede9fe")),
     }
 
-    def initStyleOption(self, option: QStyleOptionViewItem, index) -> None:  # noqa: N802
+    def initStyleOption(self, option: QStyleOptionViewItem, index) -> None:
         """Attach the custom background brush computed in :meth:`paint`."""
         super().initStyleOption(option, index)
         option.state &= ~QStyle.StateFlag.State_HasFocus
 
-    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:  # noqa: N802
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
         """Draw one cue row: coloured status band, live badge and inline editor."""
         col = index.column()
         opt = QStyleOptionViewItem(option)
@@ -619,12 +621,17 @@ class CueTableDelegate(QStyledItemDelegate):
             painter.restore()
             fraction = index.data(ROLE_LIVE_FRACTION)
             if fraction is not None:
-                paint_live_progress(painter, opt.rect, float(fraction), bool(index.data(ROLE_LIVE_WARN)))
+                try:
+                    frac_f = float(fraction)
+                except (TypeError, ValueError):
+                    frac_f = -1.0
+                if math.isfinite(frac_f) and frac_f >= 0.0:
+                    paint_live_progress(painter, opt.rect, frac_f, bool(index.data(ROLE_LIVE_WARN)))
             return
 
         super().paint(painter, option, index)
 
-    def createEditor(self, parent: QWidget, option: QStyleOptionViewItem, index) -> QLineEdit:  # noqa: N802
+    def createEditor(self, parent: QWidget, option: QStyleOptionViewItem, index) -> QLineEdit:
         """Create the inline editor for the Q and Name columns only."""
         editor = QLineEdit(parent)
         active_t = get_active_theme()
@@ -637,13 +644,13 @@ class CueTableDelegate(QStyledItemDelegate):
             editor.setPlaceholderText("Q-...")
         return editor
 
-    def setEditorData(self, editor: QLineEdit, index) -> None:  # noqa: N802
+    def setEditorData(self, editor: QLineEdit, index) -> None:
         """Seed the inline editor with the current cell text."""
         val = str(index.data(Qt.ItemDataRole.EditRole) or "")
         editor.setText(val)
         editor.selectAll()
 
-    def setModelData(self, editor: QLineEdit, model, index) -> None:  # noqa: N802
+    def setModelData(self, editor: QLineEdit, model, index) -> None:
         """Commit the edited text back to the cue table model."""
         model.setData(index, editor.text().strip(), Qt.ItemDataRole.EditRole)
 
@@ -706,21 +713,34 @@ class CueSequenceTable(QTableWidget):
         mime = event.mimeData()
         if mime is None or not mime.hasUrls():
             return []
-        return [u.toLocalFile() for u in mime.urls() if u.isLocalFile() and os.path.isfile(u.toLocalFile())]
+        seen: set[str] = set()
+        result: list[str] = []
+        for u in mime.urls():
+            if not u.isLocalFile():
+                continue
+            path = u.toLocalFile()
+            if not path or not os.path.isfile(path):
+                continue
+            norm = os.path.normcase(os.path.abspath(path))
+            if norm in seen:
+                continue
+            seen.add(norm)
+            result.append(path)
+        return result
 
-    def dragEnterEvent(self, event) -> None:  # noqa: N802
+    def dragEnterEvent(self, event) -> None:
         if self._dropped_files(event):
             event.acceptProposedAction()
         else:
             event.ignore()
 
-    def dragMoveEvent(self, event) -> None:  # noqa: N802
+    def dragMoveEvent(self, event) -> None:
         if self._dropped_files(event):
             event.acceptProposedAction()
         else:
             event.ignore()
 
-    def dropEvent(self, event) -> None:  # noqa: N802
+    def dropEvent(self, event) -> None:
         paths = self._dropped_files(event)
         if not paths:
             event.ignore()
@@ -769,7 +789,7 @@ class CueSequenceTable(QTableWidget):
         else:
             self.setCurrentCell(anchor, 1)
 
-    def setCurrentRow(self, row: int) -> None:  # noqa: N802
+    def setCurrentRow(self, row: int) -> None:
         """Select strictly the given row atomically (compatible with QListWidget API)."""
         if 0 <= row < self.rowCount():
             if self.signalsBlocked():
@@ -794,7 +814,7 @@ class CueSequenceTable(QTableWidget):
         self._last_emitted_row = -1
         self.setRowCount(0)
 
-    def mousePressEvent(self, event) -> None:  # noqa: N802
+    def mousePressEvent(self, event) -> None:
         """Collapse/expand group cues and start the anchor selection."""
         if event.button() == Qt.MouseButton.LeftButton:
             idx = self.indexAt(event.pos())
@@ -806,7 +826,7 @@ class CueSequenceTable(QTableWidget):
                     return
         super().mousePressEvent(event)
 
-    def contextMenuEvent(self, event) -> None:  # noqa: N802
+    def contextMenuEvent(self, event) -> None:
         """Right-click menu for the selected cue(s): edit, duplicate, delete."""
         rows = self.selected_rows()
         if not rows:
@@ -853,7 +873,7 @@ class CueSequenceTable(QTableWidget):
             act.triggered.connect(lambda _=False, clr=hex_val: self.color_selected.emit(clr))
         menu.exec(event.globalPos())
 
-    def keyPressEvent(self, event) -> None:  # noqa: N802
+    def keyPressEvent(self, event) -> None:
         """Keyboard navigation: arrows move the anchor, Enter starts editing."""
         if event.key() == Qt.Key.Key_F2 and self.currentRow() >= 0 and self.currentColumn() == 0:
             item_q = self.item(self.currentRow(), 1)

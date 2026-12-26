@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from ui.main_window._common import *  # noqa: F403,F401,F405
+import math
+
+from ui.main_window._common import *
 from ui.main_window._common import (  # noqa: F401
-    _AutosaveWorker,
     _DEFAULT_TOP_RATIOS,
     _MEDIA_ICONS,
+    _AutosaveWorker,
     _demote_live_on_layer,
 )
 
@@ -20,15 +22,15 @@ class _WaveformMixin:
     ) -> None:
         """Update waveform cursor position (testina) and header readout/buttons safely."""
         prev_dur = self._active_test_duration
-        if duration_sec > 0:
+        if math.isfinite(duration_sec) and duration_sec > 0:
             self._active_test_duration = max(0.001, duration_sec)
-        dur = self._active_test_duration if duration_sec <= 0 else duration_sec
+        dur = self._active_test_duration if not (math.isfinite(duration_sec) and duration_sec > 0) else duration_sec
         cue = self._selected_cue()
         is_image = cue is not None and cue.media_type == MediaType.IMAGE
         timed_cue = cue is not None and cue.media_type in (MediaType.VIDEO, MediaType.AUDIO)
         sel_cues = self._selected_cues()
         uniform_timed = timed_cue and bool(sel_cues) and len({c.media_type for c in sel_cues}) == 1
-        if sec is None or dur <= 0 or (not timed_cue and not is_image):
+        if sec is None or not math.isfinite(sec) or not math.isfinite(dur) or dur <= 0 or (not timed_cue and not is_image):
             self._waveform.set_playhead(None)
             self._waveform_panel.set_playhead_display(
                 None, 0.0, source_tag, snap_enabled=False, reset_enabled=uniform_timed
@@ -48,6 +50,8 @@ class _WaveformMixin:
 
     def update_waveform_duration(self, duration_sec: float) -> None:
         """Store the real media duration and refresh waveform + IN/OUT spinbox limits."""
+        if not math.isfinite(duration_sec) or duration_sec <= 0:
+            return
         self._active_test_duration = max(0.001, duration_sec)
         self._inspector.set_media_duration(self._active_test_duration)
         cue = self._selected_cue()
@@ -67,11 +71,12 @@ class _WaveformMixin:
 
     def _effective_timeline_end(self, cue: Cue) -> float:
         if cue.media_type == MediaType.IMAGE:
-            return cue.hold_time if cue.hold_time > 0 else cue.image_timeline_sec
+            raw_end = cue.hold_time if cue.hold_time > 0 else cue.image_timeline_sec
+            return max(0.0, raw_end) if math.isfinite(raw_end) else 0.0
         dur = self._active_test_duration
-        if dur <= 0:
+        if not math.isfinite(dur) or dur <= 0:
             return 0.0
-        if cue.out_point is not None and cue.out_point > cue.in_point:
+        if cue.out_point is not None and math.isfinite(cue.out_point) and cue.out_point > cue.in_point:
             return min(dur, cue.out_point)
         return dur
 
@@ -85,7 +90,8 @@ class _WaveformMixin:
             and bool(cue.file_path)
             and os.path.abspath(cue.file_path) in getattr(self, "_silent_tracks", set())
         )
-        dur = (cue.hold_time if cue.hold_time > 0 else cue.image_timeline_sec) if is_image else self._active_test_duration
+        raw_dur = (cue.hold_time if cue.hold_time > 0 else cue.image_timeline_sec) if is_image else self._active_test_duration
+        dur = max(0.0, raw_dur) if math.isfinite(raw_dur) else 0.0
         if is_image:
             self._active_test_duration = dur
         if dur > 0:
@@ -118,7 +124,12 @@ class _WaveformMixin:
         else:
             cue.sections = [] if is_image else cue.sections
 
-        active_idx = self._active_section_idx if len(cue.sections) >= 2 else -1
+        active_idx = (
+            self._active_section_idx
+            if len(cue.sections) >= 2 and 0 <= self._active_section_idx < len(cue.sections)
+            else -1
+        )
+        self._active_section_idx = active_idx
         self._waveform.set_sections(cue.sections, active_idx=active_idx)
         self._waveform_panel.section_bar.set_sections(cue.sections, dur, active_index=active_idx)
 
@@ -142,7 +153,7 @@ class _WaveformMixin:
         if cached is not None:
             self._inspector.set_crop_reference_size(cached[0], cached[1])
             return
-        if cue.media_type == MediaType.IMAGE and os.path.isfile(cue.file_path):
+        if cue.media_type == MediaType.IMAGE and cue.file_path and os.path.isfile(cue.file_path):
             sz = QImageReader(cue.file_path).size()
             if sz.isValid() and sz.width() > 0 and sz.height() > 0:
                 res = (sz.width(), sz.height())

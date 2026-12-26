@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from ui.main_window._common import *  # noqa: F403,F401,F405
+import math
+
+from ui.main_window._common import *
 from ui.main_window._common import (  # noqa: F401
-    _AutosaveWorker,
     _DEFAULT_TOP_RATIOS,
     _MEDIA_ICONS,
+    _AutosaveWorker,
     _demote_live_on_layer,
 )
 
@@ -18,9 +20,17 @@ class _LayoutMixin:
         total = self._top_splitter.width()
         if total <= 0:
             return
-        r0, r1, r2 = self._top_ratios
-        w0 = max(290, int(round(total * r0)))
-        w2 = max(360, int(round(total * r2)))
+        ratios = self._top_ratios
+        if (
+            not isinstance(ratios, (tuple, list))
+            or len(ratios) != 3
+            or not all(isinstance(r, (int, float)) and math.isfinite(r) and r > 0.0 for r in ratios)
+        ):
+            ratios = _DEFAULT_TOP_RATIOS
+            self._top_ratios = ratios
+        r0, _r1, r2 = ratios
+        w0 = max(290, round(total * r0))
+        w2 = max(360, round(total * r2))
         w1 = max(380, total - w0 - w2)
         self._applying_splitter_layout = True
         try:
@@ -94,12 +104,12 @@ class _LayoutMixin:
         if hasattr(self, "_status_label"):
             self._status_label.setText("Larghezze standard dei pannelli ripristinate")
 
-    def showEvent(self, event) -> None:  # noqa: N802
+    def showEvent(self, event) -> None:
         """Restore the saved splitter ratios once the first layout is ready."""
         super().showEvent(event)
         QTimer.singleShot(0, self._apply_top_splitter_ratios)
 
-    def resizeEvent(self, event) -> None:  # noqa: N802
+    def resizeEvent(self, event) -> None:
         """Keep the configured splitter ratios when the window is resized."""
         super().resizeEvent(event)
         self._apply_top_splitter_ratios()

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from collections.abc import Mapping
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 # Asset di runtime: vivono dentro il pacchetto, così l'installazione li copia

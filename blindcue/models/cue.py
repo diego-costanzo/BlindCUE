@@ -370,6 +370,21 @@ def _safe_opt_float(
     return num
 
 
+def _strip_non_finite(value: Any, _depth: int = 0) -> Any:
+    """Recursively sanitize nested JSON-like structures so no NaN/Inf leaks into serialization."""
+    if _depth > 12:
+        return None
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {str(k): _strip_non_finite(v, _depth + 1) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_strip_non_finite(v, _depth + 1) for v in value]
+    if isinstance(value, (str, int, bool)) or value is None:
+        return value
+    return str(value)
+
+
 @dataclass
 class CueSection:
     """Contiguous virtual section inside an audio or video Cue."""
@@ -393,8 +408,9 @@ class CueSection:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> CueSection:
         """Rebuild a section, clamping corrupt or non-finite times instead of failing the show."""
-        start_val = _safe_float(data.get("start", 0.0), 0.0, min_val=0.0)
-        end_val = _safe_opt_float(data.get("end"), min_val=0.0)
+        start_val = round(_safe_float(data.get("start", 0.0), 0.0, min_val=0.0), 4)
+        end_raw = _safe_opt_float(data.get("end"), min_val=0.0)
+        end_val = round(end_raw, 4) if end_raw is not None else None
         if end_val is not None and end_val <= start_val:
             end_val = None
         return cls(
@@ -515,32 +531,47 @@ class Cue:
             self.action_spec = {}
 
     # ── Path Resolution & Security ────────────────────────────────────
+    @staticmethod
+    def _validate_and_resolve_path(raw: str, root: Path) -> str:
+        """Validate a media path against control characters, mixed traversal and symlink escapes."""
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+            raise ValueError(f"Invalid control character in media path: {raw!r}")
+
+        p = Path(raw)
+        if p.is_absolute():
+            # Even for absolute paths, reject raw '..' traversal segments with Windows backslashes
+            if "\\" in raw and ".." in raw.replace("\\", "/").split("/"):
+                raise ValueError(f"Path traversal detected in path: {raw!r}")
+            return raw
+
+        # Block Windows drive letters (e.g. C:\..., C:relative), UNC paths (\\host\share),
+        # and leading-backslash rooted paths (\etc\passwd) when treated as relative paths.
+        if (len(raw) >= 2 and raw[0].isalpha() and raw[1] == ":") or raw.startswith("\\"):
+            raise ValueError(
+                f"Path traversal detected: rooted/drive path '{raw}' resolves outside project root '{root}'"
+            )
+
+        normalized = raw.replace("\\", "/")
+        resolved = (root / Path(normalized)).resolve()
+        if not resolved.is_relative_to(root):
+            raise ValueError(
+                f"Path traversal detected: '{raw}' resolves outside project root '{root}'"
+            )
+        return str(resolved)
+
     def resolve_media_path(self, project_root: str | Path) -> str:
         """Resolve and validate relative media file_path against project_root.
 
         Raises:
-            ValueError: If the resolved path escapes project_root (Path Traversal prevention).
+            ValueError: If the resolved path escapes project_root (Path Traversal prevention)
+                        or contains null bytes / ASCII control characters.
         """
         root = Path(project_root).resolve()
         if self.file_path:
-            p = Path(self.file_path)
-            if not p.is_absolute():
-                resolved = (root / p).resolve()
-                if not resolved.is_relative_to(root):
-                    raise ValueError(
-                        f"Path traversal detected: '{self.file_path}' resolves outside project root '{root}'"
-                    )
-                self.file_path = str(resolved)
+            self.file_path = self._validate_and_resolve_path(self.file_path, root)
 
         if self.original_file_path:
-            orig_p = Path(self.original_file_path)
-            if not orig_p.is_absolute():
-                resolved_orig = (root / orig_p).resolve()
-                if not resolved_orig.is_relative_to(root):
-                    raise ValueError(
-                        f"Path traversal detected: '{self.original_file_path}' resolves outside project root '{root}'"
-                    )
-                self.original_file_path = str(resolved_orig)
+            self.original_file_path = self._validate_and_resolve_path(self.original_file_path, root)
 
         return self.file_path
 
@@ -697,6 +728,9 @@ class Cue:
         The class-level counter is advanced past the loaded ID so that
         future auto-IDs never collide with stored ones.
         """
+        if not isinstance(data, dict):
+            raise TypeError(f"Cue.from_dict expected a dict, got {type(data).__name__}")
+
         in_pt = _safe_float(data.get("in_point", 0.0), 0.0, min_val=0.0)
         out_pt = _safe_opt_float(data.get("out_point"), min_val=0.0)
         if out_pt is not None and out_pt <= in_pt:
@@ -712,7 +746,7 @@ class Cue:
                 t_val = _safe_opt_float(p[0], min_val=0.0)
                 v_val = _safe_opt_float(p[1], min_val=0.0, max_val=1.0)
                 if t_val is not None and v_val is not None:
-                    cleaned.append([t_val, v_val])
+                    cleaned.append([round(t_val, 4), round(v_val, 4)])
             return cleaned
 
         raw_cue_id = _safe_int(data.get("cue_id"), -1, min_val=1)
@@ -721,8 +755,11 @@ class Cue:
         raw_orig = data.get("original_file_path")
         clean_orig = raw_orig if isinstance(raw_orig, str) and raw_orig.strip() else None
 
+        raw_aspect = data.get("aspect_ratio")
+        clean_aspect = raw_aspect if isinstance(raw_aspect, str) and raw_aspect.strip() else None
+
         raw_text_spec = data.get("text_spec")
-        clean_text_spec = dict(raw_text_spec) if isinstance(raw_text_spec, dict) else {}
+        clean_text_spec = _strip_non_finite(raw_text_spec) if isinstance(raw_text_spec, dict) else {}
 
         cue = cls(
             name=str(data.get("name") or ""),
@@ -743,7 +780,7 @@ class Cue:
             rotation=normalize_rotation(data.get("rotation", 0.0)),
             mask_polygon=sanitize_mask_polygon(data.get("mask_polygon")),
             mask_feather=sanitize_mask_feather(data.get("mask_feather", 0.0)),
-            aspect_ratio=data.get("aspect_ratio"),
+            aspect_ratio=clean_aspect,
             status=CueStatus(data.get("status", "OFFLINE")),
             position_x=_safe_float(data.get("position_x", 0.0), 0.0, min_val=-5.0, max_val=5.0),
             position_y=_safe_float(data.get("position_y", 0.0), 0.0, min_val=-5.0, max_val=5.0),
@@ -783,7 +820,11 @@ class Cue:
             image_timeline_sec=_safe_float(data.get("image_timeline_sec", 10.0), 10.0, min_val=1.0),
             sections=[
                 CueSection.from_dict(raw)
-                for raw in (data.get("sections") or [])
+                for raw in (
+                    data.get("sections")
+                    if isinstance(data.get("sections"), (list, tuple))
+                    else ()
+                )
                 if isinstance(raw, dict)
             ],
             normalize_audio=bool(data.get("normalize_audio", False)),
@@ -943,11 +984,11 @@ def detect_layer_conflicts(
                         break
 
             playable = [c for c in chain if c.media_type.has_file]
-            by_layer: dict[tuple[str, int], list[Cue]] = {}
+            chain_by_layer: dict[tuple[str, int], list[Cue]] = {}
             for c in playable:
-                by_layer.setdefault((target_of(c), c.layer), []).append(c)
+                chain_by_layer.setdefault((target_of(c), c.layer), []).append(c)
 
-            for (target, layer), layer_cues in by_layer.items():
+            for (target, layer), layer_cues in chain_by_layer.items():
                 if len(layer_cues) > 1:
                     layer_txt = layer_label(layer, target)
                     for cue in layer_cues:

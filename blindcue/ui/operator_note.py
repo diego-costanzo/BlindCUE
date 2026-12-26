@@ -146,11 +146,13 @@ class OperatorNoteBanner(QFrame):
         """Show *text* (and *items* as tick boxes) on a *colour* background."""
         self._cue_id = int(cue_id)
         self._is_checklist = items is not None
-        fg = _text_colour_for(colour)
+        col = QColor(colour)
+        safe_bg = col.name() if col.isValid() else "#334155"
+        fg = _text_colour_for(safe_bg)
         # Every child transparent: the theme paints plain QWidgets dark, which
         # hid the tick-box labels behind a black strip.
         self.setStyleSheet(
-            f"QFrame#operatorNote {{ background-color: {colour}; border-radius: 6px; }}"
+            f"QFrame#operatorNote {{ background-color: {safe_bg}; border-radius: 6px; }}"
             " QFrame#operatorNote QWidget { background: transparent; }"
             f" QFrame#operatorNote QLabel, QFrame#operatorNote QCheckBox {{ color: {fg}; }}"
             " QFrame#operatorNote QCheckBox { font-size: 13px; font-weight: bold; spacing: 8px; }"

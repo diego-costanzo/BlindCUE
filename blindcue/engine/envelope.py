@@ -31,9 +31,11 @@ def clamp01(val: float) -> float:
 
 def clamp_loop_crossfade(crossfade_sec: float, span_sec: float) -> float:
     """Clamp loop crossfade duration so head and tail overlaps never collide."""
-    if crossfade_sec <= 0.0 or span_sec <= 0.0:
+    cf = float(crossfade_sec)
+    sp = float(span_sec)
+    if not (math.isfinite(cf) and math.isfinite(sp)) or cf <= 0.0 or sp <= 0.0:
         return 0.0
-    return min(float(crossfade_sec), float(span_sec) * 0.45)
+    return min(cf, sp * 0.45)
 
 
 def equal_power_crossfade(progress: float) -> tuple[float, float]:
@@ -88,9 +90,19 @@ def ramp_value(start: float, end: float, progress: float, curve: str = "linear")
     Rising ramps use the fade-in shape and falling ramps the fade-out shape,
     so a level change sounds like the cue's own fades with the same curve.
     """
-    if end >= start:
-        return start + (end - start) * apply_fade_curve(progress, curve, fade_out=False)
-    return end + (start - end) * apply_fade_curve(progress, curve, fade_out=True)
+    s = float(start)
+    e = float(end)
+    if not math.isfinite(s):
+        s = 0.0
+    if not math.isfinite(e):
+        e = s
+    if e >= s:
+        u = apply_fade_curve(progress, curve, fade_out=False)
+        res = s + (e - s) * u
+    else:
+        u = apply_fade_curve(progress, curve, fade_out=True)
+        res = e + (s - e) * u
+    return res if math.isfinite(res) else max(e, s)
 
 
 def normalize_points(points: Sequence[Sequence[float]]) -> list[list[float]]:
@@ -156,7 +168,7 @@ def evaluate_prepared_points_envelope(
 ) -> float:
     """Evaluate a pre-sorted keyframe envelope at *t_sec* in O(log N) without allocations."""
     times = prepared.times
-    if not times:
+    if not times or math.isnan(t_sec):
         return clamp01(base_level)
     values = prepared.values
     if t_sec <= times[0]:
@@ -165,6 +177,10 @@ def evaluate_prepared_points_envelope(
         return clamp01(values[-1])
 
     idx = bisect.bisect_right(times, t_sec) - 1
+    if idx < 0:
+        return clamp01(values[0])
+    if idx + 1 >= len(times):
+        return clamp01(values[-1])
     t0 = times[idx]
     t1 = times[idx + 1]
     if t1 - t0 <= 1e-6:
@@ -204,49 +220,65 @@ def evaluate_cue_level(
     loop_fade_out: float = 0.0,
 ) -> float:
     """Evaluate effective gain/opacity (0..1) combining keyframes, IN/OUT and loop-seam fades."""
-    eff_start = max(0.0, float(start_sec))
+    t_val = float(t_sec)
+    if math.isnan(t_val):
+        return clamp01(base_level)
+
+    s_raw = float(start_sec)
+    eff_start = max(0.0, s_raw) if math.isfinite(s_raw) else 0.0
+    d_raw = float(duration_sec)
+    eff_dur = max(eff_start, d_raw) if math.isfinite(d_raw) else eff_start
+    end_raw = float(end_sec) if end_sec is not None else None
     eff_end = (
-        float(end_sec)
-        if (end_sec is not None and end_sec > eff_start)
-        else max(eff_start, float(duration_sec))
+        end_raw
+        if (end_raw is not None and math.isfinite(end_raw) and end_raw > eff_start)
+        else eff_dur
     )
     span = max(0.0, eff_end - eff_start)
+    fi_val = float(fade_in)
+    fi_val = fi_val if (math.isfinite(fi_val) and fi_val > 0.0) else 0.0
+    fo_val = float(fade_out)
+    fo_val = fo_val if (math.isfinite(fo_val) and fo_val > 0.0) else 0.0
+    lfi_raw = float(loop_fade_in)
+    lfi_raw = lfi_raw if (math.isfinite(lfi_raw) and lfi_raw > 0.0) else 0.0
+    lfo_raw = float(loop_fade_out)
+    lfo_raw = lfo_raw if (math.isfinite(lfo_raw) and lfo_raw > 0.0) else 0.0
 
-    level = evaluate_points_envelope(t_sec, points, base_level)
+    level = evaluate_points_envelope(t_val, points, base_level)
 
-    if fade_in > 0.0:
-        fi_end = eff_start + fade_in
-        if t_sec < eff_start:
+    if fi_val > 0.0:
+        fi_end = eff_start + fi_val
+        if t_val < eff_start:
             level *= 0.0
-        elif t_sec < fi_end:
-            level *= apply_fade_curve((t_sec - eff_start) / fade_in, fade_curve, fade_out=False)
+        elif t_val < fi_end:
+            level *= apply_fade_curve((t_val - eff_start) / fi_val, fade_curve, fade_out=False)
 
-    if apply_fade_out_at_end and fade_out > 0.0 and eff_end > eff_start:
-        fo_start = max(eff_start, eff_end - fade_out)
+    if apply_fade_out_at_end and fo_val > 0.0 and eff_end > eff_start:
+        fo_start = max(eff_start, eff_end - fo_val)
         actual_fo = eff_end - fo_start
         if actual_fo > 1e-4:
-            if t_sec >= eff_end:
+            if t_val >= eff_end:
                 level *= 0.0
-            elif t_sec > fo_start:
-                level *= apply_fade_curve((t_sec - fo_start) / actual_fo, fade_curve, fade_out=True)
+            elif t_val > fo_start:
+                level *= apply_fade_curve((t_val - fo_start) / actual_fo, fade_curve, fade_out=True)
 
     # Automatic loop-seam fade ("chiusura anello") always uses a smooth S-curve
     # and is clamped to 45% of the loop span so short loops never collapse.
     max_loop_fade = span * 0.45
-    if loop_fade_in > 0.0 and max_loop_fade > 1e-4:
-        lfi = min(float(loop_fade_in), max_loop_fade)
-        if t_sec < eff_start:
+    if lfi_raw > 0.0 and max_loop_fade > 1e-4:
+        lfi = min(lfi_raw, max_loop_fade)
+        if t_val < eff_start:
             level *= 0.0
-        elif t_sec < eff_start + lfi:
-            level *= apply_fade_curve((t_sec - eff_start) / lfi, "scurve", fade_out=False)
+        elif t_val < eff_start + lfi:
+            level *= apply_fade_curve((t_val - eff_start) / lfi, "scurve", fade_out=False)
 
-    if loop_fade_out > 0.0 and max_loop_fade > 1e-4:
-        lfo = min(float(loop_fade_out), max_loop_fade)
+    if lfo_raw > 0.0 and max_loop_fade > 1e-4:
+        lfo = min(lfo_raw, max_loop_fade)
         lfo_start = eff_end - lfo
-        if t_sec >= eff_end:
+        if t_val >= eff_end:
             level *= 0.0
-        elif t_sec > lfo_start:
-            level *= apply_fade_curve((t_sec - lfo_start) / lfo, "scurve", fade_out=True)
+        elif t_val > lfo_start:
+            level *= apply_fade_curve((t_val - lfo_start) / lfo, "scurve", fade_out=True)
 
     return clamp01(level)
 
@@ -294,10 +326,24 @@ def move_point(
     pts = [list(p) for p in points]
     if not (0 <= index < len(pts)):
         return pts
-    left_bound = (pts[index - 1][0] + 0.02) if index > 0 else t_min
-    right_bound = (pts[index + 1][0] - 0.02) if index < len(pts) - 1 else t_max
+    t_min_f = float(t_min)
+    if not math.isfinite(t_min_f):
+        t_min_f = 0.0
+    t_max_f = float(t_max)
+    if not math.isfinite(t_max_f):
+        t_max_f = 1e9
+    left_bound = (pts[index - 1][0] + 0.02) if index > 0 else t_min_f
+    right_bound = (pts[index + 1][0] - 0.02) if index < len(pts) - 1 else t_max_f
+    if not math.isfinite(left_bound):
+        left_bound = 0.0
+    if not math.isfinite(right_bound):
+        right_bound = max(left_bound, 1e9)
     right_bound = max(right_bound, left_bound)
-    pts[index][0] = round(max(left_bound, min(right_bound, float(t_sec))), 3)
+    t_raw = float(t_sec)
+    if not math.isfinite(t_raw):
+        cur_t = float(pts[index][0])
+        t_raw = cur_t if math.isfinite(cur_t) else left_bound
+    pts[index][0] = round(max(left_bound, min(right_bound, t_raw)), 3)
     pts[index][1] = round(clamp01(float(val)), 3)
     return pts
 
@@ -318,24 +364,30 @@ def normalize_sections(
     eff_end: float,
 ) -> list[CueSection]:
     """Ensure sections stay strictly contiguous inside [cue_in, eff_end] with clean A/B/C labels."""
-    if not sections or eff_end <= cue_in + MIN_SECTION_SEC * 2:
+    c_in = float(cue_in)
+    e_end = float(eff_end)
+    if (
+        not sections
+        or not (math.isfinite(c_in) and math.isfinite(e_end))
+        or e_end <= c_in + MIN_SECTION_SEC * 2
+    ):
         return []
 
     raw = sorted(
         sections,
-        key=lambda s: float(s.start) if math.isfinite(float(s.start)) else float(cue_in),
+        key=lambda s: float(s.start) if math.isfinite(float(s.start)) else c_in,
     )
     # Collapse degenerate intervals safely
     bounds: list[tuple[float, int, bool]] = []  # (start, loops, skip)
-    cursor = float(cue_in)
-    max_start = float(eff_end) - MIN_SECTION_SEC
+    cursor = c_in
+    max_start = e_end - MIN_SECTION_SEC
     for sec in raw:
         raw_start = float(sec.start)
         if not math.isfinite(raw_start):
-            raw_start = float(cue_in)
+            raw_start = c_in
         if not bounds:
-            bounds.append((float(cue_in), int(sec.loops), bool(sec.skip)))
-            cursor = float(cue_in) + MIN_SECTION_SEC
+            bounds.append((c_in, int(sec.loops), bool(sec.skip)))
+            cursor = c_in + MIN_SECTION_SEC
             continue
         if cursor > max_start + 1e-9:
             break
@@ -368,27 +420,32 @@ def split_sections_at(
     eff_end: float,
 ) -> list[CueSection]:
     """Split timeline or existing section contiguously at *split_sec*."""
-    t = round(float(split_sec), 3)
-    if t < cue_in + MIN_SECTION_SEC or t > eff_end - MIN_SECTION_SEC:
+    s_raw = float(split_sec)
+    c_in = float(cue_in)
+    e_end = float(eff_end)
+    if not (math.isfinite(s_raw) and math.isfinite(c_in) and math.isfinite(e_end)):
+        return normalize_sections(sections, c_in, e_end)
+    t = round(s_raw, 3)
+    if t < c_in + MIN_SECTION_SEC or t > e_end - MIN_SECTION_SEC:
         return list(sections)
 
     if not sections:
         return [
-            CueSection(label="A", start=round(cue_in, 3), end=t, loops=1, skip=False),
+            CueSection(label="A", start=round(c_in, 3), end=t, loops=1, skip=False),
             CueSection(label="B", start=t, end=None, loops=1, skip=False),
         ]
 
-    cur = normalize_sections(sections, cue_in, eff_end)
+    cur = normalize_sections(sections, c_in, e_end)
     if not cur:
         return [
-            CueSection(label="A", start=round(cue_in, 3), end=t, loops=1, skip=False),
+            CueSection(label="A", start=round(c_in, 3), end=t, loops=1, skip=False),
             CueSection(label="B", start=t, end=None, loops=1, skip=False),
         ]
 
     new_list: list[CueSection] = []
     inserted = False
     for sec in cur:
-        s_end = sec.end if sec.end is not None else eff_end
+        s_end = sec.end if sec.end is not None else e_end
         if not inserted and sec.start + MIN_SECTION_SEC <= t <= s_end - MIN_SECTION_SEC:
             new_list.append(
                 CueSection(label="", start=sec.start, end=t, loops=sec.loops, skip=sec.skip)
@@ -399,7 +456,7 @@ def split_sections_at(
             inserted = True
         else:
             new_list.append(sec)
-    return normalize_sections(new_list, cue_in, eff_end)
+    return normalize_sections(new_list, c_in, e_end)
 
 
 def resize_section_divider(
@@ -413,10 +470,13 @@ def resize_section_divider(
     cur = normalize_sections(sections, cue_in, eff_end)
     if not (0 <= divider_idx < len(cur) - 1):
         return cur
+    t_val = float(new_t)
+    if not math.isfinite(t_val):
+        return cur
     left = cur[divider_idx]
     right = cur[divider_idx + 1]
     right_end = right.end if right.end is not None else eff_end
-    clamped = round(max(left.start + MIN_SECTION_SEC, min(right_end - MIN_SECTION_SEC, float(new_t))), 3)
+    clamped = round(max(left.start + MIN_SECTION_SEC, min(right_end - MIN_SECTION_SEC, t_val)), 3)
     left.end = clamped
     right.start = clamped
     return normalize_sections(cur, cue_in, eff_end)
@@ -464,8 +524,10 @@ class SectionSequencer:
         eff_end: float,
     ) -> None:
         """Install a section list, clamping it to the cue IN/OUT window."""
-        self.cue_in = max(0.0, float(cue_in))
-        self.eff_end = max(self.cue_in, float(eff_end))
+        c_in = float(cue_in)
+        e_end = float(eff_end)
+        self.cue_in = max(0.0, c_in) if math.isfinite(c_in) else 0.0
+        self.eff_end = max(self.cue_in, e_end) if math.isfinite(e_end) else self.cue_in
         self.sections = normalize_sections(sections, self.cue_in, self.eff_end)
         self.current_index = 0
         self.iteration = 0
@@ -487,8 +549,10 @@ class SectionSequencer:
         at its boundary).  A skipped section must never keep playing just because it
         was already active when the flag changed.
         """
-        if eff_end is not None and eff_end > self.cue_in:
-            self.eff_end = float(eff_end)
+        if eff_end is not None:
+            e_end = float(eff_end)
+            if math.isfinite(e_end) and e_end > self.cue_in:
+                self.eff_end = e_end
         norm = normalize_sections(sections, self.cue_in, self.eff_end)
         self.sections = norm
         if not self.sections:

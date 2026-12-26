@@ -87,13 +87,28 @@ class _Window:
 
         # Palette del tema Obsidian Slate, condivisa con l'installer.
         from installer_ui import (  # import qui: tkinter è già disponibile
-            ACCENT, BG, BORDER, ELEVATED, ERR_COLOR, MUTED, OK_COLOR, PANEL, TEXT,
+            ACCENT,
+            BG,
+            BORDER,
+            ELEVATED,
+            ERR_COLOR,
+            MUTED,
+            OK_COLOR,
+            PANEL,
+            TEXT,
         )
 
-        self.palette = dict(
-            ACCENT=ACCENT, BG=BG, BORDER=BORDER, ELEVATED=ELEVATED,
-            ERR=ERR_COLOR, MUTED=MUTED, OK=OK_COLOR, PANEL=PANEL, TEXT=TEXT,
-        )
+        self.palette = {
+            "ACCENT": ACCENT,
+            "BG": BG,
+            "BORDER": BORDER,
+            "ELEVATED": ELEVATED,
+            "ERR": ERR_COLOR,
+            "MUTED": MUTED,
+            "OK": OK_COLOR,
+            "PANEL": PANEL,
+            "TEXT": TEXT,
+        }
 
         root.title("BlindCue — Disinstallazione")
         root.configure(bg=BG)

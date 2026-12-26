@@ -143,7 +143,10 @@ def ensure_tkinter() -> bool:
     # Riavvio pulito: le librerie appena installate devono essere caricate
     # da un interprete nuovo, non da quello che ha già provato una volta.
     os.environ["BLINDCUE_TK_BOOTSTRAP"] = "1"
-    os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]])
+    try:
+        os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]])
+    except OSError:
+        return False
 
 
 def run_gui(argv: list[str]) -> int:
@@ -190,7 +193,7 @@ def _show_error(message: str) -> None:
         root.withdraw()
         messagebox.showerror("BlindCue", message, parent=root)
         root.destroy()
-    except Exception:  # noqa: BLE001, S110 - nessun modo grafico disponibile
+    except Exception:
         pass
 
 
@@ -257,6 +260,6 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except SystemExit:
         raise
-    except BaseException as exc:  # noqa: BLE001 - l'utente deve sempre vedere qualcosa
+    except BaseException as exc:
         _report_crash(exc)
         raise SystemExit(1)

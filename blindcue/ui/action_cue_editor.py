@@ -313,7 +313,7 @@ class ActionCueEditor(QWidget):
         })
 
     # ── Internals ─────────────────────────────────────────────────────
-    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+    def eventFilter(self, obj, event) -> bool:
         """Keep Space/Delete inside the target list (see ``_build_ui``)."""
         if obj is self.list_cues and event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
             key = event.key()

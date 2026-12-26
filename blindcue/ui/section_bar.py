@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 
+from models.cue import CueSection
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QPushButton, QWidget
-
-from models.cue import CueSection
 
 # Shared palette used by both WaveformWidget bands and SectionControlBar cells
 SECTION_PALETTE: tuple[tuple[str, str, str], ...] = (
@@ -153,8 +153,10 @@ class SectionControlBar(QWidget):
 
     def set_view_window(self, view_start_sec: float, view_span_sec: float) -> None:
         """Align section controls dynamically when Waveform zoom/pan changes."""
-        self._view_start_sec = max(0.0, float(view_start_sec))
-        self._view_span_sec = max(0.0, float(view_span_sec))
+        start_f = float(view_start_sec)
+        span_f = float(view_span_sec)
+        self._view_start_sec = max(0.0, start_f) if math.isfinite(start_f) else 0.0
+        self._view_span_sec = max(0.0, span_f) if math.isfinite(span_f) else 0.0
         self._relayout_cells()
 
     def set_sections(
@@ -165,7 +167,8 @@ class SectionControlBar(QWidget):
     ) -> None:
         """Show the cue sections; hides the bar when fewer than two are defined."""
         self._sections = [CueSection(**s.to_dict()) for s in sections]
-        self._duration_sec = max(0.0, float(duration_sec))
+        dur_f = float(duration_sec)
+        self._duration_sec = max(0.0, dur_f) if math.isfinite(dur_f) else 0.0
         self._active_index = active_index
 
         has_secs = len(self._sections) >= 2 and self._duration_sec > 0
@@ -201,20 +204,21 @@ class SectionControlBar(QWidget):
             if i < len(self._cells):
                 self._cells[i].sync(sec, is_active=(i == active_index))
 
-    def resizeEvent(self, event) -> None:  # noqa: N802
+    def resizeEvent(self, event) -> None:
         """Re-flow the section cells when the bar is resized."""
         super().resizeEvent(event)
         self._relayout_cells()
 
     def _relayout_cells(self) -> None:
         n = len(self._sections)
-        if n < 2 or self._duration_sec <= 0 or len(self._cells) < n:
+        if n < 2 or not math.isfinite(self._duration_sec) or self._duration_sec <= 0 or len(self._cells) < n:
             return
         w = max(1, self.width())
         h = self.height()
         dur = self._duration_sec
-        span = self._view_span_sec if self._view_span_sec > 0 else dur
-        v_start = max(0.0, min(dur, self._view_start_sec))
+        span = self._view_span_sec if math.isfinite(self._view_span_sec) and self._view_span_sec > 0 else dur
+        raw_v_start = self._view_start_sec if math.isfinite(self._view_start_sec) else 0.0
+        v_start = max(0.0, min(dur, raw_v_start))
         v_end = v_start + span
 
         # Track visible sections within current zoomed time viewport
@@ -222,12 +226,13 @@ class SectionControlBar(QWidget):
         starts_x: list[int] = []
         ends_x: list[int] = []
         for i, sec in enumerate(self._sections):
-            end_s = sec.end if sec.end is not None else dur
-            if end_s <= v_start + 1e-4 or sec.start >= v_end - 1e-4:
+            start_s = sec.start if math.isfinite(sec.start) else 0.0
+            end_s = sec.end if (sec.end is not None and math.isfinite(sec.end)) else dur
+            if end_s <= v_start + 1e-4 or start_s >= v_end - 1e-4:
                 self._cells[i].hide()
                 continue
-            x0 = max(0, int(round(((sec.start - v_start) / span) * w)))
-            x1 = min(w, max(x0 + 1, int(round(((end_s - v_start) / span) * w))))
+            x0 = max(0, round(((start_s - v_start) / span) * w))
+            x1 = min(w, max(x0 + 1, round(((end_s - v_start) / span) * w)))
             vis_indices.append(i)
             starts_x.append(x0)
             ends_x.append(x1)

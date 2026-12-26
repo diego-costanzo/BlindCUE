@@ -38,16 +38,24 @@ class DropZone(QLabel):
         """)
         self.setAcceptDrops(True)
 
-    def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         """Accept the drag only when the payload carries file URLs."""
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
 
-    def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802
-        """Emit one ``file_dropped`` per existing local file."""
+    def dropEvent(self, event: QDropEvent) -> None:
+        """Emit one ``file_dropped`` per unique existing local file."""
+        seen: set[str] = set()
         for url in event.mimeData().urls():
+            if not url.isLocalFile():
+                continue
             path = url.toLocalFile()
-            if path and os.path.isfile(path):
-                self.file_dropped.emit(path)
-                logger.info("[DROP] File dropped: %s", path)
+            if not path or not os.path.isfile(path):
+                continue
+            norm = os.path.normcase(os.path.abspath(path))
+            if norm in seen:
+                continue
+            seen.add(norm)
+            self.file_dropped.emit(path)
+            logger.info("[DROP] File dropped: %s", path)
 

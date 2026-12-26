@@ -16,6 +16,7 @@ import secrets
 import socket
 import threading
 import time
+import urllib.parse
 from collections.abc import Callable
 from typing import Any
 
@@ -265,7 +266,7 @@ class RemoteManager(QObject):
         ip = ips[0] if ips else "127.0.0.1"
         base = f"http://{ip}:{self._web_port}"
         if include_pin and self._pin_enabled:
-            return f"{base}/?pin={self._pin}"
+            return f"{base}/?pin={urllib.parse.quote(self._pin, safe='')}"
         return base
 
     def get_qr_url(self) -> str:
@@ -278,7 +279,7 @@ class RemoteManager(QObject):
         ip = ips[0] if ips else "127.0.0.1"
         base = f"http://{ip}:{self._web_port}/monitor"
         if include_pin and self._pin_enabled:
-            return f"{base}?pin={self._pin}"
+            return f"{base}?pin={urllib.parse.quote(self._pin, safe='')}"
         return base
 
     def get_monitor_qr_url(self) -> str:

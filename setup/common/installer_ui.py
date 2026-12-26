@@ -18,8 +18,7 @@ import threading
 import tkinter as tk
 import traceback
 from tkinter import font as tkfont
-from tkinter import messagebox
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
 import installer_core
 
@@ -317,7 +316,12 @@ class InstallerWindow:
             self._append(f"        rimosso {path}\n")
         self._append("\n" + installer_core.FAREWELL + "\n", "ok")
         self.btn_remove.pack_forget()
-        self.btn_install.configure(text="Installa BlindCue")
+        self.btn_install.configure(
+            text="Installa BlindCue",
+            bg=ACCENT,
+            fg=BG,
+            command=self.start_install,
+        )
         self.status.configure(text="BlindCue non è più installato.", fg=MUTED)
 
     def _run(self, extra_args: list[str], status: str) -> None:
@@ -453,7 +457,8 @@ class InstallerWindow:
         if match:
             current, total, label = match.groups()
             total_value = max(1, int(total))
-            self.progress.configure(maximum=total_value, value=int(current))
+            current_value = max(0, min(total_value, int(current)))
+            self.progress.configure(maximum=total_value, value=current_value)
             self.status.configure(text=label or f"Passo {current} di {total}", fg=ACCENT)
 
         if tag is None:
@@ -497,7 +502,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         window = InstallerWindow(root)
-    except Exception:  # noqa: BLE001 - una finestra rotta non deve sparire in silenzio
+    except Exception:
         print("[FAIL] Impossibile costruire la finestra di installazione.", file=sys.stderr)
         traceback.print_exc()
         try:

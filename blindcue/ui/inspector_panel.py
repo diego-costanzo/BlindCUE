@@ -2,8 +2,19 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
+from models.cue import (
+    Cue,
+    FollowMode,
+    GroupMode,
+    MediaType,
+    _sanitize_hex_color,
+    normalize_output_target,
+    normalize_rotation,
+    sanitize_mask_polygon,
+)
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
@@ -27,19 +38,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from models.cue import (
-    Cue,
-    FollowMode,
-    GroupMode,
-    MediaType,
-    _sanitize_hex_color,
-    normalize_output_target,
-    normalize_rotation,
-    sanitize_mask_polygon,
-)
 from ui.cue_table import format_cue_ref
 from ui.spinboxes import InPointSpinBox, OutPointSpinBox, SmartDoubleSpinBox
 from ui.theme import CLR_ACCENT, CUE_COLOR_PALETTE, NUDGE_BTN_STYLE, get_active_theme
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    """Return a finite float or *default* when *val* is None/invalid/non-finite."""
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return default
+    return num if math.isfinite(num) else default
 
 # Preset index <-> repetition count mapping (0 = infinite loop)
 _ACTION_TAB = 4  # index of the "Azione" tab (after Cue·Tempi, Visual, Audio, Gruppo)
@@ -224,6 +234,8 @@ class CueInspectorPanel(QGroupBox):
         self._norm_crop: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
         self._mask_polygon: list[list[float]] = []
         self._current_media_type: MediaType | None = None
+        self._loaded_cue_id: int | None = None
+        self._media_duration: float = 0.0
         self._layer_buttons: dict[int, QPushButton] = {}
         self._output_buttons: dict[str, QPushButton] = {}
         self._color_buttons: dict[str, QPushButton] = {}
@@ -236,11 +248,11 @@ class CueInspectorPanel(QGroupBox):
         self._build_ui()
         self._connect_signals()
 
-    def minimumSizeHint(self) -> QSize:  # noqa: N802
+    def minimumSizeHint(self) -> QSize:
         """Smallest size where the inspector controls stay usable."""
         return QSize(360, 240)
 
-    def sizeHint(self) -> QSize:  # noqa: N802
+    def sizeHint(self) -> QSize:
         """Preferred size of the inspector panel."""
         return QSize(400, 560)
 
@@ -257,7 +269,7 @@ class CueInspectorPanel(QGroupBox):
         )
         super().setTitle(elided)
 
-    def setTitle(self, title: str) -> None:  # noqa: N802
+    def setTitle(self, title: str) -> None:
         """Set the panel title, eliding it when it does not fit."""
         self._set_elided_title(title)
 
@@ -1659,14 +1671,18 @@ class CueInspectorPanel(QGroupBox):
         self.set_group_mode_checked(mode_key)
         self.group_mode_selected.emit(mode_key)
 
-    def set_group_mode_checked(self, mode_key: str) -> None:
+    def set_group_mode_checked(self, mode_key: str | None) -> None:
         """Highlight *mode_key* in the group playback-mode selector.
 
         Called when loading a group cue: it updates the buttons and the help
         text without emitting ``group_mode_selected`` (no feedback loop).
+        ``None`` clears all buttons (mixed multi-selection).
         """
         for mk, btn in self._group_mode_buttons.items():
-            btn.setChecked(mk == mode_key)
+            btn.setChecked(mode_key is not None and mk == mode_key)
+        if mode_key is None:
+            self.lbl_group_mode_desc.setText("💡 Modalità miste: scegli una modalità per uniformare i gruppi selezionati.")
+            return
         for mk, _label, desc, _, _ in _GROUP_MODE_SPECS:
             if mk == mode_key:
                 self.lbl_group_mode_desc.setText(f"💡 {desc}")
@@ -1689,12 +1705,15 @@ class CueInspectorPanel(QGroupBox):
         self.list_group_children.clear()
         tot_dur = 0.0
         for child in children:
-            if child.out_point is not None and child.out_point > child.in_point:
-                dur = child.out_point - child.in_point
-            elif child.hold_time > 0:
-                dur = child.hold_time
+            c_in = _safe_float(child.in_point, 0.0)
+            c_out = _safe_float(child.out_point, 0.0) if child.out_point is not None else None
+            c_hold = _safe_float(child.hold_time, 0.0)
+            if c_out is not None and c_out > c_in:
+                dur = c_out - c_in
+            elif c_hold > 0:
+                dur = c_hold
             else:
-                dur = getattr(child, "duration", 0.0) or 0.0
+                dur = max(0.0, _safe_float(getattr(child, "duration", 0.0), 0.0))
             tot_dur += dur
             dur_str = f"{int(dur // 60):02d}:{dur % 60:05.2f}" if dur > 0 else "Manuale"
             badge = f"[{child.media_type.value[:3]}]"
@@ -1738,16 +1757,18 @@ class CueInspectorPanel(QGroupBox):
     # ── Crop Unit (% <-> px) Helpers ──────────────────────────────────
 
     def _spin_to_norm(self, spin: SmartDoubleSpinBox, is_horizontal: bool) -> float:
+        val = _safe_float(spin.value(), 0.0)
         if self._crop_unit == "px":
             ref = self._crop_ref_w if is_horizontal else self._crop_ref_h
-            return round(max(0.0, min(0.99, spin.value() / max(1, ref))), 6)
-        return round(max(0.0, min(0.99, spin.value() / 100.0)), 6)
+            return round(max(0.0, min(0.99, val / max(1, ref))), 6)
+        return round(max(0.0, min(0.99, val / 100.0)), 6)
 
     def _norm_to_spin_val(self, norm: float, is_horizontal: bool) -> float:
+        safe_norm = max(0.0, min(0.99, _safe_float(norm, 0.0)))
         if self._crop_unit == "px":
             ref = self._crop_ref_w if is_horizontal else self._crop_ref_h
-            return float(round(max(0.0, min(0.99, norm)) * max(1, ref)))
-        return round(max(0.0, min(0.99, norm)) * 100.0, 1)
+            return float(round(safe_norm * max(1, ref)))
+        return round(safe_norm * 100.0, 1)
 
     def _refresh_cached_norm_from_spins(self) -> None:
         self._norm_crop = (
@@ -1817,8 +1838,8 @@ class CueInspectorPanel(QGroupBox):
         Used by the arrow-key shortcuts: the clamp is applied by the spinboxes
         so the value can never leave the valid range.
         """
-        nx = round(max(-2.0, min(2.0, self.spin_pos_x.value() + dx)), 2)
-        ny = round(max(-2.0, min(2.0, self.spin_pos_y.value() + dy)), 2)
+        nx = round(max(-2.0, min(2.0, _safe_float(self.spin_pos_x.value()) + _safe_float(dx))), 2)
+        ny = round(max(-2.0, min(2.0, _safe_float(self.spin_pos_y.value()) + _safe_float(dy))), 2)
         self.set_position_silent(nx, ny)
         self._emit_change("position")
 
@@ -2013,24 +2034,25 @@ class CueInspectorPanel(QGroupBox):
 
     def set_position_silent(self, pos_x: float, pos_y: float) -> None:
         """Move the position spinboxes without emitting a change signal."""
-        for w, val in ((self.spin_pos_x, pos_x), (self.spin_pos_y, pos_y)):
+        sx = max(-2.0, min(2.0, _safe_float(pos_x, 0.0)))
+        sy = max(-2.0, min(2.0, _safe_float(pos_y, 0.0)))
+        for w, val in ((self.spin_pos_x, sx), (self.spin_pos_y, sy)):
             w.blockSignals(True)
             w.setValue(val)
             w.blockSignals(False)
 
     def set_crop_silent(self, crop_l: float, crop_r: float, crop_t: float, crop_b: float) -> None:
         """Set the four crop margins without emitting a change signal."""
-        self._norm_crop = (
-            max(0.0, min(0.99, crop_l)),
-            max(0.0, min(0.99, crop_r)),
-            max(0.0, min(0.99, crop_t)),
-            max(0.0, min(0.99, crop_b)),
-        )
+        sl = max(0.0, min(0.99, _safe_float(crop_l, 0.0)))
+        sr = max(0.0, min(0.99, _safe_float(crop_r, 0.0)))
+        st = max(0.0, min(0.99, _safe_float(crop_t, 0.0)))
+        sb = max(0.0, min(0.99, _safe_float(crop_b, 0.0)))
+        self._norm_crop = (sl, sr, st, sb)
         for w, val, horiz in (
-            (self.spin_crop_l, crop_l, True),
-            (self.spin_crop_r, crop_r, True),
-            (self.spin_crop_t, crop_t, False),
-            (self.spin_crop_b, crop_b, False),
+            (self.spin_crop_l, sl, True),
+            (self.spin_crop_r, sr, True),
+            (self.spin_crop_t, st, False),
+            (self.spin_crop_b, sb, False),
         ):
             w.blockSignals(True)
             w.setValue(self._norm_to_spin_val(val, horiz))
@@ -2038,7 +2060,7 @@ class CueInspectorPanel(QGroupBox):
 
     def set_media_duration(self, duration_sec: float) -> None:
         """Clamp IN/OUT inspector spinboxes to the real duration of the selected media."""
-        dur = max(0.0, float(duration_sec))
+        dur = max(0.0, _safe_float(duration_sec, 0.0))
         self._media_duration = dur
         self.spin_in.blockSignals(True)
         self.spin_out.blockSignals(True)
@@ -2052,13 +2074,13 @@ class CueInspectorPanel(QGroupBox):
     def set_in_silent(self, new_in: float) -> None:
         """Update the in-point control without emitting a change signal."""
         self.spin_in.blockSignals(True)
-        self.spin_in.setValue(new_in)
+        self.spin_in.setValue(max(0.0, _safe_float(new_in, 0.0)))
         self.spin_in.blockSignals(False)
 
     def set_out_silent(self, new_out: float) -> None:
         """Update the out-point control without emitting a change signal."""
         self.spin_out.blockSignals(True)
-        self.spin_out.setValue(new_out)
+        self.spin_out.setValue(max(0.0, _safe_float(new_out, 0.0)))
         self.spin_out.blockSignals(False)
 
     def set_fades_silent(self, fade_in: float | None = None, fade_out: float | None = None) -> None:
@@ -2069,11 +2091,11 @@ class CueInspectorPanel(QGroupBox):
         """
         if fade_in is not None:
             self.spin_fade_in.blockSignals(True)
-            self.spin_fade_in.setValue(max(0.0, float(fade_in)))
+            self.spin_fade_in.setValue(max(0.0, _safe_float(fade_in, 0.0)))
             self.spin_fade_in.blockSignals(False)
         if fade_out is not None:
             self.spin_fade_out.blockSignals(True)
-            self.spin_fade_out.setValue(max(0.0, float(fade_out)))
+            self.spin_fade_out.setValue(max(0.0, _safe_float(fade_out, 0.0)))
             self.spin_fade_out.blockSignals(False)
 
     def set_available_surfaces(self, surfaces: list[Any]) -> None:
@@ -2348,19 +2370,22 @@ class CueInspectorPanel(QGroupBox):
             self.combo_surface.setCurrentIndex(0)
         self.combo_surface.blockSignals(False)
 
-        self.spin_pos_x.setValue(cue.position_x)
-        self.spin_pos_y.setValue(cue.position_y)
-        self.spin_rotation.setValue(cue.rotation)
+        self.spin_pos_x.setValue(_safe_float(cue.position_x, 0.0))
+        self.spin_pos_y.setValue(_safe_float(cue.position_y, 0.0))
+        self.spin_rotation.setValue(normalize_rotation(cue.rotation))
         self.set_mask_silent(cue.mask_polygon)
-        self.slider_scale.setValue(int(cue.scale * 100))
-        self.lbl_scale.setText(f"{cue.scale:.1f}x")
-        self.slider_opacity.setValue(int(cue.opacity * 100))
-        self.lbl_opacity.setText(f"{int(cue.opacity * 100)}%")
+        safe_scale = max(0.1, min(5.0, _safe_float(cue.scale, 1.0)))
+        safe_opacity = max(0.0, min(1.0, _safe_float(cue.opacity, 1.0)))
+        self.slider_scale.setValue(round(safe_scale * 100))
+        self.lbl_scale.setText(f"{safe_scale:.1f}x")
+        self.slider_opacity.setValue(round(safe_opacity * 100))
+        self.lbl_opacity.setText(f"{round(safe_opacity * 100)}%")
 
-        crop_x = cue.crop.get("x", 0.0)
-        crop_y = cue.crop.get("y", 0.0)
-        crop_w = cue.crop.get("w", 1.0)
-        crop_h = cue.crop.get("h", 1.0)
+        crop_dict = cue.crop if isinstance(cue.crop, dict) else {}
+        crop_x = max(0.0, min(0.99, _safe_float(crop_dict.get("x", 0.0), 0.0)))
+        crop_y = max(0.0, min(0.99, _safe_float(crop_dict.get("y", 0.0), 0.0)))
+        crop_w = max(0.01, min(1.0, _safe_float(crop_dict.get("w", 1.0), 1.0)))
+        crop_h = max(0.01, min(1.0, _safe_float(crop_dict.get("h", 1.0), 1.0)))
         self.set_crop_silent(
             crop_x,
             max(0.0, 1.0 - crop_x - crop_w),
@@ -2368,19 +2393,20 @@ class CueInspectorPanel(QGroupBox):
             max(0.0, 1.0 - crop_y - crop_h),
         )
 
-        self.spin_fade_in.setValue(cue.fade_in)
-        self.spin_fade_out.setValue(cue.fade_out)
-        self.spin_crossfade.setValue(float(getattr(cue, "crossfade", 0.0)))
-        self.spin_hold_time.setValue(cue.hold_time)
-        self.spin_pre_delay.setValue(getattr(cue, "pre_delay", 0.0))
-        self.spin_post_delay.setValue(getattr(cue, "post_delay", 0.0))
-        self.slider_volume.setValue(int(cue.volume * 100))
+        self.spin_fade_in.setValue(max(0.0, _safe_float(cue.fade_in, 0.0)))
+        self.spin_fade_out.setValue(max(0.0, _safe_float(cue.fade_out, 0.0)))
+        self.spin_crossfade.setValue(max(0.0, _safe_float(getattr(cue, "crossfade", 0.0), 0.0)))
+        self.spin_hold_time.setValue(max(0.0, _safe_float(cue.hold_time, 0.0)))
+        self.spin_pre_delay.setValue(max(0.0, _safe_float(getattr(cue, "pre_delay", 0.0), 0.0)))
+        self.spin_post_delay.setValue(max(0.0, _safe_float(getattr(cue, "post_delay", 0.0), 0.0)))
+        safe_volume = max(0.0, min(1.0, _safe_float(cue.volume, 1.0)))
+        self.slider_volume.setValue(round(safe_volume * 100))
 
         self.chk_loop.setChecked(cue.loop)
         self.combo_loop_mode.setEnabled(cue.loop)
         self.spin_loop_count.setEnabled(cue.loop)
         self.spin_loop_fade.setEnabled(cue.loop)
-        self.spin_loop_fade.setValue(float(getattr(cue, "loop_fade", 0.0)))
+        self.spin_loop_fade.setValue(max(0.0, _safe_float(getattr(cue, "loop_fade", 0.0), 0.0)))
 
         count = getattr(cue, "loop_count", 0)
         preset_idx = _COUNT_TO_PRESET_IDX.get(count)
@@ -2392,8 +2418,8 @@ class CueInspectorPanel(QGroupBox):
             self.spin_loop_count.setValue(count)
             self.spin_loop_count.setVisible(True)
 
-        self.spin_in.setValue(cue.in_point)
-        self.spin_out.setValue(cue.out_point if cue.out_point else 0.0)
+        self.spin_in.setValue(max(0.0, _safe_float(cue.in_point, 0.0)))
+        self.spin_out.setValue(max(0.0, _safe_float(cue.out_point, 0.0)) if cue.out_point else 0.0)
 
         aspect_idx = 0
         for idx, (label, val) in enumerate(_ASPECT_OPTIONS):
@@ -2404,9 +2430,12 @@ class CueInspectorPanel(QGroupBox):
 
         # Loudness & EBU R128 Normalization
         if cue.loudness_lufs is not None:
-            sign = "+" if cue.auto_gain_db > 0 else ""
+            lufs_val = _safe_float(cue.loudness_lufs, 0.0)
+            peak_val = _safe_float(cue.true_peak_dbfs, 0.0)
+            gain_val = _safe_float(cue.auto_gain_db, 0.0)
+            sign = "+" if gain_val > 0 else ""
             self.lbl_loudness_info.setText(
-                f"📊 {cue.loudness_lufs:.1f} LUFS | Picco: {cue.true_peak_dbfs or 0.0:.1f} dBFS | Auto-Gain: {sign}{cue.auto_gain_db:.1f} dB"
+                f"📊 {lufs_val:.1f} LUFS | Picco: {peak_val:.1f} dBFS | Auto-Gain: {sign}{gain_val:.1f} dB"
             )
             self.lbl_loudness_info.setStyleSheet(
                 "background-color: #0c2017; color: #34d399; border: 1px solid #059669; "
@@ -2424,7 +2453,6 @@ class CueInspectorPanel(QGroupBox):
         self.chk_normalize_cue.blockSignals(False)
 
         has_orig = bool(getattr(cue, "original_file_path", None))
-        has_orig = bool(getattr(cue, "original_file_path", None))
         self.set_loudness_optimized(has_orig)
 
     def load_cue(self, cue: Cue | None, row: int = -1) -> None:
@@ -2435,10 +2463,18 @@ class CueInspectorPanel(QGroupBox):
         self.lbl_group_layer_conflict.setVisible(False)
 
         if cue is None:
+            self._loaded_cue_id = None
+            self.set_media_duration(0.0)
             self.setTitle("ISPETTORE CUE (Nessuna cue selezionata)")
             self.tab_widget.setTabVisible(_TEXT_TAB, False)
             self.set_enabled_for_cue(False)
             return
+
+        if cue.cue_id != self._loaded_cue_id:
+            # Drop the previous cue's duration clamp before writing spin_in/spin_out,
+            # otherwise Qt silently truncates the new cue's IN/OUT values.
+            self.set_media_duration(0.0)
+            self._loaded_cue_id = cue.cue_id
 
         self._updating = True
         try:
@@ -2451,8 +2487,8 @@ class CueInspectorPanel(QGroupBox):
                 self.edit_group_q.setText(cue.q_label)
                 self.edit_group_name.setText(cue.name)
                 self.edit_group_notes.setText(cue.notes)
-                self.spin_group_pre_delay.setValue(getattr(cue, "pre_delay", 0.0))
-                self.spin_group_post_delay.setValue(getattr(cue, "post_delay", 0.0))
+                self.spin_group_pre_delay.setValue(max(0.0, _safe_float(getattr(cue, "pre_delay", 0.0), 0.0)))
+                self.spin_group_post_delay.setValue(max(0.0, _safe_float(getattr(cue, "post_delay", 0.0), 0.0)))
                 self.set_color_silent(getattr(cue, "color", ""))
                 self.set_group_mode_checked(getattr(cue, "group_mode", GroupMode.STEP.value))
                 if getattr(cue, "collapsed", False):
@@ -2504,6 +2540,8 @@ class CueInspectorPanel(QGroupBox):
         media_types = {c.media_type for c in cues}
         if len(media_types) > 1:
             self._multi_mode = True
+            self._loaded_cue_id = None
+            self.set_media_duration(0.0)
             type_list = ", ".join(sorted(mt.value for mt in media_types))
             self.setTitle(f"ISPETTORE CUE — Selezione Mista ({len(cues)} cue)")
             self.lbl_multi_banner.setText(
@@ -2520,6 +2558,9 @@ class CueInspectorPanel(QGroupBox):
 
         mtype = cues[0].media_type
         lead = anchor_cue if (anchor_cue in cues) else cues[0]
+        if lead.cue_id != self._loaded_cue_id:
+            self.set_media_duration(0.0)
+            self._loaded_cue_id = lead.cue_id
         layers = {c.layer for c in cues}
         common_layer = next(iter(layers)) if len(layers) == 1 else None
         targets = {normalize_output_target(getattr(c, "output_target", "A")) for c in cues}
@@ -2533,33 +2574,52 @@ class CueInspectorPanel(QGroupBox):
         self._updating = True
         try:
             self.setTitle(f"ISPETTORE CUE — {len(cues)} {mtype.value} (Modifica Multipla)")
-            layer_hint = (
-                f"Layer comune: L{common_layer}"
-                if common_layer is not None
-                else "Layer misti (clicca L1/L2/L3 per uniformare)"
-            )
-            self.lbl_multi_banner.setText(
-                f"⚡ MODIFICA MULTIPLA: {len(cues)} file {mtype.value} selezionati • {layer_hint}.\n"
-                "Ogni parametro modificato verrà applicato a tutti gli elementi selezionati."
-            )
-            self.lbl_multi_banner.setStyleSheet(
-                "background-color: #0d2b3e; color: #7dd3fc; border: 1px solid #0284c7; "
-                "border-radius: 4px; padding: 5px 7px; font-size: 10px; font-weight: bold;"
-            )
-            self.lbl_multi_banner.setVisible(True)
+            if mtype == MediaType.GROUP:
+                gmodes = {getattr(c, "group_mode", GroupMode.STEP.value) for c in cues}
+                common_gmode: str | None = next(iter(gmodes)) if len(gmodes) == 1 else None
+                self.lbl_multi_banner.setText(
+                    f"⚡ MODIFICA MULTIPLA: {len(cues)} gruppi selezionati.\n"
+                    "Modifica colore o modalità per uniformare i gruppi selezionati."
+                )
+                self.lbl_multi_banner.setStyleSheet(
+                    "background-color: #0d2b3e; color: #7dd3fc; border: 1px solid #0284c7; "
+                    "border-radius: 4px; padding: 5px 7px; font-size: 10px; font-weight: bold;"
+                )
+                self.lbl_multi_banner.setVisible(True)
+                self.set_enabled_for_cue(True, mtype, multi_mode=True)
+                self.edit_group_q.setText("(Multiplo)")
+                self.edit_group_name.setText(f"[{len(cues)} gruppi selezionati]")
+                self.edit_group_notes.setText("")
+                self.set_color_silent(common_color)
+                self.set_group_mode_checked(common_gmode)
+            else:
+                layer_hint = (
+                    f"Layer comune: L{common_layer}"
+                    if common_layer is not None
+                    else "Layer misti (clicca L1/L2/L3 per uniformare)"
+                )
+                self.lbl_multi_banner.setText(
+                    f"⚡ MODIFICA MULTIPLA: {len(cues)} file {mtype.value} selezionati • {layer_hint}.\n"
+                    "Ogni parametro modificato verrà applicato a tutti gli elementi selezionati."
+                )
+                self.lbl_multi_banner.setStyleSheet(
+                    "background-color: #0d2b3e; color: #7dd3fc; border: 1px solid #0284c7; "
+                    "border-radius: 4px; padding: 5px 7px; font-size: 10px; font-weight: bold;"
+                )
+                self.lbl_multi_banner.setVisible(True)
 
-            self.set_enabled_for_cue(True, mtype, multi_mode=True)
-            self.edit_cue_q.setText("(Multiplo)")
-            self.edit_cue_name.setText(f"[{len(cues)} file {mtype.value} selezionati]")
-            self.edit_cue_notes.setText("")
-            self.set_layer_checked(common_layer)
-            self.set_output_target_checked(common_target)
-            self.set_color_silent(common_color)
-            self.set_follow_mode_silent(common_mode, enabled=True)
-            self.chk_exclusive.setChecked(all(getattr(c, "exclusive", False) for c in cues))
-            self._populate_media_fields(lead)
-            if mtype == MediaType.ACTION:
-                self.action_editor.load(lead.action_spec, lead.cue_id)
+                self.set_enabled_for_cue(True, mtype, multi_mode=True)
+                self.edit_cue_q.setText("(Multiplo)")
+                self.edit_cue_name.setText(f"[{len(cues)} file {mtype.value} selezionati]")
+                self.edit_cue_notes.setText("")
+                self.set_layer_checked(common_layer)
+                self.set_output_target_checked(common_target)
+                self.set_color_silent(common_color)
+                self.set_follow_mode_silent(common_mode, enabled=True)
+                self.chk_exclusive.setChecked(all(getattr(c, "exclusive", False) for c in cues))
+                self._populate_media_fields(lead)
+                if mtype == MediaType.ACTION:
+                    self.action_editor.load(lead.action_spec, lead.cue_id)
         finally:
             self._updating = False
 
@@ -2637,12 +2697,24 @@ class CueInspectorPanel(QGroupBox):
 
         self._apply_loop_to_cue(cue)
 
-        cue.in_point = self.spin_in.value()
-        out_val = self.spin_out.value()
-        if out_val > 0 and out_val <= cue.in_point:
-            out_val = round(cue.in_point + 0.05, 2)
-            self.set_out_silent(out_val)
-        cue.out_point = out_val if out_val > 0 else None
+        dur = _safe_float(getattr(self, "_media_duration", 0.0), 0.0)
+        new_in = max(0.0, _safe_float(self.spin_in.value(), 0.0))
+        if dur > 0:
+            max_in = max(0.0, round(dur - 0.05, 2)) if dur > 0.05 else round(dur, 2)
+            new_in = max(0.0, min(max_in, new_in))
+        cue.in_point = round(new_in, 2)
+        out_val = max(0.0, _safe_float(self.spin_out.value(), 0.0))
+        if out_val <= 0.0:
+            cue.out_point = None
+        else:
+            if dur > 0:
+                out_val = min(round(dur, 2), out_val)
+            if out_val <= cue.in_point:
+                bumped = round(cue.in_point + 0.05, 2)
+                cue.out_point = None if (dur > 0 and bumped >= dur) else bumped
+            else:
+                cue.out_point = round(out_val, 2)
+            self.set_out_silent(cue.out_point or 0.0)
 
         ar_data = self.combo_aspect.currentData()
         cue.aspect_ratio = ar_data if ar_data is not None else None
@@ -2677,18 +2749,21 @@ class CueInspectorPanel(QGroupBox):
     @staticmethod
     def _update_crop_edge(cue: Cue, edge: str, norm_val: float) -> None:
         c = dict(cue.crop) if isinstance(cue.crop, dict) else {}
-        cur_l = float(c.get("x", 0.0))
-        cur_t = float(c.get("y", 0.0))
-        cur_r = max(0.0, 1.0 - cur_l - float(c.get("w", 1.0)))
-        cur_b = max(0.0, 1.0 - cur_t - float(c.get("h", 1.0)))
+        cur_l = max(0.0, min(0.99, _safe_float(c.get("x", 0.0), 0.0)))
+        cur_t = max(0.0, min(0.99, _safe_float(c.get("y", 0.0), 0.0)))
+        cur_w = max(0.01, min(1.0, _safe_float(c.get("w", 1.0), 1.0)))
+        cur_h = max(0.01, min(1.0, _safe_float(c.get("h", 1.0), 1.0)))
+        cur_r = max(0.0, 1.0 - cur_l - cur_w)
+        cur_b = max(0.0, 1.0 - cur_t - cur_h)
+        safe_nv = max(0.0, min(0.99, _safe_float(norm_val, 0.0)))
         if edge == "l":
-            cur_l = max(0.0, min(norm_val, 0.99 - cur_r))
+            cur_l = max(0.0, min(safe_nv, 0.99 - cur_r))
         elif edge == "r":
-            cur_r = max(0.0, min(norm_val, 0.99 - cur_l))
+            cur_r = max(0.0, min(safe_nv, 0.99 - cur_l))
         elif edge == "t":
-            cur_t = max(0.0, min(norm_val, 0.99 - cur_b))
+            cur_t = max(0.0, min(safe_nv, 0.99 - cur_b))
         elif edge == "b":
-            cur_b = max(0.0, min(norm_val, 0.99 - cur_t))
+            cur_b = max(0.0, min(safe_nv, 0.99 - cur_t))
         cue.crop = {
             "x": round(cur_l, 6),
             "y": round(cur_t, 6),

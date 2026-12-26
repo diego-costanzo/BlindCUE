@@ -7,9 +7,8 @@ and are re-exported here for full backward compatibility.
 
 from __future__ import annotations
 
+import html
 import platform
-
-from PySide6.QtWidgets import QMessageBox, QWidget
 
 from engine.hardware_profile import (  # noqa: F401
     PROFILE_AUTO,
@@ -23,6 +22,7 @@ from engine.hardware_profile import (  # noqa: F401
     get_hardware_details,
     get_memory_details,
 )
+from PySide6.QtWidgets import QMessageBox, QWidget
 
 
 def show_hardware_info_dialog(parent: QWidget, custom_profile: str = PROFILE_AUTO) -> None:
@@ -34,18 +34,19 @@ def show_hardware_info_dialog(parent: QWidget, custom_profile: str = PROFILE_AUT
         accel_label = "OpenGL / EGL (solo compositing, decode CPU)"
     else:
         accel_label = "Software Renderer (nessuna accelerazione GPU)"
+    screens_txt = html.escape(", ".join(prof.get("screens", [])) or "Display Principale")
     dialog_txt = (
         f"<h3>Architettura Hardware & Prestazioni BlindCue</h3>"
-        f"<p><b>Profilo Attivo:</b> <b style='color:#00bcd4;'>{prof['profile'].upper()}</b> ({prof['reason']})</p>"
-        f"<p><b>Processore (CPU):</b> {prof['cpu_model']}<br/>"
+        f"<p><b>Profilo Attivo:</b> <b style='color:#00bcd4;'>{html.escape(str(prof['profile']).upper())}</b> ({html.escape(str(prof['reason']))})</p>"
+        f"<p><b>Processore (CPU):</b> {html.escape(str(prof['cpu_model']))}<br/>"
         f"• Core / Thread rilevati: <b>{prof['cpu_cores']} core</b></p>"
         f"<p><b>Memoria RAM di Sistema:</b><br/>"
         f"• Totale: <b>{prof['total_gb']} GB</b> ({prof['total_mb']} MB)<br/>"
         f"• Disponibile: <b>{prof['avail_gb']} GB</b> ({prof['avail_mb']} MB)</p>"
-        f"<p><b>Scheda Video (GPU):</b> {prof['gpu_desc']}<br/>"
+        f"<p><b>Scheda Video (GPU):</b> {html.escape(str(prof['gpu_desc']))}<br/>"
         f"• Accelerazione Hardware: <b>{accel_label}</b><br/>"
-        f"• Schermi Rilevati: <b>{', '.join(prof.get('screens', [])) or 'Display Principale'}</b><br/>"
-        f"• Piattaforma: <b>{platform.system()} ({platform.machine()})</b></p>"
+        f"• Schermi Rilevati: <b>{screens_txt}</b><br/>"
+        f"• Piattaforma: <b>{html.escape(platform.system())} ({html.escape(platform.machine())})</b></p>"
         f"<hr/>"
         f"<h4>Ottimizzazioni per la Massima Stabilità Live:</h4>"
         f"<ul>"

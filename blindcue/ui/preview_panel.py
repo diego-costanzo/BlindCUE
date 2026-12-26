@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
@@ -31,11 +32,11 @@ class PreviewControlPanel(QGroupBox):
         self.setMinimumWidth(380)
         self._build_ui(layer0_path)
 
-    def minimumSizeHint(self) -> QSize:  # noqa: N802
+    def minimumSizeHint(self) -> QSize:
         """Lock minimum width so long cue names never stretch the Pre-Viz sector."""
         return QSize(380, 240)
 
-    def sizeHint(self) -> QSize:  # noqa: N802
+    def sizeHint(self) -> QSize:
         """Preferred size: wide enough for the preview plus its control strips."""
         return QSize(680, 560)
 
@@ -251,12 +252,14 @@ class PreviewControlPanel(QGroupBox):
     def set_time(self, current_sec: float, total_sec: float) -> None:
         """Update preview digital time counter in centesimi format ⏱ MM:SS.ss / MM:SS.ss."""
         def _fmt(sec: float) -> str:
+            sec = float(sec) if math.isfinite(float(sec)) else 0.0
             sec = max(0.0, sec)
             m = int(sec // 60)
             s = sec % 60
             return f"{m:02d}:{s:05.2f}"
 
+        tot = float(total_sec) if math.isfinite(float(total_sec)) else 0.0
         cur_str = _fmt(current_sec)
-        tot_str = _fmt(total_sec) if total_sec > 0 else "--:--.--"
+        tot_str = _fmt(tot) if tot > 0 else "--:--.--"
         self.lbl_time.setText(f"⏱ {cur_str} / {tot_str}")
 

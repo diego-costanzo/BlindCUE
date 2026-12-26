@@ -7,11 +7,13 @@ operator rehearse a fade without touching the live output.
 
 from __future__ import annotations
 
-from ui.main_window._common import *  # noqa: F403,F401,F405
+import math
+
+from ui.main_window._common import *
 from ui.main_window._common import (  # noqa: F401
-    _AutosaveWorker,
     _DEFAULT_TOP_RATIOS,
     _MEDIA_ICONS,
+    _AutosaveWorker,
     _demote_live_on_layer,
 )
 
@@ -65,6 +67,8 @@ class _PrevizMixin:
             self._img_previz_timer.stop()
             return
         dur = self._effective_timeline_end(cue)
+        if not math.isfinite(dur) or dur < 0.0:
+            dur = 0.0
         if advance:
             self._img_previz_elapsed += 0.033
         if self._img_previz_elapsed >= dur:

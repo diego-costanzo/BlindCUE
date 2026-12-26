@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
+import os
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -33,8 +35,11 @@ from PySide6.QtGui import (
 
 from engine.envelope import apply_fade_curve
 
+logger = logging.getLogger(__name__)
+
 WIDTH, HEIGHT = 1920, 1080
 DEFAULT_FONT = "sans-serif"
+_MAX_CACHE_FILES = 200
 
 VALID_POSITIONS = ("top", "center", "bottom")
 VALID_ALIGNS = ("left", "center", "right")
@@ -162,16 +167,27 @@ def _safe_opt_norm(val: Any) -> float | None:
         num = float(val)
     except (TypeError, ValueError):
         return None
-    if math.isnan(num):
+    if not math.isfinite(num):
         return None
     return round(max(0.03, min(0.97, num)), 4)
 
 
 def _safe_int_range(val: Any, default: int, lo: int, hi: int) -> int:
     try:
-        return max(lo, min(hi, round(float(val))))
+        num = float(val)
     except (TypeError, ValueError):
         return default
+    if not math.isfinite(num):
+        return default
+    return max(lo, min(hi, round(num)))
+
+
+def _safe_nonneg_float(val: Any, default: float = 0.0) -> float:
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return default
+    return max(0.0, num) if math.isfinite(num) else default
 
 
 def normalize_spec(spec: dict[str, Any] | None) -> dict[str, Any]:
@@ -260,11 +276,14 @@ def compute_text_motion_transform(
     amount_pct = _safe_int_range(spec.get("effect_amount"), 100, 20, 200)
     scale_factor = amount_pct / 100.0
     curve = fade_curve if fade_curve in ("log", "scurve", "linear") else "scurve"
-    t = max(0.0, float(elapsed_sec))
+    t = _safe_nonneg_float(elapsed_sec)
+    fi = _safe_nonneg_float(fade_in)
+    fo = _safe_nonneg_float(fade_out)
+    ht = _safe_nonneg_float(hold_time)
 
     dx, dy, sm = 0.0, 0.0, 1.0
     if eff_in != "none":
-        in_dur = max(0.0, float(fade_in)) if fade_in > 0.0 else 0.6
+        in_dur = fi if fi > 0.0 else 0.6
         if t < in_dur:
             p = apply_fade_curve(t / in_dur, curve, fade_out=False)
             w = 1.0 - p
@@ -273,9 +292,9 @@ def compute_text_motion_transform(
             dy += ey
             sm *= es
 
-    if eff_out != "none" and hold_time > 0.0:
-        out_dur = min(float(hold_time), float(fade_out) if fade_out > 0.0 else 0.6)
-        out_start = max(0.0, float(hold_time) - out_dur)
+    if eff_out != "none" and ht > 0.0:
+        out_dur = min(ht, fo if fo > 0.0 else 0.6)
+        out_start = max(0.0, ht - out_dur)
         if out_dur > 1e-4 and t > out_start:
             p = apply_fade_curve(min(1.0, (t - out_start) / out_dur), curve, fade_out=False)
             ex, ey, es = _effect_offset(eff_out, p, scale_factor)
@@ -288,9 +307,10 @@ def compute_text_motion_transform(
 
 def motion_animation_end(spec: dict[str, Any] | None, fade_in: float) -> float:
     """Return the time in seconds when the entry motion finishes."""
+    fi = _safe_nonneg_float(fade_in)
     if not spec or str(spec.get("effect_in") or "none") == "none":
-        return max(0.0, float(fade_in))
-    return max(0.0, float(fade_in)) if fade_in > 0.0 else 0.6
+        return fi
+    return fi if fi > 0.0 else 0.6
 
 
 def _wrap_paragraph(line: str, fm: QFontMetricsF, max_w: float) -> list[str]:
@@ -427,15 +447,69 @@ def _cache_dir() -> Path:
     return folder
 
 
+def _prune_cache(folder: Path, *, max_files: int = _MAX_CACHE_FILES, protect: Path | None = None) -> None:
+    """Remove stale temp files and prune oldest cached caption PNGs past *max_files*."""
+    try:
+        entries = list(folder.iterdir())
+    except OSError:
+        return
+    pngs: list[tuple[float, Path]] = []
+    for entry in entries:
+        if protect is not None and entry == protect:
+            continue
+        if entry.name.startswith(".tmp_caption_"):
+            try:
+                entry.unlink(missing_ok=True)
+            except OSError:
+                pass
+            continue
+        if entry.name.startswith("caption_") and entry.suffix == ".png":
+            try:
+                pngs.append((entry.stat().st_mtime, entry))
+            except OSError:
+                continue
+    keep_others = max(0, max_files - (1 if protect is not None else 0))
+    if len(pngs) <= keep_others:
+        return
+    pngs.sort(key=lambda pair: pair[0])
+    for _mtime, old_path in pngs[: len(pngs) - keep_others]:
+        try:
+            old_path.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.debug("Could not remove old caption cache file %s: %s", old_path, exc)
+
+
 def render_text_png(spec: dict[str, Any] | None) -> str:
-    """Render *spec* to a cached PNG and return its path (re-used if it exists)."""
+    """Render *spec* to a cached PNG atomically and return its path (re-used if it exists)."""
     s = normalize_spec(spec)
     digest = hashlib.sha256(
         json.dumps(s, sort_keys=True, ensure_ascii=False).encode("utf-8")
     ).hexdigest()[:12]
-    path = _cache_dir() / f"caption_{digest}.png"
-    if not path.is_file() and not render_text_image(s).save(str(path), "PNG"):
-        raise OSError(f"Cannot write text cue image: {path}")
+    folder = _cache_dir()
+    path = folder / f"caption_{digest}.png"
+    try:
+        if path.is_file() and path.stat().st_size > 8:
+            with open(path, "rb") as fh:
+                if fh.read(8) == b"\x89PNG\r\n\x1a\n":
+                    return str(path)
+    except OSError:
+        pass
+
+    fd, tmp_name = tempfile.mkstemp(dir=folder, prefix=".tmp_caption_", suffix=".png")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        if not render_text_image(s).save(str(tmp_path), "PNG"):
+            raise OSError(f"Cannot write text cue image: {path}")
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+    _prune_cache(folder, max_files=_MAX_CACHE_FILES, protect=path)
     return str(path)
 
 

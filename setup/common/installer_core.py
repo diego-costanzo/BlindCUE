@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 SETUP_DIR = Path(__file__).resolve().parent.parent
@@ -183,9 +184,43 @@ def _linux_desktop_shortcuts() -> list[Path]:
     return unique
 
 
+_FORBIDDEN_SYSTEM_DIRS = frozenset({
+    "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/opt",
+    "/proc", "/root", "/run", "/sbin", "/srv", "/sys", "/usr", "/var",
+    "/Applications", "/Library", "/System", "/Users",
+    str(Path(tempfile.gettempdir()).resolve()),
+})
+
+
+def _is_safe_uninstall_target(target: Path) -> bool:
+    """Reject dangerous paths (root, home, repo/subpaths, system dirs) before rmtree."""
+    try:
+        resolved = target.resolve()
+        home = Path.home().resolve()
+        repo = REPO_ROOT.resolve()
+    except OSError:
+        return False
+
+    if resolved == resolved.parent:
+        return False
+    if resolved in (home, repo):
+        return False
+    if resolved in home.parents or resolved in repo.parents:
+        return False
+    if resolved.is_relative_to(repo):
+        return False
+    return str(resolved) not in _FORBIDDEN_SYSTEM_DIRS
+
+
 def _remove_path(path: Path) -> bool:
-    """Delete a file or a directory tree if present. Never raises."""
-    if path.is_dir() and not path.is_symlink():
+    """Delete a file, symlink, or directory tree if present. Never raises."""
+    if path.is_symlink():
+        try:
+            path.unlink()
+        except OSError:
+            return False
+        return True
+    if path.is_dir():
         shutil.rmtree(path, ignore_errors=True)
         return True
     if path.exists():
@@ -210,7 +245,15 @@ def uninstall(
     target = install_dir(platform)
     removed: list[str] = []
 
-    if target.exists():
+    if target.is_symlink():
+        try:
+            target.unlink()
+            removed.append(str(target))
+        except OSError:
+            pass
+    elif target.exists():
+        if not _is_safe_uninstall_target(target):
+            raise ValueError(f"Refusing to delete unsafe uninstall target: {target}")
         shutil.rmtree(target, ignore_errors=True)
         removed.append(str(target))
 
@@ -234,10 +277,12 @@ def uninstall(
     elif platform == "macos":
         # Il bundle è la destinazione stessa: qui va solo la registrazione
         # nel Launchpad/Dock, senza la quale resterebbe un'icona fantasma.
-        extras = [install_dir("macos").parent / "BlindCue Uninstall.command"]
+        extras = [target.parent / "BlindCue Uninstall.command"]
         for tool in (
-            "/System/Library/Frameworks/CoreServices.framework/Frameworks/"
-            "LaunchServices.framework/Support/lsregister",
+            (
+                "/System/Library/Frameworks/CoreServices.framework/Frameworks/"
+                "LaunchServices.framework/Support/lsregister"
+            ),
         ):
             if Path(tool).is_file():
                 try:

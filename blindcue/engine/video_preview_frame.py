@@ -13,6 +13,7 @@ projector output.
 from __future__ import annotations
 
 import logging
+import math
 import shutil
 import subprocess
 import threading
@@ -40,6 +41,26 @@ _DEFAULT_MAX_SCAN_SEC = 8.0
 _DEFAULT_FPS = 4
 _DEFAULT_TIMEOUT_SEC = 4.0
 _MAX_PPM_BYTES = 16 * 1024 * 1024  # guard against corrupt headers
+
+
+def _safe_nonneg_float(value: float, default: float = 0.0) -> float:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(v) or v < 0.0:
+        return default
+    return v
+
+
+def _safe_pos_float(value: float, minimum: float, default: float) -> float:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(v):
+        return default
+    return max(minimum, v)
 
 
 def _sample_luma_stats_qimage(img: QImage) -> tuple[float, float]:
@@ -175,9 +196,10 @@ def extract_first_visible_frame(
         return None
 
     safe_fps = max(1, int(fps))
-    safe_start = max(0.0, float(start_sec))
-    safe_scan = max(0.5, float(max_scan_sec))
-    deadline = time.monotonic() + max(0.5, float(timeout_sec))
+    safe_start = _safe_nonneg_float(start_sec, 0.0)
+    safe_scan = _safe_pos_float(max_scan_sec, 0.5, _DEFAULT_MAX_SCAN_SEC)
+    safe_timeout = _safe_pos_float(timeout_sec, 0.5, _DEFAULT_TIMEOUT_SEC)
+    deadline = time.monotonic() + safe_timeout
 
     cmd = [
         *low_priority_prefix(),
@@ -203,6 +225,19 @@ def extract_first_visible_frame(
 
     proc: subprocess.Popen[bytes] | None = None
     best_fallback: tuple[float, int, int, bytes, float] | None = None
+    timed_out = False
+
+    def _on_timeout() -> None:
+        nonlocal timed_out
+        timed_out = True
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+    timer = threading.Timer(safe_timeout, _on_timeout)
+    timer.daemon = True
     try:
         proc = subprocess.Popen(
             cmd,
@@ -210,13 +245,14 @@ def extract_first_visible_frame(
             stderr=subprocess.DEVNULL,
             **child_process_kwargs(),
         )
+        timer.start()
         if proc.stdout is None:
             return None
         idx = 0
         max_frames = int(safe_scan * safe_fps) + 1
-        while idx < max_frames and time.monotonic() < deadline:
+        while idx < max_frames and not timed_out and time.monotonic() < deadline:
             frame = _read_next_ppm(proc.stdout)
-            if frame is None:
+            if frame is None or timed_out:
                 break
             w, h, data = frame
             offset = idx / float(safe_fps)
@@ -233,6 +269,7 @@ def extract_first_visible_frame(
         logger.debug("[PREVIEW_PROBE] ffmpeg probe failed for %s", file_path, exc_info=True)
         return None
     finally:
+        timer.cancel()
         if proc is not None:
             _reap_process(proc)
 
@@ -254,7 +291,8 @@ def _run_single_frame_ffmpeg(
     input_seek: bool,
     timeout_sec: float = 2.0,
 ) -> QImage | None:
-    safe_sec = max(0.0, float(at_sec))
+    safe_sec = _safe_nonneg_float(at_sec, 0.0)
+    safe_timeout = _safe_pos_float(timeout_sec, 0.05, 2.0)
     seek_args = ["-ss", f"{safe_sec:.3f}"]
     if input_seek:
         cmd = [
@@ -312,7 +350,7 @@ def _run_single_frame_ffmpeg(
             except OSError:
                 pass
 
-    timer = threading.Timer(max(0.05, float(timeout_sec)), _on_timeout)
+    timer = threading.Timer(safe_timeout, _on_timeout)
     timer.daemon = True
     try:
         proc = subprocess.Popen(
@@ -338,6 +376,7 @@ def _run_single_frame_ffmpeg(
             _reap_process(proc)
 
 
+_NO_FAST_SEEK_LOCK = threading.Lock()
 _NO_FAST_SEEK_PATHS: set[str] = set()
 
 
@@ -357,28 +396,32 @@ def extract_frame_at(
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         return None
-    safe_timeout = max(0.05, float(timeout_sec))
+    safe_sec = _safe_nonneg_float(at_sec, 0.0)
+    safe_timeout = _safe_pos_float(timeout_sec, 0.05, 2.0)
     deadline = time.monotonic() + safe_timeout
     abs_path = file_path
-    if at_sec > 0.0 and abs_path not in _NO_FAST_SEEK_PATHS:
+    with _NO_FAST_SEEK_LOCK:
+        skip_fast_seek = abs_path in _NO_FAST_SEEK_PATHS
+    if safe_sec > 0.0 and not skip_fast_seek:
         remaining = deadline - time.monotonic()
         if remaining <= 0.0:
             return None
         img = _run_single_frame_ffmpeg(
-            ffmpeg, file_path, at_sec, input_seek=True, timeout_sec=remaining
+            ffmpeg, file_path, safe_sec, input_seek=True, timeout_sec=remaining
         )
         if img is not None:
             return img
         if time.monotonic() >= deadline:
             return None
-        if len(_NO_FAST_SEEK_PATHS) < 64:
-            _NO_FAST_SEEK_PATHS.add(abs_path)
-    if at_sec > 0.0:
+        with _NO_FAST_SEEK_LOCK:
+            if len(_NO_FAST_SEEK_PATHS) < 64:
+                _NO_FAST_SEEK_PATHS.add(abs_path)
+    if safe_sec > 0.0:
         remaining = deadline - time.monotonic()
         if remaining <= 0.0:
             return None
         return _run_single_frame_ffmpeg(
-            ffmpeg, file_path, at_sec, input_seek=False, timeout_sec=remaining
+            ffmpeg, file_path, safe_sec, input_seek=False, timeout_sec=remaining
         )
     remaining = deadline - time.monotonic()
     if remaining <= 0.0:

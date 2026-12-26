@@ -18,6 +18,7 @@ import json
 import logging
 import math
 import os
+import selectors
 import shutil
 import subprocess
 import threading
@@ -143,19 +144,24 @@ def probe_video_metadata(file_path: str, timeout_sec: float = 10.0) -> tuple[int
             check=False,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_sec,
             stdin=subprocess.DEVNULL,
             **child_process_kwargs(),
         )
-        if proc.returncode != 0 or not proc.stdout.strip():
+        if proc.returncode != 0 or not (proc.stdout or "").strip():
             return None
         payload = json.loads(proc.stdout)
-        streams = payload.get("streams") or []
-        if not streams:
+        if not isinstance(payload, dict):
+            return None
+        streams = payload.get("streams")
+        if not isinstance(streams, list) or not streams or not isinstance(streams[0], dict):
             return None
         w = int(streams[0].get("width") or 0)
         h = int(streams[0].get("height") or 0)
-        raw_dur = (payload.get("format") or {}).get("duration")
+        fmt = payload.get("format")
+        raw_dur = fmt.get("duration") if isinstance(fmt, dict) else None
         dur = float(raw_dur) if raw_dur not in (None, "", "N/A") else 0.0
         if not math.isfinite(dur):
             dur = 0.0
@@ -260,7 +266,11 @@ def optimize_image_file(
     _, max_long, max_short = RESOLUTION_PROFILES.get(
         profile_key, RESOLUTION_PROFILES["1080p"]
     )
-    dest_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        logger.warning("[MEDIA-OPT] Cannot create output dir %s: %s", dest_dir, exc)
+        return None
 
     reader = QImageReader(source_path)
     reader.setAutoTransform(True)
@@ -282,11 +292,11 @@ def optimize_image_file(
     fmt_bytes = b"png" if has_alpha else b"jpeg"
     try:
         out_path = dest_dir / _target_filename(source_path, profile_key, out_ext)
+        if out_path.is_file() and out_path.stat().st_size > 256:
+            return str(out_path)
     except OSError as exc:
         logger.warning("[MEDIA-OPT] Could not stat %s: %s", source_path, exc)
         return None
-    if out_path.is_file() and out_path.stat().st_size > 256:
-        return str(out_path)
 
     tmp_path = dest_dir / f".{out_path.stem}.{os.getpid()}.tmp{out_ext}"
     try:
@@ -299,6 +309,9 @@ def optimize_image_file(
         if tmp_path.is_file() and tmp_path.stat().st_size > 0:
             os.replace(tmp_path, out_path)
             return str(out_path)
+        return None
+    except OSError as exc:
+        logger.warning("[MEDIA-OPT] Image save I/O failed for %s: %s", source_path, exc)
         return None
     finally:
         if tmp_path.is_file():
@@ -316,6 +329,7 @@ def optimize_video_file(
     cancel_event: threading.Event | None = None,
     progress_cb: Callable[[float], None] | None = None,
     duration_sec: float = 0.0,
+    timeout_sec: float = 300.0,
 ) -> str | None:
     """Transcode an oversized video atomically into *dest_dir* at low CPU priority.
 
@@ -343,14 +357,14 @@ def optimize_video_file(
     )
     tw, th = compute_target_dimensions(src_w, src_h, max_long, max_short, even_align=True)
 
-    dest_dir.mkdir(parents=True, exist_ok=True)
     try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
         out_path = dest_dir / _target_filename(source_path, profile_key, ".mp4")
+        if out_path.is_file() and out_path.stat().st_size > 1024:
+            return str(out_path)
     except OSError as exc:
-        logger.warning("[MEDIA-OPT] Could not stat %s: %s", source_path, exc)
+        logger.warning("[MEDIA-OPT] Could not prepare video output for %s: %s", source_path, exc)
         return None
-    if out_path.is_file() and out_path.stat().st_size > 1024:
-        return str(out_path)
 
     tmp_path = dest_dir / f".{out_path.stem}.{os.getpid()}.tmp.mp4"
 
@@ -390,18 +404,29 @@ def optimize_video_file(
             str(tmp_path),
         ]
         proc: subprocess.Popen[str] | None = None
+        sel: selectors.BaseSelector | None = None
         try:
             proc = subprocess.Popen(  # nosec B603
                 cmd,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
                 stdin=subprocess.DEVNULL,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 **child_process_kwargs(),
             )
             if proc.stdout is None:
                 return False
-            for raw_line in proc.stdout:
+            deadline = time.monotonic() + max(1.0, float(timeout_sec))
+            try:
+                if hasattr(proc.stdout, "fileno"):
+                    sel = selectors.DefaultSelector()
+                    sel.register(proc.stdout, selectors.EVENT_READ)
+            except (OSError, ValueError, TypeError):
+                sel = None
+
+            while True:
                 if cancel_event is not None and cancel_event.is_set():
                     proc.terminate()
                     try:
@@ -409,6 +434,24 @@ def optimize_video_file(
                     except subprocess.TimeoutExpired:
                         proc.kill()
                     return False
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    logger.warning("[MEDIA-OPT] ffmpeg timed out for %s", source_path)
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    return False
+                if sel is not None:
+                    events = sel.select(timeout=min(0.25, remaining))
+                    if not events:
+                        if proc.poll() is not None:
+                            break
+                        continue
+                raw_line = proc.stdout.readline()
+                if not raw_line:
+                    break
                 line = raw_line.strip()
                 if progress_cb is not None and eff_dur > 0 and line.startswith("out_time_ms="):
                     try:
@@ -417,12 +460,17 @@ def optimize_video_file(
                         progress_cb(frac)
                     except ValueError:
                         pass
-            proc.wait(timeout=30.0)
+            proc.wait(timeout=max(1.0, min(30.0, deadline - time.monotonic())))
             return proc.returncode == 0
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
             logger.warning("[MEDIA-OPT] ffmpeg encode failed for %s: %s", source_path, exc)
             return False
         finally:
+            if sel is not None:
+                try:
+                    sel.close()
+                except (OSError, ValueError):
+                    pass
             if proc is not None and proc.poll() is None:
                 try:
                     proc.kill()
@@ -458,6 +506,9 @@ def optimize_video_file(
         if progress_cb is not None:
             progress_cb(1.0)
         return str(out_path)
+    except OSError as exc:
+        logger.warning("[MEDIA-OPT] Video save I/O failed for %s: %s", source_path, exc)
+        return None
     finally:
         if tmp_path.is_file():
             try:
@@ -510,30 +561,34 @@ class ShowMediaOptimizerWorker(QRunnable):
 
             t0 = time.monotonic()
             out_file: str | None = None
-            if cand.media_type == MediaType.IMAGE:
-                out_file = optimize_image_file(
-                    cand.source_path, self.dest_dir, self.profile_key
-                )
-                if out_file is not None:
-                    try:
-                        self.signals.item_progress.emit(idx, total, 1.0)
-                    except RuntimeError:
-                        return
-            elif cand.media_type == MediaType.VIDEO:
-                def _on_prog(frac: float, cur_i: int = idx) -> None:
-                    try:
-                        self.signals.item_progress.emit(cur_i, total, frac)
-                    except RuntimeError:
-                        pass
+            try:
+                if cand.media_type == MediaType.IMAGE:
+                    out_file = optimize_image_file(
+                        cand.source_path, self.dest_dir, self.profile_key
+                    )
+                    if out_file is not None:
+                        try:
+                            self.signals.item_progress.emit(idx, total, 1.0)
+                        except RuntimeError:
+                            return
+                elif cand.media_type == MediaType.VIDEO:
+                    def _on_prog(frac: float, cur_i: int = idx) -> None:
+                        try:
+                            self.signals.item_progress.emit(cur_i, total, frac)
+                        except RuntimeError:
+                            pass
 
-                out_file = optimize_video_file(
-                    cand.source_path,
-                    self.dest_dir,
-                    self.profile_key,
-                    cancel_event=self.cancel_event,
-                    progress_cb=_on_prog,
-                    duration_sec=cand.duration_sec,
-                )
+                    out_file = optimize_video_file(
+                        cand.source_path,
+                        self.dest_dir,
+                        self.profile_key,
+                        cancel_event=self.cancel_event,
+                        progress_cb=_on_prog,
+                        duration_sec=cand.duration_sec,
+                    )
+            except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, TypeError) as exc:
+                logger.warning("[MEDIA-OPT] Unexpected error optimizing %s: %s", cand.source_path, exc)
+                out_file = None
 
             if self.cancel_event.is_set():
                 break

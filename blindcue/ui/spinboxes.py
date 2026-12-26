@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import math
 
 from PySide6.QtCore import QLocale, QSize
 from PySide6.QtGui import QColor, QPainter, QPen, QValidator
-from PySide6.QtWidgets import QDoubleSpinBox, QSizePolicy, QStyle, QStyleOptionSpinBox, QWidget
+from PySide6.QtWidgets import (
+    QDoubleSpinBox,
+    QSizePolicy,
+    QStyle,
+    QStyleOptionSpinBox,
+    QWidget,
+)
 
 from ui.theme import CLR_ACCENT
 
@@ -25,7 +32,7 @@ class SmartDoubleSpinBox(QDoubleSpinBox):
         if le is not None:
             le.setTextMargins(8, 0, 2, 0)
 
-    def minimumSizeHint(self) -> QSize:  # noqa: N802
+    def minimumSizeHint(self) -> QSize:
         """Keep the box narrow: four numeric fields often share one row."""
         sh = super().minimumSizeHint()
         return QSize(min(sh.width(), 76), max(26, sh.height()))
@@ -41,8 +48,8 @@ class SmartDoubleSpinBox(QDoubleSpinBox):
             clean = clean[:-len(suffix)]
         return clean.strip()
 
-    def validate(self, input_text: str, pos: int):  # noqa: N802
-        """Accept both '.' and ',' while typing; reject out-of-range values."""
+    def validate(self, input_text: str, pos: int):
+        """Accept both '.' and ',' while typing; reject invalid/non-finite values."""
         clean_text = input_text.replace(",", ".")
         special = self.specialValueText()
         if special and (input_text == special or clean_text == special):
@@ -53,23 +60,26 @@ class SmartDoubleSpinBox(QDoubleSpinBox):
             return (QValidator.State.Intermediate, input_text, pos)
         try:
             val = float(val_str)
+            if not math.isfinite(val):
+                return (QValidator.State.Invalid, input_text, pos)
             if self.minimum() <= val <= self.maximum():
                 return (QValidator.State.Acceptable, input_text, pos)
             return (QValidator.State.Intermediate, input_text, pos)
         except ValueError:
             return (QValidator.State.Invalid, input_text, pos)
 
-    def valueFromText(self, text: str) -> float:  # noqa: N802
-        """Parse the edited text, falling back to the minimum on invalid input."""
+    def valueFromText(self, text: str) -> float:
+        """Parse the edited text, falling back to the minimum on invalid/non-finite input."""
         special = self.specialValueText()
         if special and text == special:
             return self.minimum()
         try:
-            return float(self._strip_affixes(text))
+            val = float(self._strip_affixes(text))
+            return val if math.isfinite(val) else self.minimum()
         except ValueError:
             return self.minimum()
 
-    def paintEvent(self, event) -> None:  # noqa: N802
+    def paintEvent(self, event) -> None:
         """Paint default widget then draw crisp '+' and '-' glyphs on spin buttons."""
         super().paintEvent(event)
 
@@ -124,7 +134,11 @@ class InPointSpinBox(SmartDoubleSpinBox):
 
     def set_media_duration(self, duration_sec: float) -> None:
         """Clamp the IN spinbox upper bound to the real media duration."""
-        self._media_duration = max(0.0, float(duration_sec))
+        try:
+            raw = float(duration_sec)
+        except (TypeError, ValueError):
+            raw = 0.0
+        self._media_duration = raw if (math.isfinite(raw) and raw > 0.0) else 0.0
         if self._media_duration > 0:
             upper = (
                 round(self._media_duration - 0.05, 2)
@@ -151,17 +165,21 @@ class OutPointSpinBox(SmartDoubleSpinBox):
 
     def set_media_duration(self, duration_sec: float) -> None:
         """Update the upper bound of the time spinbox from the media length."""
-        self._media_duration = max(0.0, float(duration_sec))
+        try:
+            raw = float(duration_sec)
+        except (TypeError, ValueError):
+            raw = 0.0
+        self._media_duration = raw if (math.isfinite(raw) and raw > 0.0) else 0.0
         if self._media_duration > 0:
             self.setMaximum(round(self._media_duration, 2))
         else:
             self.setMaximum(99999.0)
 
-    def stepBy(self, steps: int) -> None:  # noqa: N802
+    def stepBy(self, steps: int) -> None:
         """Step by seconds, clamping at the media duration instead of the sentinel."""
         cur = self.value()
         if cur == 0.0 and steps < 0 and self._media_duration > 0:
-            target = max(0.05, self._media_duration + (steps * self.singleStep()))
+            target = min(self.maximum(), max(0.05, self._media_duration + (steps * self.singleStep())))
             self.setValue(round(target, 2))
             return
         if cur == 0.0 and steps > 0 and self._media_duration > 0:

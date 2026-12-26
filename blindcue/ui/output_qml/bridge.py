@@ -4,20 +4,15 @@ from __future__ import annotations
 
 import math
 
-from models.surface import MaskType, SurfaceDefinition, SurfaceMode
-from PySide6.QtCore import Property, QObject, QPointF, QRectF, Qt, Signal
+from models.surface import SurfaceDefinition
+from PySide6.QtCore import Property, QObject, Signal
 from PySide6.QtGui import (
-    QBrush,
-    QColor,
-    QFont,
     QMatrix4x4,
     QPainter,
-    QPainterPath,
-    QPen,
-    QPolygonF,
-    QTransform,
 )
 from PySide6.QtQuick import QQuickPaintedItem
+
+from ui.output_common import draw_calibration_overlay, safe_finite_float
 
 # Qt Quick Image.FillMode enum values:
 #   Image.Stretch = 0
@@ -26,25 +21,7 @@ IMAGE_FILL_STRETCH = 0
 IMAGE_FILL_PRESERVE_ASPECT_FIT = 1
 
 
-def _finite_float(
-    value: float,
-    default: float = 0.0,
-    *,
-    lo: float | None = None,
-    hi: float | None = None,
-) -> float:
-    """Coerce *value* to a finite float, falling back to *default* on NaN/Inf."""
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
-        v = default
-    if not math.isfinite(v):
-        v = default
-    if lo is not None and v < lo:
-        v = lo
-    if hi is not None and v > hi:
-        v = hi
-    return v
+_finite_float = safe_finite_float
 
 
 def _finite_int(value: int, default: int = 1, *, lo: int | None = None) -> int:
@@ -966,268 +943,13 @@ class QmlCalibrationOverlay(QQuickPaintedItem):
         if self._full_calib or any(s.mask_show_guide for s in self._surfaces):
             self.update()
 
-    @staticmethod
-    def _draw_guide_badge(
-        painter: QPainter,
-        cx: float,
-        cy: float,
-        text: str,
-        col: QColor,
-    ) -> None:
-        font_b = QFont("sans-serif", 9, QFont.Weight.Bold)
-        painter.setFont(font_b)
-        bw = painter.fontMetrics().horizontalAdvance(text) + 18
-        bh = 22
-        badge_rect = QRectF(cx - bw / 2, cy - bh / 2, bw, bh)
-        painter.setBrush(QBrush(QColor(15, 23, 42, 240)))
-        painter.setPen(QPen(col, 1.5))
-        painter.drawRoundedRect(badge_rect, 4, 4)
-        painter.setPen(QColor(255, 255, 255))
-        painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, text)
-
     def paint(self, painter: QPainter) -> None:
         """Draw the 10% alignment grid, surface outlines, mask guides, and F7 banner."""
-        w = float(self.width())
-        h = float(self.height())
-        if w <= 0.0 or h <= 0.0:
-            return
-
-        is_full_calib = self._full_calib
-        surfaces = self._surfaces
-        has_mask_guide = any(s.mask_show_guide for s in surfaces)
-        if not is_full_calib and not has_mask_guide:
-            return
-
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-
-        if is_full_calib:
-            # 1. Subtle projector alignment crosshatch grid (every 10%)
-            grid_pen = QPen(QColor(71, 85, 105, 130), 1, Qt.PenStyle.DashLine)
-            painter.setPen(grid_pen)
-            for i in range(1, 10):
-                gx = w * (i / 10.0)
-                gy = h * (i / 10.0)
-                painter.drawLine(QPointF(gx, 0.0), QPointF(gx, h))
-                painter.drawLine(QPointF(0.0, gy), QPointF(w, gy))
-
-            # Center optical crosshair (50%, 50%)
-            cx, cy = w * 0.5, h * 0.5
-            center_pen = QPen(QColor(255, 255, 255, 200), 2, Qt.PenStyle.SolidLine)
-            painter.setPen(center_pen)
-            painter.drawLine(QPointF(cx - 30.0, cy), QPointF(cx + 30.0, cy))
-            painter.drawLine(QPointF(cx, cy - 30.0), QPointF(cx, cy + 30.0))
-            painter.drawEllipse(QPointF(cx, cy), 16.0, 16.0)
-
-            # 2. Dual projector / multi-screen seam indicator (if wide aspect ratio >= 2.0)
-            if w / h >= 2.0:
-                seam_pen = QPen(QColor(244, 63, 94, 220), 2, Qt.PenStyle.DashDotLine)
-                painter.setPen(seam_pen)
-                painter.drawLine(QPointF(cx, 0.0), QPointF(cx, h))
-
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QBrush(QColor(15, 23, 42, 230)))
-                seam_badge = QRectF(cx - 100.0, 46.0, 200.0, 24.0)
-                painter.drawRoundedRect(seam_badge, 4, 4)
-                painter.setPen(QPen(QColor(244, 63, 94), 1))
-                painter.drawRoundedRect(seam_badge, 4, 4)
-                painter.setPen(QColor(255, 255, 255))
-                font_seam = QFont("sans-serif", 9)
-                font_seam.setBold(True)
-                painter.setFont(font_seam)
-                painter.drawText(seam_badge, Qt.AlignmentFlag.AlignCenter, "GIUNZIONE 50% (DUAL)")
-
-        # 3. Draw surfaces and masks
-        corner_names = ["C1 · TL", "C2 · TR", "C3 · BR", "C4 · BL"]
-        font_label = QFont("sans-serif", 10)
-        font_label.setBold(True)
-        font_corner = QFont("sans-serif", 9)
-        font_corner.setBold(True)
-
-        for s in surfaces:
-            is_active = s.surface_id == self._active_surface_id
-            base_col = QColor(s.color if s.color else "#00f0ff")
-            if not base_col.isValid():
-                base_col = QColor("#00f0ff")
-            if is_active:
-                col = QColor(0, 240, 255) if base_col.name() != "#00f0ff" else QColor(245, 158, 11)
-                stroke_pen = QPen(col, 3, Qt.PenStyle.SolidLine)
-                fill_brush = QBrush(QColor(col.red(), col.green(), col.blue(), 45))
-            else:
-                col = base_col
-                stroke_pen = QPen(col, 2, Qt.PenStyle.DashLine)
-                fill_brush = QBrush(QColor(col.red(), col.green(), col.blue(), 15))
-
-            is_quad = s.mode == SurfaceMode.QUAD.value and len(s.corners) >= 4
-            if is_quad:
-                p0 = QPointF(w * s.corners[0][0], h * s.corners[0][1])
-                p1 = QPointF(w * s.corners[1][0], h * s.corners[1][1])
-                p2 = QPointF(w * s.corners[2][0], h * s.corners[2][1])
-                p3 = QPointF(w * s.corners[3][0], h * s.corners[3][1])
-                poly = QPolygonF([p0, p1, p2, p3])
-
-                if is_full_calib:
-                    painter.setPen(stroke_pen)
-                    painter.setBrush(fill_brush)
-                    painter.drawPolygon(poly)
-
-                    diag_pen = QPen(QColor(col.red(), col.green(), col.blue(), 160), 1, Qt.PenStyle.DotLine)
-                    painter.setPen(diag_pen)
-                    painter.drawLine(p0, p2)
-                    painter.drawLine(p1, p3)
-
-                corners = [p0, p1, p2, p3]
-                scx = (p0.x() + p1.x() + p2.x() + p3.x()) / 4.0
-                scy = (p0.y() + p1.y() + p2.y() + p3.y()) / 4.0
-                sw_px = int(w * s.w)
-                sh_px = int(h * s.h)
-                rect = QRectF()
-                rx = ry = rw = rh = 0.0
-            else:
-                rx, ry = w * s.x, h * s.y
-                rw, rh = w * s.w, h * s.h
-                rect = QRectF(rx, ry, rw, rh)
-
-                if is_full_calib:
-                    painter.setPen(stroke_pen)
-                    painter.setBrush(fill_brush)
-                    painter.drawRect(rect)
-
-                    diag_pen = QPen(QColor(col.red(), col.green(), col.blue(), 160), 1, Qt.PenStyle.DotLine)
-                    painter.setPen(diag_pen)
-                    painter.drawLine(rect.topLeft(), rect.bottomRight())
-                    painter.drawLine(rect.topRight(), rect.bottomLeft())
-
-                corners = [rect.topLeft(), rect.topRight(), rect.bottomRight(), rect.bottomLeft()]
-                scx, scy = rect.center().x(), rect.center().y()
-                sw_px, sh_px = int(rw), int(rh)
-                p0, p1, p2, p3 = corners
-
-            # Mask overlay guides
-            if is_full_calib or s.mask_show_guide:
-                if s.mask_type == MaskType.ELLIPSE.value:
-                    is_hole = s.mask_invert
-                    col_mask = QColor("#f43f5e" if is_hole else "#00f0ff")
-                    painter.setPen(QPen(col_mask, 3, Qt.PenStyle.SolidLine))
-                    painter.setBrush(
-                        QBrush(
-                            QColor(col_mask.red(), col_mask.green(), col_mask.blue(), 40 if is_hole else 20),
-                            Qt.BrushStyle.DiagCrossPattern if is_hole else Qt.BrushStyle.SolidPattern,
-                        )
-                    )
-
-                    epath = QPainterPath()
-                    epath.addEllipse(QRectF(0.0, 0.0, 1.0, 1.0))
-                    if is_quad:
-                        src_p = QPolygonF([QPointF(0, 0), QPointF(1, 0), QPointF(1, 1), QPointF(0, 1)])
-                        dst_p = QPolygonF([p0, p1, p2, p3])
-                        m_xf = QTransform()
-                        if QTransform.quadToQuad(src_p, dst_p, m_xf):
-                            painter.drawPath(m_xf.map(epath))
-                    else:
-                        painter.drawEllipse(rect)
-
-                    dim_txt = (
-                        f"{'⭕ BUCO ELLITTICO' if is_hole else '⭕ SAGOMA ELLISSE'}: "
-                        f"{int(sw_px)}×{int(sh_px)} px"
-                    )
-                    if s.mask_feather > 0:
-                        dim_txt += f" (Feather {s.mask_feather}px)"
-                    self._draw_guide_badge(painter, scx, scy - 30.0, dim_txt, col_mask)
-
-                elif s.mask_type == MaskType.HOLE.value:
-                    is_hole = not s.mask_invert
-                    col_mask = QColor("#f43f5e" if is_hole else "#00f0ff")
-                    painter.setPen(QPen(col_mask, 3, Qt.PenStyle.SolidLine))
-                    painter.setBrush(
-                        QBrush(
-                            QColor(col_mask.red(), col_mask.green(), col_mask.blue(), 50 if is_hole else 20),
-                            Qt.BrushStyle.DiagCrossPattern if is_hole else Qt.BrushStyle.SolidPattern,
-                        )
-                    )
-
-                    hpath = QPainterPath()
-                    hpath.addRect(QRectF(s.hole_x, s.hole_y, s.hole_w, s.hole_h))
-                    if is_quad:
-                        src_p = QPolygonF([QPointF(0, 0), QPointF(1, 0), QPointF(1, 1), QPointF(0, 1)])
-                        dst_p = QPolygonF([p0, p1, p2, p3])
-                        m_xf = QTransform()
-                        if QTransform.quadToQuad(src_p, dst_p, m_xf):
-                            painter.drawPath(m_xf.map(hpath))
-                        hc_x, hc_y = scx, scy
-                    else:
-                        h_rect = QRectF(rx + rw * s.hole_x, ry + rh * s.hole_y, rw * s.hole_w, rh * s.hole_h)
-                        painter.drawRect(h_rect)
-                        hc_x = h_rect.center().x()
-                        hc_y = h_rect.center().y()
-
-                    dim_txt = (
-                        f"{'🔲 BUCO / FORATURA' if is_hole else '🔲 SAGOMA INTERNA'}: "
-                        f"{int(sw_px * s.hole_w)}×{int(sh_px * s.hole_h)} px"
-                    )
-                    if s.mask_feather > 0:
-                        dim_txt += f" (Feather {s.mask_feather}px)"
-                    self._draw_guide_badge(painter, hc_x, hc_y - 20.0, dim_txt, col_mask)
-
-            if is_full_calib:
-                # Corner reticles (C1..C4)
-                painter.setFont(font_corner)
-                for idx, cpt in enumerate(corners):
-                    painter.setPen(QPen(col, 2, Qt.PenStyle.SolidLine))
-                    painter.setBrush(QBrush(QColor(15, 23, 42, 220)))
-                    painter.drawEllipse(cpt, 12.0, 12.0)
-                    painter.drawLine(QPointF(cpt.x() - 18.0, cpt.y()), QPointF(cpt.x() + 18.0, cpt.y()))
-                    painter.drawLine(QPointF(cpt.x(), cpt.y() - 18.0), QPointF(cpt.x(), cpt.y() + 18.0))
-
-                    c_lbl = corner_names[idx]
-                    offset_x = 16.0 if idx in (0, 3) else -70.0
-                    offset_y = -16.0 if idx in (0, 1) else 24.0
-                    lbl_rect = QRectF(cpt.x() + offset_x, cpt.y() + offset_y, 60.0, 20.0)
-                    painter.setBrush(QBrush(QColor(15, 23, 42, 200)))
-                    painter.setPen(QPen(col, 1))
-                    painter.drawRoundedRect(lbl_rect, 3, 3)
-                    painter.setPen(col)
-                    painter.drawText(lbl_rect, Qt.AlignmentFlag.AlignCenter, c_lbl)
-
-                # Center optical target
-                painter.setPen(QPen(col, 2, Qt.PenStyle.SolidLine))
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawEllipse(QPointF(scx, scy), 10.0, 10.0)
-                painter.drawLine(QPointF(scx - 16.0, scy), QPointF(scx + 16.0, scy))
-                painter.drawLine(QPointF(scx, scy - 16.0), QPointF(scx, scy + 16.0))
-
-                # Surface name badge
-                mask_tag = ""
-                if s.mask_type == MaskType.ELLIPSE.value:
-                    mask_tag = " · ⭕ Ellisse"
-                elif s.mask_type == MaskType.HOLE.value:
-                    mask_tag = " · 🔲 Buco"
-                elif s.mask_type == MaskType.IMAGE.value:
-                    mask_tag = " · 🖼 PNG"
-                badge_text = f"{s.name}{mask_tag} [{sw_px}×{sh_px} px]"
-                painter.setFont(font_label)
-                bw = max(180, int(painter.fontMetrics().horizontalAdvance(badge_text) + 24))
-                bh = 28
-                badge_rect = QRectF(scx - bw / 2, scy - bh / 2, bw, bh)
-                painter.setBrush(QBrush(QColor(15, 23, 42, 230)))
-                painter.setPen(QPen(col, 2 if is_active else 1))
-                painter.drawRoundedRect(badge_rect, 5, 5)
-                painter.setPen(QColor(255, 255, 255))
-                painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge_text)
-
-        if is_full_calib:
-            # 4. Top calibration status banner
-            banner_w = 480.0
-            banner_h = 32.0
-            banner_rect = QRectF((w - banner_w) / 2.0, 8.0, banner_w, banner_h)
-            painter.setBrush(QBrush(QColor(15, 23, 42, 240)))
-            painter.setPen(QPen(QColor(0, 240, 255), 2))
-            painter.drawRoundedRect(banner_rect, 6, 6)
-            painter.setPen(QColor(255, 255, 255))
-            font_banner = QFont("sans-serif", 10)
-            font_banner.setBold(True)
-            painter.setFont(font_banner)
-            painter.drawText(
-                banner_rect,
-                Qt.AlignmentFlag.AlignCenter,
-                "📐 CALIBRAZIONE SUPERFICI LIVE · Premi F7 per Chiudere",
-            )
+        draw_calibration_overlay(
+            painter,
+            float(self.width()),
+            float(self.height()),
+            self._surfaces,
+            self._full_calib,
+            self._active_surface_id,
+        )

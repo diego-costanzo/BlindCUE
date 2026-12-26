@@ -8,6 +8,7 @@ a popup).
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from engine.text_render import (
@@ -71,13 +72,15 @@ class TextPreviewCanvas(QWidget):
 
     def set_preview(self, img: QImage, *, pos_x: float | None, pos_y: float | None, position: str, align: str) -> None:
         self._image = img
-        self._free_pos = pos_x is not None or pos_y is not None
-        if pos_x is not None:
-            self._pos_x = pos_x
+        px_ok = pos_x is not None and math.isfinite(float(pos_x))
+        py_ok = pos_y is not None and math.isfinite(float(pos_y))
+        self._free_pos = px_ok or py_ok
+        if px_ok:
+            self._pos_x = max(0.03, min(0.97, float(pos_x)))
         else:
             self._pos_x = 0.18 if align == "left" else (0.82 if align == "right" else 0.5)
-        if pos_y is not None:
-            self._pos_y = pos_y
+        if py_ok:
+            self._pos_y = max(0.03, min(0.97, float(pos_y)))
         else:
             self._pos_y = 0.16 if position == "top" else (0.5 if position == "center" else 0.84)
         self.update()
@@ -141,57 +144,59 @@ class TextPreviewCanvas(QWidget):
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        try:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
-        p.fillRect(self.rect(), QColor("#0b1118"))
-        canvas = self._canvas_rect()
+            p.fillRect(self.rect(), QColor("#0b1118"))
+            canvas = self._canvas_rect()
 
-        # Subtle dark checkerboard inside the 16:9 area so transparency is unmistakable
-        tile = 16
-        p.save()
-        p.setClipRect(canvas)
-        c1, c2 = QColor("#1e293b"), QColor("#17202e")
-        y = canvas.top()
-        row = 0
-        while y < canvas.bottom():
-            x = canvas.left()
-            col = row % 2
-            while x < canvas.right():
-                p.fillRect(QRectF(x, y, tile, tile), c1 if col % 2 == 0 else c2)
-                x += tile
-                col += 1
-            y += tile
-            row += 1
+            # Subtle dark checkerboard inside the 16:9 area so transparency is unmistakable
+            tile = 16
+            p.save()
+            p.setClipRect(canvas)
+            c1, c2 = QColor("#1e293b"), QColor("#17202e")
+            y = canvas.top()
+            row = 0
+            while y < canvas.bottom():
+                x = canvas.left()
+                col = row % 2
+                while x < canvas.right():
+                    p.fillRect(QRectF(x, y, tile, tile), c1 if col % 2 == 0 else c2)
+                    x += tile
+                    col += 1
+                y += tile
+                row += 1
 
-        # Safe-area guide (5% action/title margin)
-        safe = canvas.adjusted(
-            canvas.width() * 0.05,
-            canvas.height() * 0.05,
-            -canvas.width() * 0.05,
-            -canvas.height() * 0.05,
-        )
-        p.setPen(QPen(QColor(148, 163, 184, 70), 1.0, Qt.PenStyle.DashLine))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRect(safe)
+            # Safe-area guide (5% action/title margin)
+            safe = canvas.adjusted(
+                canvas.width() * 0.05,
+                canvas.height() * 0.05,
+                -canvas.width() * 0.05,
+                -canvas.height() * 0.05,
+            )
+            p.setPen(QPen(QColor(148, 163, 184, 70), 1.0, Qt.PenStyle.DashLine))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(safe)
 
-        # Render the transparent 1920x1080 caption frame
-        if self._image is not None and not self._image.isNull():
-            p.drawImage(canvas, self._image)
+            # Render the transparent 1920x1080 caption frame
+            if self._image is not None and not self._image.isNull():
+                p.drawImage(canvas, self._image)
 
-        # Crosshair marker while dragging (or when free position is active)
-        if self._dragging or self._free_pos:
-            cx = canvas.x() + self._pos_x * canvas.width()
-            cy = canvas.y() + self._pos_y * canvas.height()
-            p.setPen(QPen(QColor(0, 229, 255, 190), 1.0))
-            p.drawLine(QPointF(cx - 8, cy), QPointF(cx + 8, cy))
-            p.drawLine(QPointF(cx, cy - 8), QPointF(cx, cy + 8))
+            # Crosshair marker while dragging (or when free position is active)
+            if self._dragging or self._free_pos:
+                cx = canvas.x() + self._pos_x * canvas.width()
+                cy = canvas.y() + self._pos_y * canvas.height()
+                p.setPen(QPen(QColor(0, 229, 255, 190), 1.0))
+                p.drawLine(QPointF(cx - 8, cy), QPointF(cx + 8, cy))
+                p.drawLine(QPointF(cx, cy - 8), QPointF(cx, cy + 8))
 
-        p.restore()
-        p.setPen(QPen(QColor("#334155"), 1.0))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRect(canvas)
-        p.end()
+            p.restore()
+            p.setPen(QPen(QColor("#334155"), 1.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(canvas)
+        finally:
+            p.end()
 
 
 def _make_card(title: str) -> tuple[QFrame, QVBoxLayout]:
@@ -596,8 +601,14 @@ class TextCueEditorWidget(QWidget):
         self.load_spec(cur, emit=True)
 
     def set_free_position(self, pos_x: float, pos_y: float) -> None:
-        self._pos_x = round(max(0.03, min(0.97, float(pos_x))), 4)
-        self._pos_y = round(max(0.03, min(0.97, float(pos_y))), 4)
+        try:
+            fx, fy = float(pos_x), float(pos_y)
+        except (TypeError, ValueError):
+            return
+        if not (math.isfinite(fx) and math.isfinite(fy)):
+            return
+        self._pos_x = round(max(0.03, min(0.97, fx)), 4)
+        self._pos_y = round(max(0.03, min(0.97, fy)), 4)
         self._update_pos_label()
         self._schedule_emit()
 

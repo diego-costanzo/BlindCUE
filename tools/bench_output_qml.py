@@ -60,6 +60,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     os.environ["BLINDCUE_OUTPUT_BACKEND"] = args.backend
+    # Allineato a blindcue/main.py: evita deadlock del render loop threaded su Wayland/X11.
+    os.environ.setdefault("QSG_RENDER_LOOP", "basic")
 
     from engine.player_live import LivePlayer
     from PySide6.QtCore import QTimer

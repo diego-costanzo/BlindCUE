@@ -29,14 +29,20 @@ Item {
         cache: false
         asynchronous: false
         smooth: true
-        layer.enabled: rootLayer.layerBridge.maskEnabled && rootLayer.layerBridge.maskUrl !== "" && sceneBridge.isHardwareRhi
+        layer.enabled: rootLayer.width > 0 && rootLayer.height > 0
+            && rootLayer.layerBridge.maskEnabled
+            && rootLayer.layerBridge.maskUrl !== ""
+            && sceneBridge.isHardwareRhi
     }
 
     Item {
         id: layerContent
         objectName: "layerContentL" + rootLayer.layerIndex
         anchors.fill: parent
-        layer.enabled: rootLayer.layerBridge.maskEnabled && rootLayer.layerBridge.maskUrl !== "" && sceneBridge.isHardwareRhi
+        layer.enabled: rootLayer.width > 0 && rootLayer.height > 0
+            && rootLayer.layerBridge.maskEnabled
+            && rootLayer.layerBridge.maskUrl !== ""
+            && sceneBridge.isHardwareRhi
         layer.effect: MultiEffect {
             maskEnabled: true
             maskSource: surfMaskImg

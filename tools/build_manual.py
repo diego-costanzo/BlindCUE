@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from manual_features import FEATURES, ROOT, present  # noqa: E402
+from manual_features import FEATURES, ROOT, present
 
 SRC_DIR = ROOT / "docs" / "manual"
 HELP_DIR = ROOT / "blindcue" / "help"

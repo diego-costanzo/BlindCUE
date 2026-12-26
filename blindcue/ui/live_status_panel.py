@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import math
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from models.cue import Cue, MediaType
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -27,19 +29,32 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid as _qt_is_valid
 
-from models.cue import Cue, MediaType
 from ui.hold_button import HoldProgressButton
 from ui.theme import CLR_LIVE, CLR_PREVIZ, get_active_theme
 
 
+def _safe_float(val: object, default: float = 0.0) -> float:
+    try:
+        f = float(val)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return f if math.isfinite(f) else default
+
+
 def _fmt_mmss(sec: float) -> str:
-    s = max(0, int(round(sec))) if sec < 0.0 else max(0, int(sec))
+    val = _safe_float(sec, 0.0)
+    s = max(0, int(val))
     mins, rem = divmod(s, 60)
     hrs, mins = divmod(mins, 60)
     if hrs > 0:
         return f"{hrs}:{mins:02d}:{rem:02d}"
     return f"{mins:02d}:{rem:02d}"
+
+
+def _layer_desc(layer: int) -> str:
+    return f"Layer {layer - 3} · Uscita B" if layer > 3 else f"Layer {layer}"
 
 
 class _LiveLayerBar(QWidget):
@@ -107,17 +122,41 @@ class _LiveLayerBar(QWidget):
 
     def _x_to_sec(self, x: float) -> float:
         w = max(1.0, float(self.width()))
-        ratio = max(0.0, min(1.0, float(x) / w))
+        ratio = max(0.0, min(1.0, _safe_float(x, 0.0) / w))
         span = max(0.01, self._end_sec - self._start_sec)
         return self._start_sec + ratio * span
 
-    def enterEvent(self, event) -> None:  # noqa: N802
+    def _abort_scrub(self) -> None:
+        if self._is_dragging or self._hover_active:
+            self._is_dragging = False
+            self._hover_active = False
+            self._hover_x = -1.0
+            self.unsetCursor()
+            self.update()
+
+    def changeEvent(self, event: QEvent) -> None:
+        """Clear drag/hover state if the bar is disabled or deactivated."""
+        if event.type() in (QEvent.Type.EnabledChange, QEvent.Type.ActivationChange) and not self.isEnabled():
+            self._abort_scrub()
+        super().changeEvent(event)
+
+    def focusOutEvent(self, event) -> None:
+        """Clear any in-progress scrub drag when focus leaves the bar."""
+        self._abort_scrub()
+        super().focusOutEvent(event)
+
+    def hideEvent(self, event) -> None:
+        """Clear any in-progress scrub drag when the bar is hidden."""
+        self._abort_scrub()
+        super().hideEvent(event)
+
+    def enterEvent(self, event) -> None:
         """Show a pointing-hand cursor while the bar accepts seeking."""
         if self._is_seekable():
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         super().enterEvent(event)
 
-    def leaveEvent(self, event) -> None:  # noqa: N802
+    def leaveEvent(self, event) -> None:
         """Clear hover/drag feedback when the pointer leaves the bar."""
         self._hover_active = False
         self._hover_x = -1.0
@@ -125,7 +164,7 @@ class _LiveLayerBar(QWidget):
         self.update()
         super().leaveEvent(event)
 
-    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+    def mouseMoveEvent(self, event) -> None:
         """Track the hover position and emit throttled seek requests while scrubbing."""
         if not self._is_seekable():
             super().mouseMoveEvent(event)
@@ -144,7 +183,7 @@ class _LiveLayerBar(QWidget):
                 self.seek_requested.emit(self._layer_idx, target_sec)
         self.update()
 
-    def mousePressEvent(self, event) -> None:  # noqa: N802
+    def mousePressEvent(self, event) -> None:
         """Start a left-click scrub and emit the first seek request."""
         if not self._is_seekable():
             super().mousePressEvent(event)
@@ -160,31 +199,35 @@ class _LiveLayerBar(QWidget):
             return
         super().mousePressEvent(event)
 
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+    def mouseReleaseEvent(self, event) -> None:
         """Finish a scrub and emit the final seek position."""
         if event.button() == Qt.MouseButton.LeftButton and self._is_dragging:
             self._is_dragging = False
-            target_sec = self._x_to_sec(event.position().x())
-            self._pos_sec = target_sec
-            self.seek_requested.emit(self._layer_idx, target_sec)
+            if self._is_seekable():
+                target_sec = self._x_to_sec(event.position().x())
+                self._pos_sec = target_sec
+                self.seek_requested.emit(self._layer_idx, target_sec)
             self.update()
             event.accept()
             return
         super().mouseReleaseEvent(event)
 
-    def wheelEvent(self, event) -> None:  # noqa: N802
+    def wheelEvent(self, event) -> None:
         """Seek ±5 s with the mouse wheel, clamped to the in/out region."""
         if not self._is_seekable():
             super().wheelEvent(event)
             return
         delta = event.angleDelta().y()
+        if delta == 0:
+            super().wheelEvent(event)
+            return
         step = 5.0 if delta > 0 else -5.0
         new_pos = max(self._start_sec, min(self._end_sec, self._pos_sec + step))
         self.seek_requested.emit(self._layer_idx, new_pos)
         self.update()
         event.accept()
 
-    def contextMenuEvent(self, event) -> None:  # noqa: N802
+    def contextMenuEvent(self, event) -> None:
         """Show the per-layer seek / play-pause context menu."""
         if not self._is_seekable():
             super().contextMenuEvent(event)
@@ -240,17 +283,21 @@ class _LiveLayerBar(QWidget):
         if not same_live:
             self._is_paused = False
         if cue.media_type == MediaType.IMAGE:
+            hold_t = max(0.0, _safe_float(cue.hold_time, 0.0))
             self._start_sec = 0.0
-            self._end_sec = cue.hold_time if cue.hold_time > 0 else 0.0
+            self._end_sec = hold_t
             if not same_live:
                 self._pos_sec = 0.0
-            self._is_looping_inf = (cue.hold_time <= 0)
+            self._is_looping_inf = hold_t <= 0.0
         else:
-            self._start_sec = max(0.0, cue.in_point)
-            if cue.out_point is not None and cue.out_point > cue.in_point:
-                self._end_sec = cue.out_point
-            elif duration_sec > 0:
-                self._end_sec = max(self._start_sec, duration_sec)
+            in_pt = max(0.0, _safe_float(cue.in_point, 0.0))
+            out_pt = _safe_float(cue.out_point, -1.0) if cue.out_point is not None else -1.0
+            dur_s = max(0.0, _safe_float(duration_sec, 0.0))
+            self._start_sec = in_pt
+            if out_pt > in_pt:
+                self._end_sec = out_pt
+            elif dur_s > 0.0:
+                self._end_sec = max(self._start_sec, dur_s)
             elif not same_live:
                 self._end_sec = 0.0
             if not same_live:
@@ -276,20 +323,24 @@ class _LiveLayerBar(QWidget):
         """
         if not self._is_live:
             return
+        pos_val = _safe_float(pos_sec, self._pos_sec)
         changed = False
-        if start_sec is not None and abs(start_sec - self._start_sec) >= 0.01:
-            self._start_sec = max(0.0, start_sec)
-            changed = True
-        if end_sec is not None and end_sec > 0 and abs(end_sec - self._end_sec) >= 0.01:
-            self._end_sec = end_sec
-            changed = True
+        if start_sec is not None:
+            start_val = max(0.0, _safe_float(start_sec, self._start_sec))
+            if abs(start_val - self._start_sec) >= 0.01:
+                self._start_sec = start_val
+                changed = True
+        if end_sec is not None:
+            end_val = _safe_float(end_sec, self._end_sec)
+            if end_val > 0.0 and abs(end_val - self._end_sec) >= 0.01:
+                self._end_sec = end_val
+                changed = True
         if is_looping_inf is not None and is_looping_inf != self._is_looping_inf:
             self._is_looping_inf = is_looping_inf
             changed = True
-        if abs(pos_sec - self._pos_sec) >= 0.05 or changed:
-            if not self._is_dragging:
-                self._pos_sec = max(0.0, pos_sec)
-                self.update()
+        if (abs(pos_val - self._pos_sec) >= 0.05 or changed) and not self._is_dragging:
+            self._pos_sec = max(0.0, pos_val)
+            self.update()
 
     def set_phase_progress(self, cue: Cue, phase: str, elapsed_sec: float, total_sec: float) -> None:
         """Show active Pre-Delay or Post-Delay countdown bar cleanly on the layer."""
@@ -301,8 +352,8 @@ class _LiveLayerBar(QWidget):
         self._q_label = cue.q_label
         self._phase = phase
         self._start_sec = 0.0
-        self._end_sec = max(0.01, float(total_sec))
-        self._pos_sec = min(self._end_sec, max(0.0, float(elapsed_sec)))
+        self._end_sec = max(0.01, _safe_float(total_sec, 0.01))
+        self._pos_sec = min(self._end_sec, max(0.0, _safe_float(elapsed_sec, 0.0)))
         self._is_looping_inf = False
         self.update()
 
@@ -375,13 +426,18 @@ class _LiveLayerBar(QWidget):
                 right_str = "--:--"
         return is_timed, progress, left_str, right_str, remaining
 
-    def paintEvent(self, _event) -> None:  # noqa: N802
+    def paintEvent(self, _event) -> None:
         """Paint the layer progress bar, timecodes and drag thumb."""
         p = QPainter(self)
+        try:
+            self._paint_bar(p)
+        finally:
+            p.end()
+
+    def _paint_bar(self, p: QPainter) -> None:
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
         if w <= 2 or h <= 2:
-            p.end()
             return
 
         rect = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
@@ -403,7 +459,6 @@ class _LiveLayerBar(QWidget):
                 p.setPen(QColor("#7b8494"))
             p.setFont(QFont("sans-serif", 10))
             p.drawText(rect.adjusted(10, 0, -10, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, f"{self._label}: —")
-            p.end()
             return
 
         is_timed, progress, left_str, right_str, remaining = self._progress_metrics()
@@ -596,8 +651,6 @@ class _LiveLayerBar(QWidget):
             p.drawText(b_rect, Qt.AlignmentFlag.AlignCenter, time_txt)
             p.restore()
 
-        p.end()
-
 
 class _LayerRoundIconButton(QPushButton):
     """Custom-painted anti-aliased circular button with crisp vector icons (no OS emoji glyph glitch)."""
@@ -618,35 +671,64 @@ class _LayerRoundIconButton(QPushButton):
             self._mode = mode
             self.update()
 
-    def enterEvent(self, event) -> None:  # noqa: N802
+    def changeEvent(self, event: QEvent) -> None:
+        """Clear pressed/hover state when disabled."""
+        if event.type() == QEvent.Type.EnabledChange and not self.isEnabled():
+            self._hover = False
+            self._pressed = False
+            self.update()
+        super().changeEvent(event)
+
+    def focusOutEvent(self, event) -> None:
+        """Clear pressed/hover state on focus loss."""
+        if self._pressed or self._hover:
+            self._hover = False
+            self._pressed = False
+            self.update()
+        super().focusOutEvent(event)
+
+    def hideEvent(self, event) -> None:
+        """Clear pressed/hover state when hidden."""
+        self._hover = False
+        self._pressed = False
+        super().hideEvent(event)
+
+    def enterEvent(self, event) -> None:
         """Repaint with the hover highlight."""
         self._hover = True
         self.update()
         super().enterEvent(event)
 
-    def leaveEvent(self, event) -> None:  # noqa: N802
+    def leaveEvent(self, event) -> None:
         """Clear the hover highlight."""
         self._hover = False
+        self._pressed = False
         self.update()
         super().leaveEvent(event)
 
-    def mousePressEvent(self, event) -> None:  # noqa: N802
+    def mousePressEvent(self, event) -> None:
         """Show the pressed state while the button is held."""
         if event.button() == Qt.MouseButton.LeftButton:
             self._pressed = True
             self.update()
         super().mousePressEvent(event)
 
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+    def mouseReleaseEvent(self, event) -> None:
         """Restore the normal state on release."""
         if event.button() == Qt.MouseButton.LeftButton:
             self._pressed = False
             self.update()
         super().mouseReleaseEvent(event)
 
-    def paintEvent(self, _event) -> None:  # noqa: N802
+    def paintEvent(self, _event) -> None:
         """Draw the antialiased circle and its vector glyph."""
         p = QPainter(self)
+        try:
+            self._paint_icon(p)
+        finally:
+            p.end()
+
+    def _paint_icon(self, p: QPainter) -> None:
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         w, h = float(self.width()), float(self.height())
         cx, cy = w / 2.0, h / 2.0
@@ -701,8 +783,6 @@ class _LayerRoundIconButton(QPushButton):
                 QPointF(cx + 5.2, cy),
             ])
             p.drawPolygon(play_poly)
-
-        p.end()
 
 
 class LiveStatusPanel(QGroupBox):
@@ -941,21 +1021,21 @@ class LiveStatusPanel(QGroupBox):
     def set_locked(self, locked: bool) -> None:
         """Lock or unlock interactive scrub, rehearsal jump, pause, and Fade Out across all layers."""
         self._locked = bool(locked)
-        for layer, bar in self._layer_labels.items():
+        for bar in self._layer_labels.values():
             bar.set_locked(self._locked)
         for layer, btn_back in self._jump_back_buttons.items():
             btn_back.setEnabled(not self._locked)
             btn_back.setToolTip(
                 "🔒 Controlli Layer Protetti — Sblocca con il Lucchetto (1,2s)"
                 if self._locked
-                else f"Salta indietro di 10s su Layer {layer} (prove)"
+                else f"Salta indietro di 10s su {_layer_desc(layer)} (prove)"
             )
         for layer, btn_pp in self._play_pause_buttons.items():
             btn_pp.setEnabled(not self._locked)
             btn_pp.setToolTip(
                 "🔒 Controlli Layer Protetti — Sblocca con il Lucchetto (1,2s)"
                 if self._locked
-                else f"Metti in Pausa Layer {layer} (prove)"
+                else f"Metti in Pausa {_layer_desc(layer)} (prove)"
             )
         for layer, btn_clear in self._clear_buttons.items():
             btn_clear.setEnabled(not self._locked)
@@ -964,18 +1044,14 @@ class LiveStatusPanel(QGroupBox):
                     "🔒 Controlli Layer Protetti — Sblocca con il Lucchetto (1,2s)"
                 )
             elif self._compact_live_mode:
-                layer_desc = (
-                    f"Layer {layer - 3} · Uscita B" if layer > 3 else f"Layer {layer}"
-                )
+                layer_desc = _layer_desc(layer)
                 btn_clear.setToolTip(
                     f"Dissolvenza in uscita e arresto del contenuto su {layer_desc}.\n"
                     "La durata è quella del Fade Out della cue (minimo 0.2 s).\n"
                     "PROTEZIONE LIVE: tieni premuto 0.6 secondi per confermare, così un clic involontario non taglia nulla."
                 )
             else:
-                layer_desc = (
-                    f"Layer {layer - 3} · Uscita B" if layer > 3 else f"Layer {layer}"
-                )
+                layer_desc = _layer_desc(layer)
                 btn_clear.setToolTip(
                     f"Dissolvenza in uscita e arresto del contenuto su {layer_desc}.\n"
                     "La durata è quella del Fade Out della cue (minimo 0.2 s)."
@@ -992,8 +1068,9 @@ class LiveStatusPanel(QGroupBox):
 
     def _on_quick_jump_backward(self, layer: int, delta_sec: float = 10.0) -> None:
         bar = self._layer_labels.get(layer)
+        delta = max(0.0, _safe_float(delta_sec, 10.0))
         if bar is not None and bar._is_seekable():
-            target = max(bar._start_sec, bar._pos_sec - delta_sec)
+            target = max(bar._start_sec, bar._pos_sec - delta)
             self.layer_seek_requested.emit(layer, target)
 
     def set_layer_live(
@@ -1096,8 +1173,12 @@ class LiveStatusPanel(QGroupBox):
         single projector there is nothing to route, and with none the output
         runs on the director screen.
         """
+        valid_screens = [
+            s for s in screens
+            if s is not None and (not isinstance(s, QObject) or _qt_is_valid(s))
+        ]
         self._previous_screen = {"A": current_a, "B": current_b}
-        show = len(screens) >= 2
+        show = len(valid_screens) >= 2
         self._monitor_row.setVisible(show)
         if not show:
             return
@@ -1108,14 +1189,14 @@ class LiveStatusPanel(QGroupBox):
         ):
             combo.blockSignals(True)
             combo.clear()
-            for screen in screens:
+            for screen in valid_screens:
                 geo = screen.geometry()
                 combo.addItem(
                     f"{screen.name()} — {geo.width()}x{geo.height()}",
                     screen.name(),
                 )
             index = combo.findData(current) if current else -1
-            combo.setCurrentIndex(index if index >= 0 else 0)
+            combo.setCurrentIndex(max(index, 0))
             combo.blockSignals(False)
 
     def _on_screen_combo_changed(self, output: str) -> None:
@@ -1142,7 +1223,7 @@ class LiveStatusPanel(QGroupBox):
         active_t = get_active_theme()
         is_mono = active_t.is_monochrome
 
-        for layer, btn in self._clear_buttons.items():
+        for btn in self._clear_buttons.values():
             if isinstance(btn, HoldProgressButton):
                 if is_mono:
                     btn.set_palette_colors(

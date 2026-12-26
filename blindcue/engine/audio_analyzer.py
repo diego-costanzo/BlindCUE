@@ -104,12 +104,13 @@ class WaveformAnalyzer(QRunnable):
                     "-of", "csv=p=0",
                     self.file_path,
                 ],
-                capture_output=True, text=True, timeout=15,
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=15,
                 check=False,
                 stdin=subprocess.DEVNULL,
                 **child_process_kwargs(),
             )
-            dur = float(result.stdout.strip())
+            dur = float((result.stdout or "").strip())
             return dur if math.isfinite(dur) else None
         except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
             logger.warning("[WAVEFORM] ffprobe duration failed: %s", exc)
@@ -400,12 +401,13 @@ def scan_file_loudness(
             "-f", "null", "-",
         ]
         proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout_sec,
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=timeout_sec,
             check=False,
             stdin=subprocess.DEVNULL,
             **_no_window_kwargs(),
         )
-        stderr = proc.stderr
+        stderr = proc.stderr or ""
 
         m_i = re.search(
             r"Integrated loudness:\s+I:\s+([-+]?(?:\d+(?:\.\d+)?|inf|nan))\s+LUFS",
@@ -533,8 +535,11 @@ def render_normalized_media(
     out_path = str(cache_dir / f"{stem}_ebur128_{h}{out_ext}")
     tmp_path = str(cache_dir / f".{stem}_ebur128_{h}.{os.getpid()}.tmp{out_ext}")
 
-    if os.path.isfile(out_path) and os.path.getsize(out_path) > 1000:
-        return out_path
+    try:
+        if os.path.isfile(out_path) and os.path.getsize(out_path) > 1000:
+            return out_path
+    except OSError:
+        pass
 
     filter_str = f"loudnorm=I={target_lufs}:TP={peak_ceiling_db}:LRA={lra_target}"
 

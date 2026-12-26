@@ -35,7 +35,7 @@ SKIP_CALLS = {
 }
 COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
 IDENT_RE = re.compile(r"^[a-z0-9_./\-:]+$")
-CSS_RE = re.compile(r"[{};]\s*$|^\s*[\w\-]+\s*:\s*[^ ]+;|background-color|font-size|border:|padding:", re.I)
+CSS_RE = re.compile(r"[{};]\s*$|^\s*[\w\-]+\s*:\s*[^ ]+;|background-color|font-size|border:|padding:", re.IGNORECASE)
 PH_RE = re.compile(r"\{[^{}]*\}|%(?:\.\d+)?[sdif]")
 
 

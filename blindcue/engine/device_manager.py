@@ -27,6 +27,7 @@ import logging
 from collections.abc import Sequence
 from typing import Any
 
+import shiboken6
 from models.cue import normalize_output_target
 from models.output_config import OutputMode, normalize_output_mode
 from PySide6.QtCore import QObject, QSettings, Signal
@@ -150,7 +151,10 @@ class DeviceManager(QObject):
         if self._master_device is not None:
             for p in self._live_players:
                 if hasattr(p, "set_audio_device"):
-                    p.set_audio_device(self._master_device)
+                    try:
+                        p.set_audio_device(self._master_device)
+                    except (RuntimeError, OSError, TypeError, ValueError) as exc:
+                        logger.warning("[DEVICE-MGR] Live player rejected initial master audio device: %s", exc)
 
     def register_countdown_audio(self, countdown_audio: Any | None) -> None:
         """Register the live countdown SFX player so ticks and chimes route to Master Sala."""
@@ -160,7 +164,10 @@ class DeviceManager(QObject):
             and self._master_device is not None
             and hasattr(self._countdown_audio, "set_audio_device")
         ):
-            self._countdown_audio.set_audio_device(self._master_device)
+            try:
+                self._countdown_audio.set_audio_device(self._master_device)
+            except (RuntimeError, OSError, TypeError, ValueError) as exc:
+                logger.warning("[DEVICE-MGR] Countdown audio rejected initial master audio device: %s", exc)
 
     def register_test_player(self, player: Any | None) -> None:
         """Register test player to receive monitor/PFL audio device updates."""
@@ -170,7 +177,10 @@ class DeviceManager(QObject):
             and self._monitor_device is not None
             and hasattr(self._test_player, "set_audio_device")
         ):
-            self._test_player.set_audio_device(self._monitor_device)
+            try:
+                self._test_player.set_audio_device(self._monitor_device)
+            except (RuntimeError, OSError, TypeError, ValueError) as exc:
+                logger.warning("[DEVICE-MGR] Test player rejected initial monitor audio device: %s", exc)
 
     def register_earcon_manager(self, earcon_mgr: Any | None) -> None:
         """Register the operator earcon manager so chimes route to the PFL monitor."""
@@ -180,7 +190,10 @@ class DeviceManager(QObject):
             and self._monitor_device is not None
             and hasattr(self._earcon_mgr, "set_audio_device")
         ):
-            self._earcon_mgr.set_audio_device(self._monitor_device)
+            try:
+                self._earcon_mgr.set_audio_device(self._monitor_device)
+            except (RuntimeError, OSError, TypeError, ValueError) as exc:
+                logger.warning("[DEVICE-MGR] Earcon manager rejected initial monitor audio device: %s", exc)
 
     def register_output_window(self, output_window: Any | None) -> None:
         """Register output window to receive screen routing updates."""
@@ -234,16 +247,40 @@ class DeviceManager(QObject):
         """Audio output used by the preview player (headphones / PFL)."""
         return self._monitor_device
 
+    @staticmethod
+    def _is_valid_screen(screen: Any) -> bool:
+        """Return True when *screen* is non-None and its underlying C++ QScreen is alive."""
+        if screen is None:
+            return False
+        if isinstance(screen, QObject):
+            return shiboken6.isValid(screen)
+        return True
+
+    @staticmethod
+    def _safe_default_audio_output() -> QAudioDevice:
+        """Query the system default audio output without raising if the daemon is restarting."""
+        try:
+            return QMediaDevices.defaultAudioOutput()
+        except (RuntimeError, OSError, TypeError, ValueError) as exc:
+            logger.warning("[DEVICE-MGR] Error querying defaultAudioOutput: %s", exc)
+            return QAudioDevice()
+
     def set_master_audio_device(self, device: QAudioDevice | None) -> None:
         """Set output device for Sala / PA Master audio."""
         if device is None or device.isNull():
-            device = QMediaDevices.defaultAudioOutput()
+            device = self._safe_default_audio_output()
         self._master_device = device
         for p in self._live_players:
             if hasattr(p, "set_audio_device"):
-                p.set_audio_device(device)
+                try:
+                    p.set_audio_device(device)
+                except (RuntimeError, OSError, TypeError, ValueError) as exc:
+                    logger.warning("[DEVICE-MGR] Live player rejected master audio switch: %s", exc)
         if self._countdown_audio is not None and hasattr(self._countdown_audio, "set_audio_device"):
-            self._countdown_audio.set_audio_device(device)
+            try:
+                self._countdown_audio.set_audio_device(device)
+            except (RuntimeError, OSError, TypeError, ValueError) as exc:
+                logger.warning("[DEVICE-MGR] Countdown audio rejected master audio switch: %s", exc)
         desc = self._device_label(device)
         logger.info("[DEVICE-MGR] Master audio device updated to '%s'", desc)
         self.master_device_changed.emit(desc)
@@ -251,12 +288,18 @@ class DeviceManager(QObject):
     def set_monitor_audio_device(self, device: QAudioDevice | None) -> None:
         """Set output device for Director Headphones / PFL pre-viz audio."""
         if device is None or device.isNull():
-            device = QMediaDevices.defaultAudioOutput()
+            device = self._safe_default_audio_output()
         self._monitor_device = device
         if self._test_player is not None and hasattr(self._test_player, "set_audio_device"):
-            self._test_player.set_audio_device(device)
+            try:
+                self._test_player.set_audio_device(device)
+            except (RuntimeError, OSError, TypeError, ValueError) as exc:
+                logger.warning("[DEVICE-MGR] Test player rejected monitor audio switch: %s", exc)
         if self._earcon_mgr is not None and hasattr(self._earcon_mgr, "set_audio_device"):
-            self._earcon_mgr.set_audio_device(device)
+            try:
+                self._earcon_mgr.set_audio_device(device)
+            except (RuntimeError, OSError, TypeError, ValueError) as exc:
+                logger.warning("[DEVICE-MGR] Earcon manager rejected monitor audio switch: %s", exc)
         desc = self._device_label(device)
         logger.info("[DEVICE-MGR] Monitor (PFL) audio device updated to '%s'", desc)
         self.monitor_device_changed.emit(desc)
@@ -301,7 +344,7 @@ class DeviceManager(QObject):
     def _resolve_audio(self, role: str) -> QAudioDevice:
         """Device *role* should play on now: the remembered one when it is
         connected, otherwise the Windows default (and *role* is marked missing)."""
-        default = QMediaDevices.defaultAudioOutput()
+        default = self._safe_default_audio_output()
         choice = self.saved_audio_choice(role)
         if choice is None:
             self._audio_missing.pop(role, None)
@@ -329,7 +372,7 @@ class DeviceManager(QObject):
             return ""
         names = ", ".join(sorted(set(self._audio_missing.values())))
         return (f"Uscita audio scelta non collegata ({names}): "
-                f"suona l'uscita predefinita ({self._device_label(QMediaDevices.defaultAudioOutput())})")
+                f"suona l'uscita predefinita ({self._device_label(self._safe_default_audio_output())})")
 
     def choose_master_audio(self, device: QAudioDevice | None) -> None:
         """Operator choice for the audience speakers; None = follow Windows."""
@@ -379,7 +422,7 @@ class DeviceManager(QObject):
             ):
                 logger.warning("[DEVICE-MGR] %s audio device unavailable/changed! Falling back to default.",
                                role.capitalize())
-                setter(QMediaDevices.defaultAudioOutput())
+                setter(self._safe_default_audio_output())
 
         if self._audio_missing != missing_before:
             back = [name for role, name in missing_before.items() if role not in self._audio_missing]
@@ -396,7 +439,9 @@ class DeviceManager(QObject):
     def get_available_screens() -> list[QScreen]:
         """Return list of currently connected screens."""
         app = QGuiApplication.instance()
-        return list(app.screens()) if app is not None else []
+        if app is None:
+            return []
+        return [s for s in app.screens() if DeviceManager._is_valid_screen(s)]
 
     def _resolve_output_screens(self) -> None:
         """Assign the physical projectors to outputs A and B.
@@ -409,6 +454,8 @@ class DeviceManager(QObject):
         externals = self.get_external_screens()
         if not externals:
             primary = QGuiApplication.primaryScreen()
+            if not self._is_valid_screen(primary):
+                primary = None
             self._output_a_screen = primary
             self._output_b_screen = None
             self._target_screen = primary
@@ -417,17 +464,20 @@ class DeviceManager(QObject):
         settings = QSettings("BlindCue", "BlindCue")
         by_name = {s.name(): s for s in externals}
 
+        prev_a = self._output_a_screen if self._is_valid_screen(self._output_a_screen) else None
+        prev_b = self._output_b_screen if self._is_valid_screen(self._output_b_screen) else None
+
         saved_a = str(settings.value("output/screen_a", "") or "")
         screen_a = by_name.get(saved_a)
         if screen_a is None:
-            screen_a = self._output_a_screen if self._output_a_screen in externals else externals[0]
+            screen_a = prev_a if prev_a in externals else externals[0]
 
         screen_b: QScreen | None = None
         if len(externals) >= 2:
             saved_b = str(settings.value("output/screen_b", "") or "")
             screen_b = by_name.get(saved_b)
             if screen_b is None or screen_b == screen_a:
-                screen_b = self._output_b_screen
+                screen_b = prev_b
                 if screen_b not in externals or screen_b == screen_a:
                     screen_b = next((s for s in externals if s != screen_a), None)
 
@@ -535,7 +585,10 @@ class DeviceManager(QObject):
         if app is None:
             return []
         primary = app.primaryScreen()
-        return [s for s in app.screens() if s != primary]
+        return [
+            s for s in app.screens()
+            if DeviceManager._is_valid_screen(s) and s != primary
+        ]
 
     def is_span_available(self) -> bool:
         """True when at least one external display exists to span onto."""
@@ -566,7 +619,8 @@ class DeviceManager(QObject):
         manual assignment wins as long as both screens stay connected.
         """
         externals = self.get_external_screens()
-        a, b = self._output_a_screen, self._output_b_screen
+        a = self._output_a_screen if self._is_valid_screen(self._output_a_screen) else None
+        b = self._output_b_screen if self._is_valid_screen(self._output_b_screen) else None
         if (
             a is not None
             and b is not None
@@ -662,24 +716,33 @@ class DeviceManager(QObject):
 
         if self._output_mode == OutputMode.SPAN.value:
             enter = getattr(window, "enter_span_mode", None)
-            if enter is None or not enter(self.get_external_screens()):
+            try:
+                ok_span = enter is not None and bool(enter(self.get_external_screens()))
+            except (RuntimeError, OSError, TypeError, ValueError) as exc:
+                logger.error("[DEVICE-MGR] Errore configurazione span: %s", exc)
+                ok_span = False
+            if not ok_span:
                 # Fall back to a single output rather than leaving the projector black.
                 self._fallback_to_single("Span non applicabile")
                 return False
             return True
 
         target = self._target_screen
-        if target is None:
+        if not self._is_valid_screen(target):
             return True
         primary = QGuiApplication.primaryScreen()
         is_external = target != primary
         spanning = bool(getattr(window, "is_spanning", lambda: False)())
-        if spanning:
-            # set_target_screen() is a no-op on the same screen; force a fresh
-            # configuration so the window leaves the spanned geometry.
-            window.configure_screen(target, is_external=is_external)
-        elif hasattr(window, "set_target_screen"):
-            window.set_target_screen(target)
+        try:
+            if spanning:
+                # set_target_screen() is a no-op on the same screen; force a fresh
+                # configuration so the window leaves the spanned geometry.
+                window.configure_screen(target, is_external=is_external)
+            elif hasattr(window, "set_target_screen"):
+                window.set_target_screen(target)
+        except (RuntimeError, OSError, TypeError, ValueError) as exc:
+            logger.error("[DEVICE-MGR] Errore configurazione uscita singola: %s", exc)
+            return False
         return True
 
     def _on_screens_changed(self, *_args: Any) -> None:

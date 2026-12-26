@@ -260,7 +260,7 @@ class _SelectionMixin:
 
             self._last_mirrored_layer = (out, cue.layer, target)
             self._push_cue_to_output(cue)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.error("[LIVE MIRROR] Error mirroring cue: %s", exc)
 
     def _restore_live_output(self) -> None:
@@ -293,7 +293,7 @@ class _SelectionMixin:
                     self._output_b.clear_all_layers()
                 for c in live_cues:
                     self._push_cue_to_output(c)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.error("[LIVE MIRROR] Error restoring live output: %s", exc)
 
     @Slot(int)

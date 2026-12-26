@@ -18,6 +18,16 @@ import math
 from pathlib import Path
 from typing import Any
 
+from models.output_config import OutputMode
+from models.surface import (
+    DEFAULT_SURFACE_ID,
+    PRESET_DEFINITIONS,
+    SURFACE_COLORS,
+    MaskType,
+    SurfaceDefinition,
+    SurfaceMode,
+    create_default_surface,
+)
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal, Slot
 from PySide6.QtGui import (
     QBrush,
@@ -52,16 +62,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from models.output_config import OutputMode
-from models.surface import (
-    DEFAULT_SURFACE_ID,
-    PRESET_DEFINITIONS,
-    SURFACE_COLORS,
-    MaskType,
-    SurfaceDefinition,
-    SurfaceMode,
-    create_default_surface,
-)
 from ui.output_window import OutputWindow
 from ui.spinboxes import SmartDoubleSpinBox
 from ui.theme import get_active_theme
@@ -193,7 +193,7 @@ class SurfaceCanvasWidget(QWidget):
 
     # ── Mouse Interaction ─────────────────────────────────────────────
 
-    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+    def mousePressEvent(self, event: QMouseEvent) -> None:
         """Select the surface/corner under the cursor and start dragging it."""
         if event.button() != Qt.MouseButton.LeftButton:
             super().mousePressEvent(event)
@@ -278,7 +278,7 @@ class SurfaceCanvasWidget(QWidget):
 
         super().mousePressEvent(event)
 
-    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
         """Move the dragged corner or surface inside the output bounds."""
         mpos = event.position()
         self._last_mouse_pos = mpos
@@ -436,7 +436,7 @@ class SurfaceCanvasWidget(QWidget):
             self.update()
         super().mouseMoveEvent(event)
 
-    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         """Commit the drag and notify listeners that the surface changed."""
         if self._drag_mode:
             self._drag_mode = None
@@ -447,7 +447,7 @@ class SurfaceCanvasWidget(QWidget):
             self.update()
         super().mouseReleaseEvent(event)
 
-    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+    def keyPressEvent(self, event: QKeyEvent) -> None:
         """1-4 select a corner; arrow keys nudge it (Shift = coarse step)."""
         active_surf = self.get_active_surface()
         if not active_surf:
@@ -496,7 +496,7 @@ class SurfaceCanvasWidget(QWidget):
 
     # ── Paint Engine ──────────────────────────────────────────────────
 
-    def paintEvent(self, event) -> None:  # noqa: N802
+    def paintEvent(self, event) -> None:
         """Paint the output canvas and the editable projection surfaces."""
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -1802,13 +1802,13 @@ class SurfaceMappingDialog(QDialog):
         self._clear_temp_guides_and_sync()
         super().done(result)
 
-    def closeEvent(self, event) -> None:  # noqa: N802
+    def closeEvent(self, event) -> None:
         # Automatically disable temporary mask guides on close
         """Drop temporary mask guides and flush the edits to the output."""
         self._clear_temp_guides_and_sync()
         super().closeEvent(event)
 
-    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+    def keyPressEvent(self, event: QKeyEvent) -> None:
         """F7 toggles the live calibration guides."""
         if event.key() == Qt.Key.Key_F7:
             self.btn_live_guides.setChecked(not self.btn_live_guides.isChecked())

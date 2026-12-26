@@ -2,17 +2,27 @@
 
 from __future__ import annotations
 
+import math
 import os
 import time
-
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QBrush, QColor, QFont, QImage, QMouseEvent, QPainter, QPen, QPixmap
-from PySide6.QtMultimedia import QVideoFrame, QVideoSink
-from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from engine.envelope import scurve_dissolve
 from engine.video_preview_frame import is_image_mostly_black
 from models.cue import MediaType
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal, Slot
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QImage,
+    QMouseEvent,
+    QPainter,
+    QPen,
+    QPixmap,
+)
+from PySide6.QtMultimedia import QVideoFrame, QVideoSink
+from PySide6.QtWidgets import QSizePolicy, QWidget
+
 from ui.layout_math import (
     PREVIEW_IMAGE_MAX_EDGE,
     compute_media_frame_geometry,
@@ -22,6 +32,14 @@ from ui.layout_math import (
 )
 from ui.tappo_pattern import is_default_tappo_path, render_default_tappo_pixmap
 from ui.theme import DEFAULT_LOGO_PATH
+
+
+def _safe_float(value: object, default: float = 0.0) -> float:
+    try:
+        v = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return v if math.isfinite(v) else default
 
 
 class StudioPreviewMonitor(QWidget):
@@ -114,6 +132,8 @@ class StudioPreviewMonitor(QWidget):
             return
         if frame.isValid():
             img = frame.toImage()
+            if img.isNull():
+                return
             self._video_frame_image = img
             self._video_frame_seq += 1
             self._media_missing = False
@@ -155,7 +175,7 @@ class StudioPreviewMonitor(QWidget):
             return
         self._video_frame_image = img
         self._media_missing = False
-        self._fallback_frame_offset = max(0.0, float(offset_sec))
+        self._fallback_frame_offset = max(0.0, _safe_float(offset_sec, 0.0))
         self.update()
 
     def set_media_missing(self, missing: bool) -> None:
@@ -180,16 +200,17 @@ class StudioPreviewMonitor(QWidget):
 
     def begin_loop_crossfade(self, duration_sec: float) -> None:
         """Freeze the outgoing loop tail frame and dissolve incoming frames on top (S-curve)."""
+        safe_dur = _safe_float(duration_sec, 0.0)
         if (
             self._active_media_type != MediaType.VIDEO
             or self._video_frame_image is None
             or self._video_frame_image.isNull()
-            or duration_sec <= 0.01
+            or safe_dur <= 0.01
         ):
             return
         self._loop_ghost_image = self._video_frame_image.copy()
         self._loop_ghost_t0 = time.monotonic()
-        self._loop_ghost_dur = max(0.05, float(duration_sec))
+        self._loop_ghost_dur = max(0.05, safe_dur)
         self._loop_ghost_alpha = 1.0
         if not self._loop_ghost_timer.isActive():
             self._loop_ghost_timer.start()
@@ -233,8 +254,8 @@ class StudioPreviewMonitor(QWidget):
 
     def set_audio_levels(self, left: float, right: float) -> None:
         """Update dynamic stereo L/R VU-meter levels (0.0..1.0) with peak-hold ballistics."""
-        lvl_l = max(0.0, min(1.0, float(left)))
-        lvl_r = max(0.0, min(1.0, float(right)))
+        lvl_l = max(0.0, min(1.0, _safe_float(left, 0.0)))
+        lvl_r = max(0.0, min(1.0, _safe_float(right, 0.0)))
         now = time.monotonic()
         if lvl_l >= self._audio_peak_l or (now - self._audio_peak_ts_l) > 0.85:
             self._audio_peak_l = lvl_l if lvl_l >= self._audio_peak_l else max(lvl_l, self._audio_peak_l * 0.90)
@@ -316,18 +337,18 @@ class StudioPreviewMonitor(QWidget):
                             pos_x: float = 0.0, pos_y: float = 0.0, opacity: float = 1.0,
                             aspect_ratio: str | None = None, rotation: float = 0.0) -> None:
         """Update geometry/opacity/rotation without changing the active media type."""
-        self._scale = scale
-        self._crop = crop or {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
-        self._position_x = pos_x
-        self._position_y = pos_y
-        self._opacity = opacity
+        self._scale = _safe_float(scale, 1.0)
+        self._crop = crop if isinstance(crop, dict) else {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
+        self._position_x = _safe_float(pos_x, 0.0)
+        self._position_y = _safe_float(pos_y, 0.0)
+        self._opacity = max(0.0, min(1.0, _safe_float(opacity, 1.0)))
         self._aspect_ratio = aspect_ratio
-        self._rotation = rotation
+        self._rotation = _safe_float(rotation, 0.0)
         self.update()
 
     def set_opacity(self, opacity: float) -> None:
         """Update rendered preview opacity without resetting media/position."""
-        clamped = max(0.0, min(1.0, float(opacity)))
+        clamped = max(0.0, min(1.0, _safe_float(opacity, self._opacity)))
         if abs(self._opacity - clamped) >= 0.002:
             self._opacity = clamped
             self.update()
@@ -343,15 +364,15 @@ class StudioPreviewMonitor(QWidget):
         self._fallback_frame_offset = None
         self._clear_loop_ghost()
         self._video_frame_image = None
-        self._scale = scale
-        self._crop = crop or {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
-        self._position_x = pos_x
-        self._position_y = pos_y
-        self._opacity = opacity
+        self._scale = _safe_float(scale, 1.0)
+        self._crop = crop if isinstance(crop, dict) else {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
+        self._position_x = _safe_float(pos_x, 0.0)
+        self._position_y = _safe_float(pos_y, 0.0)
+        self._opacity = max(0.0, min(1.0, _safe_float(opacity, 1.0)))
         self._aspect_ratio = aspect_ratio
-        self._rotation = rotation
+        self._rotation = _safe_float(rotation, 0.0)
         self._mask_polygon = list(mask_polygon or [])
-        self._mask_feather = float(mask_feather or 0.0)
+        self._mask_feather = max(0.0, _safe_float(mask_feather, 0.0))
         if os.path.isfile(file_path):
             qimg = load_scaled_qimage(file_path, PREVIEW_IMAGE_MAX_EDGE)
             self._image_qimage = qimg if not qimg.isNull() else None
@@ -442,7 +463,7 @@ class StudioPreviewMonitor(QWidget):
             return Qt.CursorShape.OpenHandCursor
         return Qt.CursorShape.ArrowCursor
 
-    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+    def mousePressEvent(self, event: QMouseEvent) -> None:
         """Start a position or crop drag when a handle or the media is clicked."""
         if event.button() == Qt.MouseButton.LeftButton and self._active_media_type in (MediaType.IMAGE, MediaType.VIDEO):
             pt = event.position().toPoint()
@@ -470,7 +491,7 @@ class StudioPreviewMonitor(QWidget):
 
         super().mousePressEvent(event)
 
-    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
         """Apply the active position/crop drag or update the hover cursor."""
         pt = event.position().toPoint()
 
@@ -525,7 +546,7 @@ class StudioPreviewMonitor(QWidget):
 
         super().mouseMoveEvent(event)
 
-    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         """End the drag and restore the hover cursor."""
         if self._drag_mode is not None:
             self._drag_mode = None
@@ -533,9 +554,15 @@ class StudioPreviewMonitor(QWidget):
             self.setCursor(self._cursor_for_mode(self._hit_test(pt)))
         super().mouseReleaseEvent(event)
 
-    def paintEvent(self, _event) -> None:  # noqa: N802
+    def paintEvent(self, _event) -> None:
         """Paint the 16:9 canvas, the media frame and the crop/position handles."""
         painter = QPainter(self)
+        try:
+            self._paint_canvas(painter)
+        finally:
+            painter.end()
+
+    def _paint_canvas(self, painter: QPainter) -> None:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
@@ -592,10 +619,10 @@ class StudioPreviewMonitor(QWidget):
                     aspect_ratio=self._aspect_ratio,
                 )
 
-                crop_x = max(0.0, min(0.99, self._crop.get("x", 0.0)))
-                crop_y = max(0.0, min(0.99, self._crop.get("y", 0.0)))
-                crop_w = max(0.01, min(1.0 - crop_x, self._crop.get("w", 1.0)))
-                crop_h = max(0.01, min(1.0 - crop_y, self._crop.get("h", 1.0)))
+                crop_x = max(0.0, min(0.99, _safe_float(self._crop.get("x", 0.0), 0.0)))
+                crop_y = max(0.0, min(0.99, _safe_float(self._crop.get("y", 0.0), 0.0)))
+                crop_w = max(0.01, min(1.0 - crop_x, _safe_float(self._crop.get("w", 1.0), 1.0)))
+                crop_h = max(0.01, min(1.0 - crop_y, _safe_float(self._crop.get("h", 1.0), 1.0)))
 
                 cx = int(orig_w * crop_x)
                 cy = int(orig_h * crop_y)
@@ -832,5 +859,4 @@ class StudioPreviewMonitor(QWidget):
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(QColor("#3e3e3e"), 1))
         painter.drawRect(canvas)
-        painter.end()
 

@@ -16,10 +16,8 @@ getting locked out.
 from __future__ import annotations
 
 import logging
-import math
 import os
 import time
-import warnings
 from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
@@ -28,7 +26,6 @@ import shiboken6
 from engine.envelope import ramp_value, scurve_dissolve
 from models.surface import (
     DEFAULT_SURFACE_ID,
-    MaskType,
     SurfaceDefinition,
     SurfaceMode,
     create_default_surface,
@@ -38,13 +35,11 @@ from PySide6.QtGui import (
     QBrush,
     QColor,
     QCursor,
-    QFont,
     QGuiApplication,
     QImage,
     QKeyEvent,
     QPainter,
     QPainterPath,
-    QPen,
     QPixmap,
     QPolygonF,
     QScreen,
@@ -52,7 +47,6 @@ from PySide6.QtGui import (
 )
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
 from PySide6.QtWidgets import (
-    QGraphicsBlurEffect,
     QGraphicsItem,
     QGraphicsOpacityEffect,
     QGraphicsPathItem,
@@ -67,11 +61,24 @@ from PySide6.QtWidgets import (
 from ui.layout_math import (
     MediaFrameGeometry,
     compute_media_frame_geometry,
-    feathered_mask_image,
     load_scaled_qimage,
     parse_aspect_ratio,
-    polygon_path_from_normalized,
     stage_image_max_edge,
+)
+from ui.output_common import (
+    apply_polygon_mask_to_image,
+    build_surface_mask_image,
+    build_surface_mask_path,
+    compute_canvas_size,
+    crop_qimage_clamped,
+    disconnect_signal,
+    draw_calibration_overlay,
+    is_valid_screen,
+    safe_duration,
+    safe_finite_float,
+    safe_opacity,
+    stop_timer_entry,
+    surface_needs_mask,
 )
 from ui.tappo_pattern import is_default_tappo_path, render_default_tappo_pixmap
 from ui.theme import DEFAULT_LOGO_PATH
@@ -90,38 +97,9 @@ def _is_gl_viewport_requested() -> bool:
     return raw in _GL_VIEWPORT_TRUTHY
 
 
-def _safe_duration(value: float) -> float:
-    """Return a finite non-negative duration in seconds (0.0 for NaN/Inf/<=0)."""
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
-        return 0.0
-    if not math.isfinite(v) or v <= 0.0:
-        return 0.0
-    return v
-
-
-def _safe_opacity(value: float, default: float = 1.0) -> float:
-    """Return a finite opacity clamped to [0.0, 1.0]."""
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
-        v = default
-    if not math.isfinite(v):
-        v = default
-    return max(0.0, min(1.0, v))
-
-
-def _disconnect(signal) -> None:
-    """Disconnect a Qt signal, safely ignoring if nothing was connected or C++ object is dead."""
-    if signal is None:
-        return
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", (RuntimeWarning, UserWarning))
-            signal.disconnect()
-    except (RuntimeError, TypeError, AttributeError):
-        pass
+_safe_duration = safe_duration
+_safe_opacity = safe_opacity
+_disconnect = disconnect_signal
 
 # Logo di fallback (Layer 0): asset di runtime dentro il pacchetto, così esiste
 # anche dopo l'installazione in una cartella diversa dal repository.
@@ -159,250 +137,17 @@ class SurfaceCalibrationOverlayItem(QGraphicsItem):
         w, h = float(cw), float(ch)
         return QRectF(0.0, 0.0, w, h)
 
-    def _draw_guide_badge(self, painter: QPainter, cx: float, cy: float, text: str, col: QColor) -> None:
-        font_b = QFont("sans-serif", 9, QFont.Weight.Bold)
-        painter.setFont(font_b)
-        bw = painter.fontMetrics().horizontalAdvance(text) + 18
-        bh = 22
-        badge_rect = QRectF(cx - bw / 2, cy - bh / 2, bw, bh)
-        painter.setBrush(QBrush(QColor(15, 23, 42, 240)))
-        painter.setPen(QPen(col, 1.5))
-        painter.drawRoundedRect(badge_rect, 4, 4)
-        painter.setPen(QColor(255, 255, 255))
-        painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, text)
-
     def paint(self, painter: QPainter, option, widget=None) -> None:
         """Draw the surface outlines and corner calibration guides."""
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         cw, ch = self._output._canvas_size()
-        w, h = float(cw), float(ch)
-
-        is_full_calib = self._output.is_calibration_guides_visible()
-        surfaces = self._output.get_surfaces()
-        has_mask_guide = any(s.mask_show_guide for s in surfaces)
-
-        if not is_full_calib and not has_mask_guide:
-            return
-
-        if is_full_calib:
-            # 1. Subtle projector alignment crosshatch grid (every 10%)
-            grid_pen = QPen(QColor(71, 85, 105, 130), 1, Qt.PenStyle.DashLine)
-            painter.setPen(grid_pen)
-            for i in range(1, 10):
-                gx = w * (i / 10.0)
-                gy = h * (i / 10.0)
-                painter.drawLine(QPointF(gx, 0), QPointF(gx, h))
-                painter.drawLine(QPointF(0, gy), QPointF(w, gy))
-
-            # Center optical crosshair (50%, 50%)
-            cx, cy = w * 0.5, h * 0.5
-            center_pen = QPen(QColor(255, 255, 255, 200), 2, Qt.PenStyle.SolidLine)
-            painter.setPen(center_pen)
-            painter.drawLine(QPointF(cx - 30, cy), QPointF(cx + 30, cy))
-            painter.drawLine(QPointF(cx, cy - 30), QPointF(cx, cy + 30))
-            painter.drawEllipse(QPointF(cx, cy), 16, 16)
-
-            # 2. Dual projector / multi-screen seam indicator (if wide aspect ratio >= 2.0)
-            if w / h >= 2.0:
-                seam_pen = QPen(QColor(244, 63, 94, 220), 2, Qt.PenStyle.DashDotLine)
-                painter.setPen(seam_pen)
-                painter.drawLine(QPointF(cx, 0), QPointF(cx, h))
-
-                # Seam banner
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QBrush(QColor(15, 23, 42, 230)))
-                seam_badge = QRectF(cx - 100, 46, 200, 24)
-                painter.drawRoundedRect(seam_badge, 4, 4)
-                painter.setPen(QPen(QColor(244, 63, 94), 1))
-                painter.drawRoundedRect(seam_badge, 4, 4)
-                painter.setPen(QColor(255, 255, 255))
-                font_seam = QFont("sans-serif", 9)
-                font_seam.setBold(True)
-                painter.setFont(font_seam)
-                painter.drawText(seam_badge, Qt.AlignmentFlag.AlignCenter, "GIUNZIONE 50% (DUAL)")
-
-        # 3. Draw surfaces and masks
-        corner_names = ["C1 · TL", "C2 · TR", "C3 · BR", "C4 · BL"]
-        font_label = QFont("sans-serif", 10)
-        font_label.setBold(True)
-        font_corner = QFont("sans-serif", 9)
-        font_corner.setBold(True)
-
-        for s in surfaces:
-            is_active = (s.surface_id == self._active_surface_id)
-            base_col = QColor(s.color if s.color else "#00f0ff")
-            if not base_col.isValid():
-                base_col = QColor("#00f0ff")
-            if is_active:
-                col = QColor(0, 240, 255) if base_col.name() != "#00f0ff" else QColor(245, 158, 11)
-                stroke_pen = QPen(col, 3, Qt.PenStyle.SolidLine)
-                fill_brush = QBrush(QColor(col.red(), col.green(), col.blue(), 45))
-            else:
-                col = base_col
-                stroke_pen = QPen(col, 2, Qt.PenStyle.DashLine)
-                fill_brush = QBrush(QColor(col.red(), col.green(), col.blue(), 15))
-
-            is_quad = s.mode == SurfaceMode.QUAD and len(s.corners) >= 4
-            if is_quad:
-                p0 = QPointF(w * s.corners[0][0], h * s.corners[0][1])
-                p1 = QPointF(w * s.corners[1][0], h * s.corners[1][1])
-                p2 = QPointF(w * s.corners[2][0], h * s.corners[2][1])
-                p3 = QPointF(w * s.corners[3][0], h * s.corners[3][1])
-                poly = QPolygonF([p0, p1, p2, p3])
-
-                if is_full_calib:
-                    painter.setPen(stroke_pen)
-                    painter.setBrush(fill_brush)
-                    painter.drawPolygon(poly)
-
-                    # Optical center diagonals
-                    diag_pen = QPen(QColor(col.red(), col.green(), col.blue(), 160), 1, Qt.PenStyle.DotLine)
-                    painter.setPen(diag_pen)
-                    painter.drawLine(p0, p2)
-                    painter.drawLine(p1, p3)
-
-                corners = [p0, p1, p2, p3]
-                scx = (p0.x() + p1.x() + p2.x() + p3.x()) / 4.0
-                scy = (p0.y() + p1.y() + p2.y() + p3.y()) / 4.0
-                sw_px = int(w * s.w)
-                sh_px = int(h * s.h)
-
-            else:
-                rx, ry = w * s.x, h * s.y
-                rw, rh = w * s.w, h * s.h
-                rect = QRectF(rx, ry, rw, rh)
-
-                if is_full_calib:
-                    painter.setPen(stroke_pen)
-                    painter.setBrush(fill_brush)
-                    painter.drawRect(rect)
-
-                    # Diagonals
-                    diag_pen = QPen(QColor(col.red(), col.green(), col.blue(), 160), 1, Qt.PenStyle.DotLine)
-                    painter.setPen(diag_pen)
-                    painter.drawLine(rect.topLeft(), rect.bottomRight())
-                    painter.drawLine(rect.topRight(), rect.bottomLeft())
-
-                corners = [rect.topLeft(), rect.topRight(), rect.bottomRight(), rect.bottomLeft()]
-                scx, scy = rect.center().x(), rect.center().y()
-                sw_px, sh_px = int(rw), int(rh)
-
-            # Draw mask overlay guides if mask is active
-            if s.mask_type == MaskType.ELLIPSE.value:
-                is_hole = s.mask_invert
-                col_mask = QColor("#f43f5e" if is_hole else "#00f0ff")
-                mask_pen = QPen(col_mask, 3, Qt.PenStyle.SolidLine)
-                painter.setPen(mask_pen)
-                painter.setBrush(QBrush(QColor(col_mask.red(), col_mask.green(), col_mask.blue(), 40 if is_hole else 20), Qt.BrushStyle.DiagCrossPattern if is_hole else Qt.BrushStyle.SolidPattern))
-
-                epath = QPainterPath()
-                epath.addEllipse(QRectF(0, 0, 1, 1))
-                if is_quad:
-                    src_p = QPolygonF([QPointF(0, 0), QPointF(1, 0), QPointF(1, 1), QPointF(0, 1)])
-                    dst_p = QPolygonF([p0, p1, p2, p3])
-                    m_xf = QTransform()
-                    if QTransform.quadToQuad(src_p, dst_p, m_xf):
-                        painter.drawPath(m_xf.map(epath))
-                else:
-                    painter.drawEllipse(rect)
-
-                dim_txt = f"{'⭕ BUCO ELLITTICO' if is_hole else '⭕ SAGOMA ELLISSE'}: {int(sw_px)}×{int(sh_px)} px"
-                if s.mask_feather > 0:
-                    dim_txt += f" (Feather {s.mask_feather}px)"
-                self._draw_guide_badge(painter, scx, scy - 30, dim_txt, col_mask)
-
-            elif s.mask_type == MaskType.HOLE.value:
-                is_hole = not s.mask_invert
-                col_mask = QColor("#f43f5e" if is_hole else "#00f0ff")
-                mask_pen = QPen(col_mask, 3, Qt.PenStyle.SolidLine)
-                painter.setPen(mask_pen)
-                painter.setBrush(QBrush(QColor(col_mask.red(), col_mask.green(), col_mask.blue(), 50 if is_hole else 20), Qt.BrushStyle.DiagCrossPattern if is_hole else Qt.BrushStyle.SolidPattern))
-
-                hpath = QPainterPath()
-                hpath.addRect(QRectF(s.hole_x, s.hole_y, s.hole_w, s.hole_h))
-                if is_quad:
-                    src_p = QPolygonF([QPointF(0, 0), QPointF(1, 0), QPointF(1, 1), QPointF(0, 1)])
-                    dst_p = QPolygonF([p0, p1, p2, p3])
-                    m_xf = QTransform()
-                    if QTransform.quadToQuad(src_p, dst_p, m_xf):
-                        painter.drawPath(m_xf.map(hpath))
-                    hc_x = (p0.x() + p1.x() + p2.x() + p3.x()) / 4.0
-                    hc_y = (p0.y() + p1.y() + p2.y() + p3.y()) / 4.0
-                else:
-                    h_rect = QRectF(rx + rw * s.hole_x, ry + rh * s.hole_y, rw * s.hole_w, rh * s.hole_h)
-                    painter.drawRect(h_rect)
-                    hc_x = h_rect.center().x()
-                    hc_y = h_rect.center().y()
-
-                dim_txt = f"{'🔲 BUCO / FORATURA' if is_hole else '🔲 SAGOMA INTERNA'}: {int(sw_px * s.hole_w)}×{int(sh_px * s.hole_h)} px"
-                if s.mask_feather > 0:
-                    dim_txt += f" (Feather {s.mask_feather}px)"
-                self._draw_guide_badge(painter, hc_x, hc_y - 20, dim_txt, col_mask)
-
-            if is_full_calib:
-                # Draw corner reticles
-                painter.setFont(font_corner)
-                for idx, cpt in enumerate(corners):
-                    painter.setPen(QPen(col, 2, Qt.PenStyle.SolidLine))
-                    painter.setBrush(QBrush(QColor(15, 23, 42, 220)))
-                    painter.drawEllipse(cpt, 12, 12)
-                    painter.drawLine(QPointF(cpt.x() - 18, cpt.y()), QPointF(cpt.x() + 18, cpt.y()))
-                    painter.drawLine(QPointF(cpt.x(), cpt.y() - 18), QPointF(cpt.x(), cpt.y() + 18))
-
-                    # Corner label
-                    c_lbl = corner_names[idx]
-                    offset_x = 16 if idx in (0, 3) else -70
-                    offset_y = -16 if idx in (0, 1) else 24
-                    lbl_rect = QRectF(cpt.x() + offset_x, cpt.y() + offset_y, 60, 20)
-                    painter.setBrush(QBrush(QColor(15, 23, 42, 200)))
-                    painter.setPen(QPen(col, 1))
-                    painter.drawRoundedRect(lbl_rect, 3, 3)
-                    painter.setPen(col)
-                    painter.drawText(lbl_rect, Qt.AlignmentFlag.AlignCenter, c_lbl)
-
-                # Center optical target
-                painter.setPen(QPen(col, 2, Qt.PenStyle.SolidLine))
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawEllipse(QPointF(scx, scy), 10, 10)
-                painter.drawLine(QPointF(scx - 16, scy), QPointF(scx + 16, scy))
-                painter.drawLine(QPointF(scx, scy - 16), QPointF(scx, scy + 16))
-
-                # Surface Name badge
-                mask_tag = ""
-                if s.mask_type == MaskType.ELLIPSE.value:
-                    mask_tag = " · ⭕ Ellisse"
-                elif s.mask_type == MaskType.HOLE.value:
-                    mask_tag = " · 🔲 Buco"
-                elif s.mask_type == MaskType.IMAGE.value:
-                    mask_tag = " · 🖼 PNG"
-                badge_text = f"{s.name}{mask_tag} [{sw_px}×{sh_px} px]"
-                painter.setFont(font_label)
-                bw = max(180, int(painter.fontMetrics().horizontalAdvance(badge_text) + 24))
-                bh = 28
-                badge_rect = QRectF(scx - bw / 2, scy - bh / 2, bw, bh)
-                painter.setBrush(QBrush(QColor(15, 23, 42, 230)))
-                painter.setPen(QPen(col, 2 if is_active else 1))
-                painter.drawRoundedRect(badge_rect, 5, 5)
-                painter.setPen(QColor(255, 255, 255))
-                painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge_text)
-
-        if is_full_calib:
-            # 4. Top calibration status banner
-            banner_w = 480
-            banner_h = 32
-            banner_rect = QRectF((w - banner_w) / 2, 8, banner_w, banner_h)
-            painter.setBrush(QBrush(QColor(15, 23, 42, 240)))
-            painter.setPen(QPen(QColor(0, 240, 255), 2))
-            painter.drawRoundedRect(banner_rect, 6, 6)
-            painter.setPen(QColor(255, 255, 255))
-            font_banner = QFont("sans-serif", 10)
-            font_banner.setBold(True)
-            painter.setFont(font_banner)
-            painter.drawText(
-                banner_rect,
-                Qt.AlignmentFlag.AlignCenter,
-                "📐 CALIBRAZIONE SUPERFICI LIVE · Premi F7 per Chiudere",
-            )
+        draw_calibration_overlay(
+            painter,
+            float(cw),
+            float(ch),
+            self._output.get_surfaces(),
+            self._output.is_calibration_guides_visible(),
+            self._active_surface_id,
+        )
 
 
 class OutputWindow(QWidget):
@@ -513,6 +258,8 @@ class OutputWindow(QWidget):
         self._scene.addItem(self._countdown_item)
 
         # Live Projector Calibration Overlay (F7)
+        self._calib_visible: bool = False
+        self._active_calib_surface_id: str | None = None
         self._calibration_item = SurfaceCalibrationOverlayItem(self)
         self._scene.addItem(self._calibration_item)
 
@@ -586,7 +333,8 @@ class OutputWindow(QWidget):
         if is_default_tappo_path(self._layer0_path):
             cw, ch = self._canvas_size()
             w, h = max(64, cw), max(48, ch)
-            pat = render_default_tappo_pixmap(w, h, self._layer0_path)
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+            pat = render_default_tappo_pixmap(w, h, self._layer0_path, dpr=dpr)
             self._original_logo_pixmap = None
             self._logo_item = self._scene.addPixmap(pat)
             self._logo_item.setZValue(-50)
@@ -601,7 +349,7 @@ class OutputWindow(QWidget):
                     logger.info("[OUTPUT] Layer 0 loaded: %s", self._layer0_path)
                 else:
                     logger.warning("[OUTPUT] Layer 0 pixmap is null: %s", self._layer0_path)
-            except Exception as exc:
+            except (OSError, RuntimeError, ValueError, TypeError) as exc:
                 logger.error("[OUTPUT] Layer 0 load failed: %s", exc)
         else:
             logger.warning("[OUTPUT] Layer 0 image not found: %s – using black", self._layer0_path)
@@ -614,12 +362,7 @@ class OutputWindow(QWidget):
         Windows Snap can squeeze it into a tall strip, and stretching the
         layout to that shape showed something the projector never shows.
         """
-        w, h = max(1, self.width()), max(1, self.height())
-        if self._is_external:
-            return w, h
-        if w * 9 > h * 16:
-            return max(1, round(h * 16 / 9)), h
-        return w, max(1, round(w * 9 / 16))
+        return compute_canvas_size(self.width(), self.height(), self._is_external)
 
     def _fit_layer0(self) -> None:
         """Scale Layer 0 elements to fill the picture area without quality loss."""
@@ -663,13 +406,15 @@ class OutputWindow(QWidget):
             self._layer0_path = str(_DEFAULT_LOGO)
             self._original_logo_pixmap = None
             cw, ch = self._canvas_size()
-            pat = render_default_tappo_pixmap(max(64, cw), max(48, ch), self._layer0_path)
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+            pat = render_default_tappo_pixmap(max(64, cw), max(48, ch), self._layer0_path, dpr=dpr)
             if self._logo_item is None:
                 self._logo_item = self._scene.addPixmap(pat)
                 self._logo_item.setZValue(-50)
             else:
                 self._logo_item.setPixmap(pat)
             self._fit_layer0()
+            self._update_tappo_visibility()
             logger.info("[OUTPUT] Updated Layer 0 (Tappo) to default projector calibration pattern")
             return True
 
@@ -729,15 +474,7 @@ class OutputWindow(QWidget):
 
     @staticmethod
     def _stop_timer_entry(timer_map: dict[int, QTimer], layer: int) -> None:
-        old_timer = timer_map.pop(layer, None)
-        if old_timer is not None:
-            try:
-                if old_timer.isActive():
-                    old_timer.stop()
-            except RuntimeError:
-                pass
-            _disconnect(getattr(old_timer, "timeout", None))
-            old_timer.deleteLater()
+        stop_timer_entry(timer_map, layer)
 
     def _stop_deck_swap(self, layer: int) -> None:
         self._stop_timer_entry(self._deck_swap_timers, layer)
@@ -745,11 +482,7 @@ class OutputWindow(QWidget):
 
     @staticmethod
     def _is_valid_screen(screen: QScreen | None) -> bool:
-        if screen is None:
-            return False
-        if isinstance(screen, QScreen):
-            return shiboken6.isValid(screen) and screen in QGuiApplication.screens()
-        return True
+        return is_valid_screen(screen)
 
     def _cancel_fallback_timer(self) -> None:
         """Cancel any pending Layer 0 fallback transition so new media is never wiped."""
@@ -769,30 +502,7 @@ class OutputWindow(QWidget):
 
     def _build_surface_clip_path(self, surf: SurfaceDefinition, w: float, h: float) -> QPainterPath:
         """Construct clipping QPainterPath for rectangular bounds, cutouts, or ellipses."""
-        path = QPainterPath()
-        if surf.mask_type == MaskType.ELLIPSE.value:
-            if surf.mask_invert:
-                path.addRect(0.0, 0.0, w, h)
-                sub = QPainterPath()
-                sub.addEllipse(0.0, 0.0, w, h)
-                path = path.subtracted(sub)
-            else:
-                path.addEllipse(0.0, 0.0, w, h)
-        elif surf.mask_type == MaskType.HOLE.value:
-            hx = w * surf.hole_x
-            hy = h * surf.hole_y
-            hw = max(1.0, w * surf.hole_w)
-            hh = max(1.0, h * surf.hole_h)
-            hole_path = QPainterPath()
-            hole_path.addRect(hx, hy, hw, hh)
-            if surf.mask_invert:
-                path = hole_path
-            else:
-                path.addRect(0.0, 0.0, w, h)
-                path = path.subtracted(hole_path)
-        else:
-            path.addRect(0.0, 0.0, w, h)
-        return path
+        return build_surface_mask_path(surf, w, h)
 
     def _apply_mask_effect_if_needed(
         self,
@@ -802,85 +512,15 @@ class OutputWindow(QWidget):
         w: float,
         h: float,
     ) -> None:
-        """Apply custom PNG opacity mask or edge feathering effect (with bounded LRU cache)."""
-        iw, ih = max(1, int(w)), max(1, int(h))
-
-        if surf.mask_type == MaskType.IMAGE.value and surf.mask_image_path:
-            img_path = Path(surf.mask_image_path)
-            if img_path.is_file():
-                try:
-                    mtime_ns = img_path.stat().st_mtime_ns
-                except OSError:
-                    mtime_ns = 0
-                cache_key = ("image", str(img_path), mtime_ns, bool(surf.mask_invert), iw, ih)
-                scaled = self._surface_mask_cache.get(cache_key)
-                if scaled is not None:
-                    self._surface_mask_cache.move_to_end(cache_key)
-                else:
-                    mask_img = QImage(str(img_path))
-                    if not mask_img.isNull():
-                        scaled = mask_img.scaled(
-                            iw,
-                            ih,
-                            Qt.AspectRatioMode.IgnoreAspectRatio,
-                            Qt.TransformationMode.SmoothTransformation,
-                        )
-                        if surf.mask_invert:
-                            scaled.invertPixels(QImage.InvertMode.InvertRgba)
-                        self._surface_mask_cache[cache_key] = scaled
-                        while len(self._surface_mask_cache) > 8:
-                            self._surface_mask_cache.popitem(last=False)
-                if scaled is not None and not scaled.isNull():
-                    effect = QGraphicsOpacityEffect(container)
-                    effect.setOpacityMask(QBrush(scaled))
-                    container.setGraphicsEffect(effect)
-                    return
-
-        if surf.mask_feather > 0 and w > 2 and h > 2:
-            hole_key = (
-                round(float(surf.hole_x), 4),
-                round(float(surf.hole_y), 4),
-                round(float(surf.hole_w), 4),
-                round(float(surf.hole_h), 4),
-            )
-            cache_key = (
-                "feather",
-                surf.mask_type,
-                bool(surf.mask_invert),
-                round(float(surf.mask_feather), 2),
-                hole_key,
-                iw,
-                ih,
-            )
-            feather_img = self._surface_mask_cache.get(cache_key)
-            if feather_img is not None:
-                self._surface_mask_cache.move_to_end(cache_key)
-            else:
-                scene = QGraphicsScene(0, 0, iw, ih)
-                item = QGraphicsPathItem(clip_path)
-                item.setBrush(QColor(255, 255, 255, 255))
-                item.setPen(Qt.PenStyle.NoPen)
-                blur = QGraphicsBlurEffect()
-                blur.setBlurRadius(min(50.0, float(surf.mask_feather)))
-                item.setGraphicsEffect(blur)
-                scene.addItem(item)
-
-                feather_img = QImage(iw, ih, QImage.Format_ARGB32_Premultiplied)
-                feather_img.fill(0)
-                p = QPainter(feather_img)
-                scene.render(p)
-                p.end()
-
-                self._surface_mask_cache[cache_key] = feather_img
-                while len(self._surface_mask_cache) > 8:
-                    self._surface_mask_cache.popitem(last=False)
-
-            effect = QGraphicsOpacityEffect(container)
-            effect.setOpacityMask(QBrush(feather_img))
-            container.setGraphicsEffect(effect)
+        """Apply unified alpha mask (PNG, ellipse/hole, feather, edge blend) with LRU cache."""
+        del clip_path
+        if not surface_needs_mask(surf):
+            container.setGraphicsEffect(None)
             return
-
-        container.setGraphicsEffect(None)
+        mask_img = build_surface_mask_image(surf, w, h, self._surface_mask_cache, max_entries=8)
+        effect = QGraphicsOpacityEffect()
+        effect.setOpacityMask(QBrush(mask_img))
+        container.setGraphicsEffect(effect)
 
     def _apply_surface_transform(
         self,
@@ -989,6 +629,8 @@ class OutputWindow(QWidget):
         mask_polygon: list[list[float]] | None = None,
         mask_feather: float = 0.0,
         reuse_item: bool = False,
+        file_path: str | None = None,
+        loaded_max_edge: int = 0,
     ) -> None:
         """Crop, scale, mask, rotate and composite *pix* onto *layer* mapped to surface."""
         self._cancel_fallback_timer()
@@ -997,16 +639,20 @@ class OutputWindow(QWidget):
         self._layer_surfaces[target_layer] = surf_id
         surf = self.get_surface(surf_id)
 
+        clamped_op = safe_opacity(opacity)
+        safe_rot = safe_finite_float(rotation, 0.0)
         self._image_layouts[target_layer] = {
             "pixmap": pix,
-            "opacity": opacity,
+            "file_path": file_path,
+            "loaded_max_edge": loaded_max_edge,
+            "opacity": clamped_op,
             "crop": crop,
             "scale": scale,
             "pos_x": pos_x,
             "pos_y": pos_y,
             "aspect_ratio": aspect_ratio,
             "surface_id": surf_id,
-            "rotation": rotation,
+            "rotation": safe_rot,
             "mask_polygon": mask_polygon,
             "mask_feather": mask_feather,
         }
@@ -1017,65 +663,35 @@ class OutputWindow(QWidget):
             scale=scale, pos_x=pos_x, pos_y=pos_y, crop=crop, aspect_ratio=aspect_ratio,
         )
 
-        eff_pix = pix
-        if crop and (crop.get("w", 1.0) < 0.9999 or crop.get("h", 1.0) < 0.9999
-                     or crop.get("x", 0.0) > 0.0001 or crop.get("y", 0.0) > 0.0001):
-            cw = max(1, int(round(pix.width() * crop.get("w", 1.0))))
-            ch = max(1, int(round(pix.height() * crop.get("h", 1.0))))
-            cx = max(0, min(pix.width() - 1, int(round(pix.width() * crop.get("x", 0.0)))))
-            cy = max(0, min(pix.height() - 1, int(round(pix.height() * crop.get("y", 0.0)))))
-            eff_pix = pix.copy(cx, cy, cw, ch)
-
-        scaled = eff_pix.scaled(
-            max(1, int(round(geom.vis_w))),
-            max(1, int(round(geom.vis_h))),
-            Qt.AspectRatioMode.IgnoreAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-
-        # Polygon masks are baked into the already-scaled pixmap: the cost is
-        # bounded by the output resolution (not the source) and happens only
-        # when the operator edits the image, never per video frame.
+        # Polygon masks share the exact same rasteriser as QmlOutputWindow;
+        # crop bounds are clamped identically on both backends.
         if mask_polygon and len(mask_polygon) >= 3:
-            feather_px = float(mask_feather or 0.0) * float(max(scaled.width(), scaled.height()))
-            soft = (
-                feathered_mask_image(
-                    mask_polygon, scaled.width(), scaled.height(), feather_px
-                )
-                if feather_px >= 1.0
-                else None
+            masked_img = apply_polygon_mask_to_image(
+                pix.toImage(),
+                crop,
+                geom.vis_w,
+                geom.vis_h,
+                mask_polygon,
+                mask_feather,
             )
-            masked = QPixmap(scaled.size())
-            masked.fill(Qt.GlobalColor.transparent)
-            mask_painter = QPainter(masked)
-            try:
-                mask_painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-                if soft is not None and not soft.isNull():
-                    mask_painter.drawPixmap(0, 0, scaled)
-                    # DestinationIn keeps the image where the soft mask is
-                    # opaque and fades it out along the blurred ramp.
-                    mask_painter.setCompositionMode(
-                        QPainter.CompositionMode.CompositionMode_DestinationIn
-                    )
-                    mask_painter.drawImage(
-                        QRectF(0.0, 0.0, float(scaled.width()), float(scaled.height())), soft
-                    )
-                else:
-                    mask_painter.setClipPath(
-                        polygon_path_from_normalized(
-                            mask_polygon, 0.0, 0.0, float(scaled.width()), float(scaled.height())
-                        )
-                    )
-                    mask_painter.drawPixmap(0, 0, scaled)
-            finally:
-                mask_painter.end()
-            scaled = masked
+            scaled = QPixmap.fromImage(masked_img)
+        else:
+            eff_pix = pix
+            if isinstance(crop, dict):
+                cropped_img = crop_qimage_clamped(pix.toImage(), crop)
+                if cropped_img.size() != pix.size():
+                    eff_pix = QPixmap.fromImage(cropped_img)
+            scaled = eff_pix.scaled(
+                max(1, round(geom.vis_w)),
+                max(1, round(geom.vis_h)),
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
 
         self._stop_timer_entry(self._layer_fade_timers, target_layer)
         if target_layer in self._video_containers and self._video_containers[target_layer].isVisible():
             self._video_containers[target_layer].hide()
 
-        clamped_op = max(0.0, min(1.0, opacity))
         item = self._layer_pixmaps.get(target_layer)
         if item is None:
             item = QGraphicsPixmapItem(img_container)
@@ -1087,10 +703,33 @@ class OutputWindow(QWidget):
         # Rotate around the centre of the visible slice so the image spins in
         # place instead of orbiting the corner; 1/10 degree is below the eye.
         item.setTransformOriginPoint(QPointF(scaled.width() / 2.0, scaled.height() / 2.0))
-        item.setRotation(float(rotation))
+        item.setRotation(safe_rot)
         img_container.show()
 
         self._update_tappo_visibility()
+
+    def _load_cached_image_pixmap(self, file_path: str, max_edge: int) -> QPixmap:
+        """Load *file_path* scaled to *max_edge* using the bounded 16-entry LRU cache."""
+        try:
+            st = os.stat(file_path)
+            pix_key = (file_path, st.st_mtime_ns, st.st_size, max_edge)
+        except OSError:
+            pix_key = (file_path, 0, 0, max_edge)
+
+        pix = self._image_pixmap_cache.get(pix_key)
+        if pix is not None and not pix.isNull():
+            self._image_pixmap_cache.move_to_end(pix_key)
+            return pix
+
+        qimg = load_scaled_qimage(file_path, max_edge)
+        if qimg.isNull():
+            return QPixmap()
+        pix = QPixmap.fromImage(qimg)
+        if not pix.isNull():
+            self._image_pixmap_cache[pix_key] = pix
+            while len(self._image_pixmap_cache) > 16:
+                self._image_pixmap_cache.popitem(last=False)
+        return pix
 
     def show_image(self, layer: int, file_path: str, opacity: float = 1.0,
                    crop: dict | None = None, scale: float = 1.0,
@@ -1120,25 +759,9 @@ class OutputWindow(QWidget):
                 crop=crop,
                 dpr=self.devicePixelRatioF(),
             )
-            try:
-                st = os.stat(file_path)
-                pix_key = (file_path, st.st_mtime_ns, st.st_size, max_edge)
-            except OSError:
-                pix_key = (file_path, 0, 0, max_edge)
-
-            pix = self._image_pixmap_cache.get(pix_key)
-            if pix is not None and not pix.isNull():
-                self._image_pixmap_cache.move_to_end(pix_key)
-            else:
-                qimg = load_scaled_qimage(file_path, max_edge)
-                if qimg.isNull():
-                    return
-                pix = QPixmap.fromImage(qimg)
-                if pix.isNull():
-                    return
-                self._image_pixmap_cache[pix_key] = pix
-                while len(self._image_pixmap_cache) > 16:
-                    self._image_pixmap_cache.popitem(last=False)
+            pix = self._load_cached_image_pixmap(file_path, max_edge)
+            if pix.isNull():
+                return
 
             self._apply_pixmap_to_layer(
                 layer, pix,
@@ -1148,14 +771,13 @@ class OutputWindow(QWidget):
                 rotation=rotation, mask_polygon=mask_polygon,
                 mask_feather=mask_feather,
                 reuse_item=False,
+                file_path=file_path,
+                loaded_max_edge=max_edge,
             )
-            target_layer = layer if layer in self._image_containers else 1
-            if target_layer in self._image_layouts:
-                self._image_layouts[target_layer]["file_path"] = file_path
             logger.info("[OUTPUT] Displayed image on Layer %d: %s (surf=%s, pos=%.2f,%.2f, scale=%.2f, op=%.2f, ar=%s, rot=%.1f, mask=%d)",
                         layer, file_path, surface_id or "default", pos_x, pos_y, scale, opacity,
                         aspect_ratio or "Native", rotation, len(mask_polygon or []))
-        except Exception as exc:
+        except (OSError, RuntimeError, ValueError, TypeError) as exc:
             logger.error("[OUTPUT] show_image() failed on layer %d: %s", layer, exc)
 
     def update_image_layout(
@@ -1188,6 +810,7 @@ class OutputWindow(QWidget):
         if file_path is not None and cfg.get("file_path") != file_path:
             return False
         loaded_path = cfg.get("file_path")
+        loaded_max_edge = int(cfg.get("loaded_max_edge", 0) or 0)
         self._apply_pixmap_to_layer(
             target_layer,
             pix,
@@ -1202,9 +825,9 @@ class OutputWindow(QWidget):
             mask_polygon=mask_polygon,
             mask_feather=mask_feather,
             reuse_item=True,
+            file_path=loaded_path,
+            loaded_max_edge=loaded_max_edge,
         )
-        if target_layer in self._image_layouts:
-            self._image_layouts[target_layer]["file_path"] = loaded_path
         return True
 
     def show_mirrored_frame(self, layer: int, frame_image: QImage, opacity: float = 1.0,
@@ -1228,7 +851,7 @@ class OutputWindow(QWidget):
                 rotation=rotation,
                 reuse_item=True,
             )
-        except Exception as exc:
+        except (RuntimeError, ValueError, TypeError) as exc:
             logger.error("[OUTPUT] show_mirrored_frame() failed on layer %d: %s", layer, exc)
 
     def _fit_countdown_overlay(self) -> None:
@@ -1309,9 +932,21 @@ class OutputWindow(QWidget):
 
         img = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
         img.fill(Qt.GlobalColor.transparent)
+        # Iterate the known top-level items directly instead of calling
+        # ``self._scene.items()`` + ``item.parentItem()`` (which triggers a
+        # shiboken6 6.12 wrapper double-free during GC on teardown).
+        top_level_items = [
+            self._black_rect,
+            self._logo_item,
+            self._countdown_item,
+            self._calibration_item,
+            *self._video_containers.values(),
+            *self._image_containers.values(),
+            *self._xfade_ghosts.values(),
+        ]
         hidden = []
-        for item in self._scene.items():
-            if item.parentItem() is None and item not in (vc, ic) and item.isVisible():
+        for item in top_level_items:
+            if item is not None and item not in (vc, ic) and item.isVisible():
                 item.setVisible(False)
                 hidden.append(item)
         painter = QPainter(img)
@@ -1328,20 +963,18 @@ class OutputWindow(QWidget):
         ghost.setZValue(target * 10 + 5)
         self._xfade_ghosts[target] = ghost
 
-        steps = max(1, int(dur * 30))
-        cur = 0
+        start_t = time.monotonic()
         timer = QTimer(self)
         self._xfade_timers[target] = timer
 
         def _step() -> None:
-            nonlocal cur
-            cur += 1
-            ghost.setOpacity(max(0.0, 1.0 - cur / steps))
-            if cur >= steps:
+            progress = min(1.0, (time.monotonic() - start_t) / dur)
+            ghost.setOpacity(max(0.0, 1.0 - progress))
+            if progress >= 1.0:
                 self._end_crossfade(target)
 
         timer.timeout.connect(_step)
-        timer.start(int(1000 / 30))
+        timer.start(33)
         logger.info("[OUTPUT] Crossfade on Layer %d over %.2fs", target, dur)
 
     def _end_crossfade(self, layer: int) -> None:
@@ -1357,6 +990,11 @@ class OutputWindow(QWidget):
         self.reset_layer_master_opacity(layer)
         self.clear_pixmap_layer(layer)
         self.hide_video_widget(layer=layer)
+        for containers in (self._video_containers, self._image_containers):
+            container = containers.get(layer)
+            if container is not None:
+                container.setGraphicsEffect(None)
+                container.setTransform(QTransform())
         self._update_tappo_visibility()
 
     def clear_all_layers(self) -> None:
@@ -1674,7 +1312,7 @@ class OutputWindow(QWidget):
                 item.setRotation(float(rotation))
                 if not skip_opacity:
                     item.setOpacity(op)
-        except Exception as exc:
+        except (RuntimeError, ValueError, TypeError) as exc:
             logger.error("[OUTPUT] update_video_layout (layer %d) failed: %s", layer, exc)
 
     def _reapply_video_layout(self, layer: int) -> None:
@@ -1699,6 +1337,22 @@ class OutputWindow(QWidget):
         if container is not None and container.isVisible() and layer in self._image_layouts:
             cfg = self._image_layouts[layer]
             pix = cfg.get("pixmap")
+            file_path = cfg.get("file_path")
+            loaded_max_edge = int(cfg.get("loaded_max_edge", 0) or 0)
+            if file_path and os.path.isfile(file_path):
+                cw, ch = self._canvas_size()
+                needed_edge = stage_image_max_edge(
+                    cw,
+                    ch,
+                    scale=cfg.get("scale", 1.0),
+                    crop=cfg.get("crop"),
+                    dpr=self.devicePixelRatioF(),
+                )
+                if needed_edge > loaded_max_edge:
+                    hi_pix = self._load_cached_image_pixmap(file_path, needed_edge)
+                    if not hi_pix.isNull():
+                        pix = hi_pix
+                        loaded_max_edge = needed_edge
             if pix is not None and not pix.isNull():
                 self._apply_pixmap_to_layer(
                     layer,
@@ -1714,9 +1368,18 @@ class OutputWindow(QWidget):
                     mask_polygon=cfg.get("mask_polygon"),
                     mask_feather=cfg.get("mask_feather", 0.0),
                     reuse_item=True,
+                    file_path=file_path,
+                    loaded_max_edge=loaded_max_edge,
                 )
 
     # ── Virtual Surfaces & Calibration API ────────────────────────────
+
+    def _sync_calibration_overlay(self) -> None:
+        active = self._calib_visible or any(s.mask_show_guide for s in self._surfaces.values())
+        self._calibration_item.set_active_surface_id(self._active_calib_surface_id)
+        self._calibration_item.setVisible(active)
+        if active:
+            self._calibration_item.update()
 
     def set_surfaces(self, surfaces: list[SurfaceDefinition]) -> None:
         """Update active virtual surfaces list and dynamically re-map all live layers."""
@@ -1731,8 +1394,7 @@ class OutputWindow(QWidget):
             self._reapply_video_layout(layer)
             self._reapply_image_layout(layer)
 
-        if self._calibration_item.isVisible():
-            self._calibration_item.update()
+        self._sync_calibration_overlay()
 
     def get_surfaces(self) -> list[SurfaceDefinition]:
         """Return list of all configured surfaces."""
@@ -1746,18 +1408,18 @@ class OutputWindow(QWidget):
 
     def set_calibration_guides_visible(self, visible: bool, active_surface_id: str | None = None) -> None:
         """Show or hide the high-visibility projector calibration overlay."""
-        self._calibration_item.set_active_surface_id(active_surface_id)
-        self._calibration_item.setVisible(visible)
-        self._calibration_item.update()
+        self._calib_visible = bool(visible)
+        self._active_calib_surface_id = active_surface_id
+        self._sync_calibration_overlay()
 
     def is_calibration_guides_visible(self) -> bool:
         """Return True if on-projector calibration overlay is active."""
-        return self._calibration_item.isVisible()
+        return self._calib_visible
 
     def toggle_calibration_guides(self) -> bool:
         """Toggle live calibration overlay on the projector output."""
-        new_state = not self._calibration_item.isVisible()
-        self.set_calibration_guides_visible(new_state)
+        new_state = not self._calib_visible
+        self.set_calibration_guides_visible(new_state, self._active_calib_surface_id)
         return new_state
 
     def span_all_screens(self) -> bool:
@@ -1873,63 +1535,58 @@ class OutputWindow(QWidget):
             return
 
         start_op = v_item.opacity()
-        steps = max(1, int(dur * 30))
-        interval = int(1000 / 30)
-        decrement = start_op / steps
-        cur = 0
+        start_t = time.monotonic()
 
         timer = QTimer(self)
+        timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._video_fade_timers[target_layer] = timer
 
-        def _step():
-            nonlocal cur
-            cur += 1
-            op = max(0.0, start_op - (cur * decrement))
+        def _step() -> None:
+            progress = min(1.0, (time.monotonic() - start_t) / dur)
+            op = ramp_value(start_op, 0.0, progress, "linear")
             self._active_video_item(target_layer).setOpacity(op)
-            if cur >= steps or op <= 0.01:
+            if progress >= 1.0:
                 self._stop_timer_entry(self._video_fade_timers, target_layer)
                 self.hide_video_widget(layer=target_layer)
                 if callback:
                     callback()
 
         timer.timeout.connect(_step)
-        timer.start(interval)
+        timer.start(15)
 
     def fade_out_layer(self, layer: int, duration_sec: float = 0.2,
                        callback: Callable[[], None] | None = None) -> None:
         """Smoothly fade out an image layer over duration_sec and remove it."""
         self._stop_timer_entry(self._layer_fade_timers, layer)
 
+        container = self._image_containers.get(layer)
         item = self._layer_pixmaps.get(layer)
         dur = _safe_duration(duration_sec)
-        if item is None or dur <= 0.0:
+        if container is None or item is None or not container.isVisible() or dur <= 0.0:
             self.clear_pixmap_layer(layer)
             if callback:
                 callback()
             return
 
         start_op = item.opacity()
-        steps = max(1, int(dur * 30))
-        interval = int(1000 / 30)
-        decrement = start_op / steps
-        cur = 0
+        start_t = time.monotonic()
 
         timer = QTimer(self)
+        timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._layer_fade_timers[layer] = timer
 
-        def _step():
-            nonlocal cur
-            cur += 1
-            op = max(0.0, start_op - (cur * decrement))
+        def _step() -> None:
+            progress = min(1.0, (time.monotonic() - start_t) / dur)
+            op = ramp_value(start_op, 0.0, progress, "linear")
             item.setOpacity(op)
-            if cur >= steps:
+            if progress >= 1.0:
                 self._stop_timer_entry(self._layer_fade_timers, layer)
                 self.clear_pixmap_layer(layer)
                 if callback:
                     callback()
 
         timer.timeout.connect(_step)
-        timer.start(interval)
+        timer.start(15)
 
     def fade_in_video(self, duration_sec: float = 0.5,
                       target_opacity: float = 1.0, layer: int = 1) -> None:
@@ -1947,63 +1604,58 @@ class OutputWindow(QWidget):
             return
 
         v_item.setOpacity(0.0)
-        steps = max(1, int(dur * 30))
-        interval = int(1000 / 30)
-        increment = target_op / steps
-        cur = 0
+        start_t = time.monotonic()
 
         fade_timer = QTimer(self)
+        fade_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._video_fade_timers[target_layer] = fade_timer
 
-        def _step():
-            nonlocal cur
-            cur += 1
-            op = min(target_op, cur * increment)
+        def _step() -> None:
+            progress = min(1.0, (time.monotonic() - start_t) / dur)
+            op = ramp_value(0.0, target_op, progress, "linear")
             self._active_video_item(target_layer).setOpacity(op)
-            if cur >= steps or op >= target_op - 0.01:
+            if progress >= 1.0:
                 self._stop_timer_entry(self._video_fade_timers, target_layer)
                 self._active_video_item(target_layer).setOpacity(target_op)
                 if target_layer in self._video_layouts:
                     self._video_layouts[target_layer]["opacity"] = target_op
 
         fade_timer.timeout.connect(_step)
-        fade_timer.start(interval)
+        fade_timer.start(15)
 
     def fade_in_layer(self, layer: int, duration_sec: float = 0.5, target_opacity: float = 1.0) -> None:
         """Smoothly fade in image layer from 0.0 to target_opacity over duration_sec."""
         self._stop_timer_entry(self._layer_fade_timers, layer)
+        container = self._image_containers.get(layer)
         item = self._layer_pixmaps.get(layer)
         target_op = _safe_opacity(target_opacity)
         dur = _safe_duration(duration_sec)
-        if item is None or dur <= 0.0:
-            if item is not None:
+        if container is None or item is None or not container.isVisible() or dur <= 0.0:
+            if container is not None and item is not None and container.isVisible():
                 item.setOpacity(target_op)
-            if layer in self._image_layouts:
-                self._image_layouts[layer]["opacity"] = target_op
+                if layer in self._image_layouts:
+                    self._image_layouts[layer]["opacity"] = target_op
             return
 
         item.setOpacity(0.0)
-        steps = max(1, int(dur * 30))
-        interval = int(1000 / 30)
-        increment = target_op / steps
-        cur = 0
+        start_t = time.monotonic()
 
         fade_timer = QTimer(self)
+        fade_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._layer_fade_timers[layer] = fade_timer
 
-        def _step():
-            nonlocal cur
-            cur += 1
-            op = min(target_op, cur * increment)
+        def _step() -> None:
+            progress = min(1.0, (time.monotonic() - start_t) / dur)
+            op = ramp_value(0.0, target_op, progress, "linear")
             item.setOpacity(op)
-            if cur >= steps or op >= target_op - 0.01:
+            if progress >= 1.0:
                 self._stop_timer_entry(self._layer_fade_timers, layer)
                 item.setOpacity(target_op)
                 if layer in self._image_layouts:
                     self._image_layouts[layer]["opacity"] = target_op
 
         fade_timer.timeout.connect(_step)
-        fade_timer.start(interval)
+        fade_timer.start(15)
 
     def show_fallback(self, fade_duration_sec: float = 0.2,
                       callback: Callable[[], None] | None = None) -> None:
@@ -2251,6 +1903,7 @@ class OutputWindow(QWidget):
         self._force_close_allowed = True
         self._cancel_fallback_timer()
         self._deck_dissolve_active.clear()
+        self.clear_all_layers()
         for timer_map in (
             self._video_fade_timers,
             self._layer_fade_timers,

@@ -44,6 +44,12 @@ class _GroupsMixin:
             sel_ids = {c.cue_id for c in sel_cues}
             # Remove sel_cues from self._cues
             remaining_cues = [c for c in self._cues if c.cue_id not in sel_ids]
+            # Never split another existing group's contiguous block when inserting the new group
+            insert_pos = min(insert_pos, len(remaining_cues))
+            if 0 < insert_pos < len(remaining_cues) and remaining_cues[insert_pos].parent_id is not None:
+                split_pid = remaining_cues[insert_pos].parent_id
+                while insert_pos < len(remaining_cues) and remaining_cues[insert_pos].parent_id == split_pid:
+                    insert_pos += 1
             # Set parent_id on all sel_cues
             for c in sel_cues:
                 c.parent_id = group_cue.cue_id

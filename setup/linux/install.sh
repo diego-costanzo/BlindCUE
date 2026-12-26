@@ -703,11 +703,11 @@ EOF
     log_success "Creato ${run_script}"
 
     mkdir -p "$BIN_DIR"
-    cat > "${BIN_DIR}/blindcue" << EOF
-#!/usr/bin/env bash
-# BlindCue — comando di avvio (generato dall'installer).
-exec "${run_script}" "\$@"
-EOF
+    {
+        printf '%s\n' '#!/usr/bin/env bash'
+        printf '%s\n' "# BlindCue — comando di avvio (generato dall'installer)."
+        printf 'exec %q "$@"\n' "$run_script"
+    } > "${BIN_DIR}/blindcue"
     chmod +x "${BIN_DIR}/blindcue"
     log_success "Comando disponibile: ${BIN_DIR}/blindcue"
 
@@ -808,16 +808,16 @@ EOF
     # Disinstallatore autonomo: resta dentro l'installazione, quindi il
     # repository può essere cancellato subito dopo il setup.
     local uninstall_script="${INSTALL_DIR}/uninstall.sh"
-    cat > "$uninstall_script" << EOF
-#!/usr/bin/env bash
-# BlindCue — disinstallazione autonoma (generata dall'installer).
-set -u
-INSTALL_DIR="${INSTALL_DIR}"
-BIN_DIR="${BIN_DIR}"
-APPS_DIR="${APPS_DIR}"
-ICONS_BASE="${ICONS_BASE}"
-PIXMAPS_DIR="${PIXMAPS_DIR}"
-EOF
+    {
+        printf '%s\n' '#!/usr/bin/env bash'
+        printf '%s\n' "# BlindCue — disinstallazione autonoma (generata dall'installer)."
+        printf '%s\n' 'set -u'
+        printf 'INSTALL_DIR=%q\n' "$INSTALL_DIR"
+        printf 'BIN_DIR=%q\n' "$BIN_DIR"
+        printf 'APPS_DIR=%q\n' "$APPS_DIR"
+        printf 'ICONS_BASE=%q\n' "$ICONS_BASE"
+        printf 'PIXMAPS_DIR=%q\n' "$PIXMAPS_DIR"
+    } > "$uninstall_script"
     cat >> "$uninstall_script" << 'UNINSTALL'
 
 purge=false
@@ -916,11 +916,11 @@ UNINSTALL
     chmod +x "$uninstall_script"
     log_success "Disinstallatore creato: ${uninstall_script}"
 
-    cat > "${BIN_DIR}/blindcue-uninstall" << EOF
-#!/usr/bin/env bash
-# BlindCue — disinstallazione (generato dall'installer).
-exec "${uninstall_script}" "\$@"
-EOF
+    {
+        printf '%s\n' '#!/usr/bin/env bash'
+        printf '%s\n' "# BlindCue — disinstallazione (generata dall'installer)."
+        printf 'exec %q "$@"\n' "$uninstall_script"
+    } > "${BIN_DIR}/blindcue-uninstall"
     chmod +x "${BIN_DIR}/blindcue-uninstall"
     log_success "Comando disponibile: ${BIN_DIR}/blindcue-uninstall"
 

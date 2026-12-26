@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import html
 import logging
 
+import shiboken6
+from engine.device_manager import DeviceManager
+from models.output_config import OutputMode
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtMultimedia import QMediaDevices
@@ -19,8 +23,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from engine.device_manager import DeviceManager
-from models.output_config import OutputMode
 from ui.hardware_info import (
     PROFILE_AUTO,
     PROFILE_ECO,
@@ -99,7 +101,7 @@ class DeviceSettingsDialog(QDialog):
 
         # System info readout
         hw_info = self.device_mgr.get_profile_info()
-        cpu_clean = hw_info['cpu_model'].strip()[:28].rstrip()
+        cpu_clean = html.escape(hw_info['cpu_model'].strip()[:28].rstrip())
         self._lbl_sys_readout = QLabel(
             f"🖥️ <b>CPU:</b> {hw_info['cpu_cores']} Core ({cpu_clean}) | "
             f"💾 <b>RAM:</b> {hw_info['total_gb']} GB (Disp: {hw_info['avail_gb']} GB) | "
@@ -271,7 +273,7 @@ class DeviceSettingsDialog(QDialog):
 
         # 4. Output routing mode
         mode_idx = self._combo_output_mode.findData(self.device_mgr.get_output_mode())
-        self._combo_output_mode.setCurrentIndex(mode_idx if mode_idx >= 0 else 0)
+        self._combo_output_mode.setCurrentIndex(max(mode_idx, 0))
         self._on_output_mode_changed()
 
     def _on_output_mode_changed(self) -> None:
@@ -288,16 +290,18 @@ class DeviceSettingsDialog(QDialog):
             return
 
         if is_dual:
-            screens = self.device_mgr.get_dual_screens()
+            screens = [s for s in self.device_mgr.get_dual_screens() if s is not None and shiboken6.isValid(s)]
             names = ", ".join(f"{s.name()} ({s.geometry().width()}x{s.geometry().height()})" for s in screens)
             parts = [
-                "Due uscite separate e indipendenti: ogni proiettore ha i propri 3 layer. "
-                "Assegna ogni cue all'uscita A o B nell'Ispettore."
+                (
+                    "Due uscite separate e indipendenti: ogni proiettore ha i propri 3 layer. "
+                    "Assegna ogni cue all'uscita A o B nell'Ispettore."
+                )
             ]
             parts.append(f"Proiettori coinvolti: {names}." if names else "Nessun proiettore esterno rilevato.")
             warning = self.device_mgr.dual_warning()
         else:
-            screens = self.device_mgr.get_external_screens()
+            screens = [s for s in self.device_mgr.get_external_screens() if s is not None and shiboken6.isValid(s)]
             names = ", ".join(f"{s.name()} ({s.geometry().width()}x{s.geometry().height()})" for s in screens)
             parts = ["I proiettori esterni saranno uniti in un'unica tela continua."]
             parts.append(f"Schermi coinvolti: {names}." if names else "Nessuno schermo esterno rilevato.")
@@ -369,7 +373,7 @@ class DeviceSettingsDialog(QDialog):
 
     def _populate_screens(self) -> None:
         self._combo_screen.clear()
-        screens = self.device_mgr.get_available_screens()
+        screens = [s for s in self.device_mgr.get_available_screens() if s is not None and shiboken6.isValid(s)]
         cur_target = self.device_mgr.get_target_screen()
         primary = QGuiApplication.primaryScreen()
 
@@ -380,7 +384,7 @@ class DeviceSettingsDialog(QDialog):
             label = f"{s.name()} — {geo.width()}x{geo.height()}{tag}"
             self._combo_screen.addItem(label, s)
 
-            if cur_target is not None and s == cur_target:
+            if cur_target is not None and shiboken6.isValid(cur_target) and s == cur_target:
                 sel_idx = i
 
         if screens:
@@ -425,8 +429,10 @@ class DeviceSettingsDialog(QDialog):
         mode = self._combo_output_mode.currentData() or OutputMode.SINGLE.value
         if mode == OutputMode.SINGLE.value:
             screen = self._combo_screen.currentData()
-            available_screens = self.device_mgr.get_available_screens()
-            if screen is not None and screen in available_screens:
+            available_screens = [
+                s for s in self.device_mgr.get_available_screens() if s is not None and shiboken6.isValid(s)
+            ]
+            if screen is not None and shiboken6.isValid(screen) and screen in available_screens:
                 self.device_mgr.set_target_screen(screen)
             elif screen is not None:
                 logger.warning("[DEVICE-DLG] Selected screen was disconnected before Apply; refreshing list")

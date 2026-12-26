@@ -15,6 +15,12 @@ from __future__ import annotations
 
 import math
 
+from models.cue import (
+    MASK_MAX_FEATHER,
+    MASK_MAX_POINTS,
+    MASK_MIN_POINTS,
+    sanitize_mask_polygon,
+)
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
@@ -38,12 +44,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from models.cue import (
-    MASK_MAX_FEATHER,
-    MASK_MAX_POINTS,
-    MASK_MIN_POINTS,
-    sanitize_mask_polygon,
-)
 from ui.layout_math import feathered_mask_image, polygon_path_from_normalized
 
 # Hit radius for grabbing an existing vertex, in widget pixels.
@@ -236,7 +236,7 @@ class _MaskCanvas(QWidget):
         self.update()
 
     # ── Mouse interaction ─────────────────────────────────────────────
-    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+    def mousePressEvent(self, event: QMouseEvent) -> None:
         """Add, grab, delete a vertex, or start panning with the middle button."""
         pos = event.position()
         if event.button() == Qt.MouseButton.MiddleButton:
@@ -267,7 +267,7 @@ class _MaskCanvas(QWidget):
         self.changed.emit()
         self.update()
 
-    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
         """Drag the grabbed vertex, pan the view, or track the cursor for preview."""
         pos = event.position()
         self._cursor = pos
@@ -289,7 +289,7 @@ class _MaskCanvas(QWidget):
             )
         self.update()
 
-    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         """Drop the grabbed vertex or finish panning."""
         if event.button() == Qt.MouseButton.MiddleButton:
             self._pan_anchor = None
@@ -300,7 +300,7 @@ class _MaskCanvas(QWidget):
             self.changed.emit()
             self.update()
 
-    def wheelEvent(self, event) -> None:  # noqa: N802
+    def wheelEvent(self, event) -> None:
         """Zoom in/out around the cursor with the mouse wheel."""
         delta = event.angleDelta().y()
         if not delta:
@@ -309,12 +309,12 @@ class _MaskCanvas(QWidget):
         self.set_zoom(self._zoom * step, event.position())
         event.accept()
 
-    def resizeEvent(self, event) -> None:  # noqa: N802
+    def resizeEvent(self, event) -> None:
         """Keep the panned image inside the widget after a resize."""
         super().resizeEvent(event)
         self._clamp_pan()
 
-    def leaveEvent(self, _event) -> None:  # noqa: N802
+    def leaveEvent(self, _event) -> None:
         """Clear hover/rubber-band state when the pointer leaves the canvas."""
         self._cursor = None
         self._hover_index = None
@@ -323,7 +323,7 @@ class _MaskCanvas(QWidget):
         self.update()
 
     # ── Painting ──────────────────────────────────────────────────────
-    def paintEvent(self, _event) -> None:  # noqa: N802
+    def paintEvent(self, _event) -> None:
         """Paint the image, dim what falls outside the polygon, then the handles."""
         painter = QPainter(self)
         try:

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from ui.main_window._common import *  # noqa: F403,F401,F405
+import math
+
+from ui.main_window._common import *
 from ui.main_window._common import (  # noqa: F401
-    _AutosaveWorker,
     _DEFAULT_TOP_RATIOS,
     _MEDIA_ICONS,
+    _AutosaveWorker,
     _demote_live_on_layer,
 )
 
@@ -14,6 +16,8 @@ from ui.main_window._common import (  # noqa: F401
 class _EnvelopeMixin:
     @Slot(float)
     def _on_waveform_fade_in_changed(self, new_fi: float) -> None:
+        if not math.isfinite(new_fi):
+            return
         sel_cues = self._selected_cues()
         if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
             return
@@ -31,6 +35,8 @@ class _EnvelopeMixin:
 
     @Slot(float)
     def _on_waveform_fade_out_changed(self, new_fo: float) -> None:
+        if not math.isfinite(new_fo):
+            return
         sel_cues = self._selected_cues()
         if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
             return
@@ -72,7 +78,17 @@ class _EnvelopeMixin:
         sel_cues = self._selected_cues()
         if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
             return
-        copied = [list(p) for p in points]
+        copied: list[list[float]] = []
+        for p in points:
+            if not isinstance(p, (list, tuple)) or len(p) < 2:
+                continue
+            try:
+                t_val = float(p[0])
+                v_val = float(p[1])
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(t_val) and math.isfinite(v_val):
+                copied.append([t_val, v_val])
         for cue in sel_cues:
             if mode == "opacity":
                 cue.opacity_points = [list(p) for p in copied]
@@ -108,7 +124,7 @@ class _EnvelopeMixin:
     @Slot(float)
     def _on_image_horizon_changed(self, horizon_sec: float) -> None:
         cue = self._selected_cue()
-        if cue is None or cue.media_type != MediaType.IMAGE:
+        if cue is None or cue.media_type != MediaType.IMAGE or not math.isfinite(horizon_sec):
             return
         cue.image_timeline_sec = max(1.0, float(horizon_sec))
         self._sync_timeline_for_cue(cue)
@@ -124,7 +140,7 @@ class _EnvelopeMixin:
             return
         eff_end = self._effective_timeline_end(cue)
         ph = self._waveform.playhead_seconds()
-        if ph is not None and cue.in_point + 0.15 <= ph <= eff_end - 0.15:
+        if ph is not None and math.isfinite(ph) and cue.in_point + 0.15 <= ph <= eff_end - 0.15:
             split_t = ph
         else:
             # Smart midpoint split of active region when testina is sitting at an edge
@@ -155,6 +171,8 @@ class _EnvelopeMixin:
         if cue is None or cue.media_type not in (MediaType.VIDEO, MediaType.AUDIO):
             return
         cue.sections = list(sections_list)
+        if not (0 <= self._active_section_idx < len(cue.sections)):
+            self._active_section_idx = -1
         self._waveform_panel.section_bar.set_sections(
             cue.sections, self._active_test_duration, active_index=self._active_section_idx
         )
@@ -167,8 +185,8 @@ class _EnvelopeMixin:
         cue = self._selected_cue()
         if cue is None or not (0 <= idx < len(cue.sections)):
             return
-        cue.sections[idx].loops = loops
-        cue.sections[idx].skip = skip
+        cue.sections[idx].loops = max(0, int(loops))
+        cue.sections[idx].skip = bool(skip)
         self._sync_timeline_for_cue(cue)
         self.live_automation_updated.emit(cue)
         self._commit_undo_point()

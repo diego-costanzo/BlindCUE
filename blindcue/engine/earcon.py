@@ -8,6 +8,7 @@ Requires 0 external audio files and 0 external dependencies.
 from __future__ import annotations
 
 import io
+import logging
 import math
 import struct
 import wave
@@ -15,6 +16,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QTemporaryFile, QUrl
 from PySide6.QtMultimedia import QAudioDevice, QSoundEffect
+
+logger = logging.getLogger(__name__)
 
 
 def _generate_sine_wav(frequency_hz: float, duration_ms: float, volume: float = 0.28) -> bytes:
@@ -57,13 +60,14 @@ class EarconManager:
         """Route operator earcons to the monitor/headphone device instead of the PA."""
         self._audio_device = device
         if device is None or device.isNull():
+            logger.debug("EarconMonitor: ignoring null/missing monitor audio device")
             return
         for sound in self._sounds.values():
             if hasattr(sound, "setAudioDevice"):
                 try:
                     sound.setAudioDevice(device)
-                except Exception:
-                    pass
+                except (RuntimeError, TypeError, AttributeError) as exc:
+                    logger.warning("Failed to route earcon to monitor device: %s", exc)
 
     def _init_sounds(self) -> None:
         """Synthesize earcons and load them into memory-backed QSoundEffect objects."""

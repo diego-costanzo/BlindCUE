@@ -119,7 +119,7 @@ class _PersistenceMixin:
                     else:
                         cue.status = CueStatus.LOADED if os.path.isfile(cue.file_path) else CueStatus.OFFLINE
                     self._cues.append(cue)
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.warning("[RECOVERY] Error recovering cue: %s", exc)
             raw_idx = recovery.get("current_cue_index", -1)
             try:
@@ -148,7 +148,7 @@ class _PersistenceMixin:
                         continue
                     try:
                         parsed_surfaces.append(SurfaceDefinition.from_dict(d))
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         logger.warning("[RECOVERY] Error restoring surface: %s", exc)
                 self._surfaces = parsed_surfaces or [create_default_surface()]
             else:
@@ -253,7 +253,7 @@ class _PersistenceMixin:
             raw = self._settings().value(
                 self._RECENT_PROJECTS_KEY, [], type=list
             )
-        except Exception as exc:  # noqa: BLE001  # a broken settings backend must not block the UI
+        except Exception as exc:  # a broken settings backend must not block the UI
             logger.warning("[PROJECT] Cannot read recent projects: %s", exc)
             return []
         paths = [str(p) for p in (raw or []) if isinstance(p, str) and p.strip()]
@@ -268,7 +268,7 @@ class _PersistenceMixin:
         """Move *file_path* to the top of the recent list and persist it."""
         try:
             path = self._recent_key(file_path)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return
         if not path:
             return
@@ -277,26 +277,26 @@ class _PersistenceMixin:
         recent = recent[: self._RECENT_PROJECTS_LIMIT]
         try:
             self._settings().setValue(self._RECENT_PROJECTS_KEY, recent)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[PROJECT] Cannot store recent projects: %s", exc)
 
     def _forget_recent_project(self, file_path: str) -> None:
         """Drop one entry (used when the file disappeared from disk)."""
         try:
             gone = {str(file_path), self._recent_key(file_path)}
-        except Exception:  # noqa: BLE001
+        except Exception:
             gone = {str(file_path)}
         recent = [p for p in self._recent_projects() if p not in gone]
         try:
             self._settings().setValue(self._RECENT_PROJECTS_KEY, recent)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[PROJECT] Cannot update recent projects: %s", exc)
 
     def _clear_recent_projects(self) -> None:
         """Empty the recent list."""
         try:
             self._settings().remove(self._RECENT_PROJECTS_KEY)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("[PROJECT] Cannot clear recent projects: %s", exc)
 
     def _open_recent_project(self, file_path: str) -> None:
@@ -325,7 +325,7 @@ class _PersistenceMixin:
                     cue.file_path = render_text_png(cue.text_spec)
                     if os.path.isfile(cue.file_path):
                         cue.status = CueStatus.LOADED
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.warning("Could not re-render text cue %s: %s", cue.cue_id, exc)
 
     def _open_project_file(self, file_path: str) -> None:
@@ -359,7 +359,7 @@ class _PersistenceMixin:
                         continue
                     try:
                         parsed_surfaces.append(SurfaceDefinition.from_dict(d))
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         logger.warning("[PROJECT] Error restoring surface: %s", exc)
                 self._surfaces = parsed_surfaces or [create_default_surface()]
             else:
@@ -420,9 +420,12 @@ class _PersistenceMixin:
             return False
         if not file_path.endswith((".blindcue", ".json")):
             file_path += ".blindcue"
-        self._project_bundled = self._ask_bundle_media()
-        self._current_project_path = file_path
-        return self._do_save(file_path)
+        bundled = self._ask_bundle_media()
+        if self._do_save(file_path, bundled=bundled):
+            self._project_bundled = bundled
+            self._current_project_path = file_path
+            return True
+        return False
 
     def _ask_bundle_media(self) -> bool:
         """Ask whether the media files should be copied beside the project."""
@@ -438,7 +441,7 @@ class _PersistenceMixin:
         )
         return answer == QMessageBox.StandardButton.Yes
 
-    def _do_save(self, file_path: str) -> bool:
+    def _do_save(self, file_path: str, *, bundled: bool | None = None) -> bool:
         self._apply_inspector_to_cue()
         settings = {"layer0_image": self._layer0_image} if self._layer0_image else {}
         settings["surfaces"] = [s.to_dict() for s in self._surfaces]
@@ -447,7 +450,8 @@ class _PersistenceMixin:
             settings["output"] = output
         problems: list[str] = []
         copied = 0
-        if self._project_bundled:
+        use_bundled = self._project_bundled if bundled is None else bool(bundled)
+        if use_bundled:
             success, problems, copied = self._project_manager.save_project_bundled(
                 file_path,
                 self._cues,

@@ -97,7 +97,9 @@ ask_yes_no() {
         return
     fi
     if command -v osascript &>/dev/null; then
-        osascript -e "display dialog \"${prompt}\" buttons {\"Annulla\", \"Continua\"} default button \"Continua\" with title \"BlindCue\"" >/dev/null 2>&1
+        local safe_prompt="${prompt//\\/\\\\}"
+        safe_prompt="${safe_prompt//\"/\\\"}"
+        osascript -e "display dialog \"${safe_prompt}\" buttons {\"Annulla\", \"Continua\"} default button \"Continua\" with title \"BlindCue\"" >/dev/null 2>&1
         return
     fi
     return 0
@@ -381,12 +383,12 @@ log_success "Bundle registrato: lo trovi in ~/Applications e nel Launchpad"
 # Disinstallatore autonomo accanto al bundle: il repository può essere
 # cancellato subito dopo l'installazione.
 UNINSTALL_CMD="$(dirname "$APP_BUNDLE")/BlindCue Uninstall.command"
-cat > "$UNINSTALL_CMD" << EOF
-#!/bin/bash
-# BlindCue — disinstallazione autonoma (generata dall'installer).
-set -u
-APP_BUNDLE="${APP_BUNDLE}"
-EOF
+{
+    printf '%s\n' '#!/bin/bash'
+    printf '%s\n' "# BlindCue — disinstallazione autonoma (generata dall'installer)."
+    printf '%s\n' 'set -u'
+    printf 'APP_BUNDLE=%q\n' "$APP_BUNDLE"
+} > "$UNINSTALL_CMD"
 cat >> "$UNINSTALL_CMD" << 'UNINSTALL'
 
 echo "BlindCue verrà rimosso da: ${APP_BUNDLE}"

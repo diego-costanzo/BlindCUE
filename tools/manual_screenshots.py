@@ -20,16 +20,15 @@ import sys
 
 APP_DIR, OUT_DIR, LANG, MEDIA = sys.argv[1], pathlib.Path(sys.argv[2]), sys.argv[3], pathlib.Path(sys.argv[4])
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from manual_features import present  # noqa: E402
+from manual_features import present
 
 CAPTIONS = {"text_cues", "crossfade"} <= present(pathlib.Path(APP_DIR).resolve().parent)
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 sys.argv = [sys.argv[0]]
 sys.path.insert(0, APP_DIR)
 
-from PySide6 import QtCore, QtWidgets  # noqa: E402
-
-import i18n  # noqa: E402
+import i18n
+from PySide6 import QtCore, QtWidgets
 
 i18n.saved_language = lambda: LANG
 
@@ -49,8 +48,8 @@ def _fake_exec(self, *a, **k):
 
 QtWidgets.QDialog.exec = _fake_exec
 
-import main as bc_main  # noqa: E402
-from models.cue import Cue, MediaType  # noqa: E402
+import main as bc_main
+from models.cue import Cue, MediaType
 
 SHOTS: list[str] = []
 

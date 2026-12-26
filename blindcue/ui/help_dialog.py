@@ -11,7 +11,14 @@ from pathlib import Path
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QPushButton, QTextBrowser, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QDialog,
+    QHBoxLayout,
+    QPushButton,
+    QTextBrowser,
+    QVBoxLayout,
+    QWidget,
+)
 
 HELP_DIR = Path(__file__).resolve().parent.parent / "help"
 FALLBACK_LANGUAGE = "en"
@@ -23,7 +30,7 @@ def manual_file(language: str | None = None) -> Path:
         try:
             import i18n
             language = i18n.current_language()
-        except Exception:  # pragma: no cover - translation layer missing
+        except (ImportError, AttributeError, RuntimeError):  # pragma: no cover - translation layer missing
             language = "it"
     for code in (language, FALLBACK_LANGUAGE, "it"):
         candidate = HELP_DIR / f"manual_{code}.html"

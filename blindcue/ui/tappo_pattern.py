@@ -27,7 +27,7 @@ def is_default_tappo_path(file_path: str | Path | None) -> bool:
         return True
     try:
         return Path(file_path).resolve() == Path(DEFAULT_LOGO_PATH).resolve()
-    except Exception:
+    except (OSError, ValueError, TypeError):
         return str(file_path) == str(DEFAULT_LOGO_PATH)
 
 
@@ -41,15 +41,30 @@ def render_default_tappo_pixmap(
     """Render crisp projector alignment guides + BlindCue logo sized to exact pixel dimensions."""
     lw = max(64, int(width))
     lh = max(48, int(height))
-    scale = max(1.0, float(dpr))
-    pw = max(64, int(round(lw * scale)))
-    ph = max(48, int(round(lh * scale)))
+    raw_dpr = float(dpr)
+    scale = max(1.0, raw_dpr) if math.isfinite(raw_dpr) else 1.0
+    pw = max(64, round(lw * scale))
+    ph = max(48, round(lh * scale))
 
     pix = QPixmap(pw, ph)
     pix.setDevicePixelRatio(scale)
     pix.fill(QColor("#090c10"))
 
     p = QPainter(pix)
+    try:
+        _draw_default_tappo(p, lw, lh, scale, logo_path)
+    finally:
+        p.end()
+    return pix
+
+
+def _draw_default_tappo(
+    p: QPainter,
+    lw: int,
+    lh: int,
+    scale: float,
+    logo_path: str | Path,
+) -> None:
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
@@ -171,8 +186,8 @@ def render_default_tappo_pixmap(
         # Keep square image <= medallion_d / sqrt(2) (~0.68) so corners never touch circle rim
         target_box = int(max(16, round(medallion_d * 0.68)))
         scaled_logo = logo_pix.scaled(
-            int(round(target_box * scale)),
-            int(round(target_box * scale)),
+            round(target_box * scale),
+            round(target_box * scale),
             Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
@@ -188,7 +203,7 @@ def render_default_tappo_pixmap(
 
     # 7. Edge Orientation Labels (verify projector upright / mirror / overshoot)
     if min_dim >= 150.0:
-        font_sz = max(7, min(14, int(round(min_dim * 0.019))))
+        font_sz = max(7, min(14, round(min_dim * 0.019)))
         tag_font = QFont("monospace", font_sz, QFont.Weight.Bold)
         p.setFont(tag_font)
         fm = QFontMetrics(tag_font)
@@ -227,7 +242,4 @@ def render_default_tappo_pixmap(
                 tag_h,
             )
             _draw_tag(info_rect, res_txt, "#94a3b8")
-
-    p.end()
-    return pix
 

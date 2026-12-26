@@ -2,21 +2,6 @@
 
 from __future__ import annotations
 
-
-from PySide6.QtCore import QEvent, QSize, Qt, Signal
-from PySide6.QtWidgets import (
-    QFrame,
-    QGroupBox,
-    QGridLayout,
-    QHBoxLayout,
-    QLabel,
-    QMenu,
-    QPushButton,
-    QSizePolicy,
-    QVBoxLayout,
-    QWidget,
-)
-
 from models.cue import (
     ACTION_CHECKLIST,
     ACTION_FADE,
@@ -28,6 +13,20 @@ from models.cue import (
     FollowMode,
     MediaType,
 )
+from PySide6.QtCore import QEvent, QSize, Qt, Signal
+from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
 from ui.cue_table import CueSequenceTable
 from ui.theme import get_active_theme
 
@@ -81,11 +80,11 @@ class CueListPanel(QGroupBox):
         self._active_follow_mode: str | None = FollowMode.MANUAL.value
         self._build_ui()
 
-    def minimumSizeHint(self) -> QSize:  # noqa: N802
+    def minimumSizeHint(self) -> QSize:
         """Minimum size that keeps the cue list and its columns readable."""
         return QSize(260, 240)
 
-    def sizeHint(self) -> QSize:  # noqa: N802
+    def sizeHint(self) -> QSize:
         """Preferred size of the cue list panel."""
         return QSize(330, 560)
 
@@ -324,7 +323,7 @@ class CueListPanel(QGroupBox):
                     f"QPushButton:disabled {{ color: #475569; border-color: {active_t.border_subtle}; background-color: {active_t.panel}; }}"
                 )
 
-    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+    def eventFilter(self, obj, event) -> bool:
         """Show the follow-mode hint while hovering a follow button."""
         if event.type() == QEvent.Type.Enter:
             for m, btn in self._follow_buttons.items():

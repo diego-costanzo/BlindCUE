@@ -85,7 +85,7 @@ class SingleInstance(QObject):
             try:
                 import ctypes
                 ctypes.windll.user32.AllowSetForegroundWindow(-1)  # ASFW_ANY
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.debug("[INSTANCE] AllowSetForegroundWindow failed: %s", exc)
         sock = QLocalSocket()
         sock.connectToServer(self._key)

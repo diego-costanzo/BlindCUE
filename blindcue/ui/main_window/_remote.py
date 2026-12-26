@@ -248,7 +248,7 @@ class _RemoteMixin:
                 q_lbl = (c.q_label or "").strip().lower()
                 if str(c.cue_id) == target_clean or (q_lbl and q_lbl == target_clean) or c.name.lower() == target_clean:
                     return idx
-            if target_clean.isdigit():
+            if target_clean.isascii() and target_clean.isdigit() and len(target_clean) <= 9:
                 num = int(target_clean)
                 if 1 <= num <= len(self._cues):
                     return num - 1

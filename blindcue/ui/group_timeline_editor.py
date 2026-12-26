@@ -7,9 +7,11 @@ strictly limited to the media cues already present in the group.
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 
+from models.cue import Cue, MediaType
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
@@ -41,20 +43,33 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from models.cue import Cue, MediaType
 from ui.spinboxes import SmartDoubleSpinBox
 from ui.theme import CLR_GO, build_stylesheet
 
 
+def _safe_float(val: object, default: float = 0.0) -> float:
+    try:
+        out = float(val)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return out if math.isfinite(out) else default
+
+
 def _fmt_timecode(sec: float) -> str:
-    total_sec = max(0.0, float(sec))
+    total_sec = max(0.0, _safe_float(sec, 0.0))
     mins, s = divmod(total_sec, 60.0)
     int_s = int(s)
-    ms = int(round((s - int_s) * 100))
-    hrs, mins = divmod(int(mins), 60)
+    ms = round((s - int_s) * 100)
+    if ms >= 100:
+        ms = 0
+        int_s += 1
+        if int_s >= 60:
+            int_s = 0
+            mins += 1.0
+    hrs, mins_int = divmod(int(mins), 60)
     if hrs > 0:
-        return f"{hrs:02d}:{mins:02d}:{int_s:02d}.{ms:02d}"
-    return f"{mins:02d}:{int_s:02d}.{ms:02d}"
+        return f"{hrs:02d}:{mins_int:02d}:{int_s:02d}.{ms:02d}"
+    return f"{mins_int:02d}:{int_s:02d}.{ms:02d}"
 
 
 @dataclass
@@ -118,11 +133,11 @@ class GroupTimelineCanvas(QWidget):
 
     def sec_to_x(self, sec: float) -> float:
         """Convert a time in seconds to a horizontal pixel coordinate."""
-        return self.HEADER_WIDTH + max(0.0, sec) * self.pixels_per_sec
+        return self.HEADER_WIDTH + max(0.0, _safe_float(sec, 0.0)) * self.pixels_per_sec
 
     def x_to_sec(self, x: float) -> float:
         """Convert a horizontal pixel coordinate to a time in seconds."""
-        return max(0.0, (x - self.HEADER_WIDTH) / max(1.0, self.pixels_per_sec))
+        return max(0.0, (_safe_float(x, 0.0) - self.HEADER_WIDTH) / max(1.0, self.pixels_per_sec))
 
     def layer_to_y(self, layer: int) -> int:
         """Vertical pixel of the track row for *layer* (3 on top, 1 at bottom)."""
@@ -142,7 +157,11 @@ class GroupTimelineCanvas(QWidget):
         """Timeline length in seconds: last clip end + a 4 s tail (min 10 s)."""
         if not self.clips:
             return 10.0
-        return max(10.0, max(c.start_sec + c.duration_sec for c in self.clips) + 4.0)
+        max_end = max(
+            max(0.0, _safe_float(c.start_sec, 0.0)) + max(0.0, _safe_float(c.duration_sec, 0.0))
+            for c in self.clips
+        )
+        return max(10.0, max_end + 4.0)
 
     # ── Zoom Controls ─────────────────────────────────────────────────
 
@@ -168,7 +187,7 @@ class GroupTimelineCanvas(QWidget):
 
     def set_playhead(self, sec: float) -> None:
         """Move the timeline playhead to *sec* seconds."""
-        self.playhead_sec = max(0.0, float(sec))
+        self.playhead_sec = max(0.0, _safe_float(sec, 0.0))
         self.update()
 
     def select_clip(self, cue_id: int | None) -> None:
@@ -254,7 +273,7 @@ class GroupTimelineCanvas(QWidget):
 
         # Update cursor when hovering over trim edges
         if self._interaction_mode == "NONE":
-            clip, hit = self._hit_test(pt)
+            _clip, hit = self._hit_test(pt)
             if hit in ("TRIM_IN", "TRIM_OUT"):
                 self.setCursor(Qt.CursorShape.SizeHorCursor)
             elif hit == "BODY":
@@ -272,15 +291,15 @@ class GroupTimelineCanvas(QWidget):
 
         elif self._interaction_mode == "MOVE_CLIP" and self._active_clip:
             delta_x = pt.x() - self._drag_start_pos.x()
-            delta_sec = delta_x / self.pixels_per_sec
+            delta_sec = delta_x / max(1.0, self.pixels_per_sec)
             raw_start = max(0.0, self._clip_original_start + delta_sec)
 
             if self.snap_enabled and self.snap_grid_sec > 0:
                 raw_start = round(raw_start / self.snap_grid_sec) * self.snap_grid_sec
 
             self._active_clip.start_sec = max(0.0, raw_start)
-            new_layer = self.y_to_layer(pt.y())
-            self._active_clip.layer = new_layer
+            if self._active_clip.media_type != MediaType.ACTION:
+                self._active_clip.layer = self.y_to_layer(pt.y())
 
             self.clip_moved.emit(self._active_clip.cue_id)
             self._update_geometry()
@@ -292,8 +311,8 @@ class GroupTimelineCanvas(QWidget):
 
             new_dur = max(0.5, raw_end - self._active_clip.start_sec)
             # Cap at native media duration if available
-            if self._active_clip.native_duration_sec > 0:
-                max_dur = self._active_clip.native_duration_sec - self._active_clip.in_point
+            if self._active_clip.native_duration_sec > self._active_clip.in_point:
+                max_dur = max(0.5, self._active_clip.native_duration_sec - self._active_clip.in_point)
                 new_dur = min(max_dur, new_dur)
 
             self._active_clip.duration_sec = new_dur
@@ -307,12 +326,13 @@ class GroupTimelineCanvas(QWidget):
                 raw_start = round(raw_start / self.snap_grid_sec) * self.snap_grid_sec
 
             orig_end = self._clip_original_start + self._clip_original_dur
-            valid_start = min(orig_end - 0.5, max(0.0, raw_start))
+            min_start = max(0.0, self._clip_original_start - self._clip_original_in)
+            valid_start = min(orig_end - 0.5, max(min_start, raw_start))
             delta_trim = valid_start - self._clip_original_start
 
             self._active_clip.start_sec = valid_start
             self._active_clip.in_point = max(0.0, self._clip_original_in + delta_trim)
-            self._active_clip.duration_sec = orig_end - valid_start
+            self._active_clip.duration_sec = max(0.5, orig_end - valid_start)
 
             self.clip_moved.emit(self._active_clip.cue_id)
             self._update_geometry()
@@ -519,17 +539,22 @@ class GroupTimelineStudioDialog(QDialog):
         # Build clip models strictly from child cues of this group
         self._clips: list[TimelineClip] = []
         for c in self._child_cues:
+            in_pt = max(0.0, _safe_float(c.in_point, 0.0))
+            raw_out = _safe_float(c.out_point, -1.0) if c.out_point is not None else -1.0
+            out_pt: float | None = raw_out if raw_out >= 0.0 else None
             # Estimate native duration
             if c.media_type == MediaType.ACTION:
                 from engine.action_cues import action_duration
-                dur = max(0.5, action_duration(c.action_spec))
-            elif c.out_point and c.out_point > c.in_point:
-                dur = c.out_point - c.in_point
+                dur = max(0.5, _safe_float(action_duration(c.action_spec), 0.5))
+            elif out_pt is not None and out_pt > in_pt:
+                dur = out_pt - in_pt
             elif c.media_type == MediaType.IMAGE:
-                dur = c.hold_time if c.hold_time > 0 else 10.0
+                hold = _safe_float(c.hold_time, 0.0)
+                dur = hold if hold > 0 else 10.0
             else:
-                dur = max(1.0, (c.out_point or 10.0) - c.in_point)
+                dur = max(1.0, (out_pt if out_pt is not None else 10.0) - in_pt)
 
+            safe_dur = max(0.5, _safe_float(dur, 10.0))
             self._clips.append(TimelineClip(
                 cue=c,
                 cue_id=c.cue_id,
@@ -537,15 +562,15 @@ class GroupTimelineStudioDialog(QDialog):
                 media_type=c.media_type,
                 file_path=c.file_path,
                 layer=c.layer if c.layer in (1, 2, 3) else 1,
-                start_sec=max(0.0, float(c.pre_delay)),
-                duration_sec=max(0.5, float(dur)),
-                in_point=max(0.0, float(c.in_point)),
-                out_point=c.out_point,
-                volume=c.volume,
-                opacity=c.opacity,
-                fade_in=c.fade_in,
-                fade_out=c.fade_out,
-                native_duration_sec=max(dur, (c.out_point or dur)),
+                start_sec=max(0.0, _safe_float(c.pre_delay, 0.0)),
+                duration_sec=safe_dur,
+                in_point=in_pt,
+                out_point=out_pt,
+                volume=max(0.0, min(1.0, _safe_float(c.volume, 1.0))),
+                opacity=max(0.0, min(1.0, _safe_float(c.opacity, 1.0))),
+                fade_in=max(0.0, _safe_float(c.fade_in, 0.0)),
+                fade_out=max(0.0, _safe_float(c.fade_out, 0.0)),
+                native_duration_sec=max(safe_dur, (out_pt if out_pt is not None else safe_dur)),
             ))
 
         self._timer_play = QTimer(self)
@@ -842,17 +867,19 @@ class GroupTimelineStudioDialog(QDialog):
 
     # ── Population and Synchronization ────────────────────────────────
 
-    def _populate_clips_list(self) -> None:
+    def _format_clip_list_text(self, clip: TimelineClip) -> str:
+        if clip.media_type == MediaType.ACTION:
+            # An action has no layer of its own: only its start time counts here.
+            return f"[ACT] {clip.name}  ➔  +{clip.start_sec:.1f}s"
+        type_tag = "VID" if clip.media_type == MediaType.VIDEO else ("FOTO" if clip.media_type == MediaType.IMAGE else "AUD")
+        return f"[{type_tag}] {clip.name}  ➔  L{clip.layer} (+{clip.start_sec:.1f}s)"
+
+    def _populate_clips_list(self, preserve_selection: bool = False) -> None:
+        prev_cue_id = self.canvas.selected_cue_id if preserve_selection else None
         self.list_items.blockSignals(True)
         self.list_items.clear()
         for clip in self._clips:
-            if clip.media_type == MediaType.ACTION:
-                # An action has no layer of its own: only its start time counts here.
-                txt = f"[ACT] {clip.name}  ➔  +{clip.start_sec:.1f}s"
-            else:
-                type_tag = "VID" if clip.media_type == MediaType.VIDEO else ("FOTO" if clip.media_type == MediaType.IMAGE else "AUD")
-                txt = f"[{type_tag}] {clip.name}  ➔  L{clip.layer} (+{clip.start_sec:.1f}s)"
-            item = QListWidgetItem(txt)
+            item = QListWidgetItem(self._format_clip_list_text(clip))
             if clip.media_type == MediaType.VIDEO:
                 item.setForeground(QColor("#38bdf8"))
             elif clip.media_type == MediaType.IMAGE:
@@ -864,9 +891,25 @@ class GroupTimelineStudioDialog(QDialog):
             self.list_items.addItem(item)
         self.list_items.blockSignals(False)
 
-        if self._clips:
-            self.list_items.setCurrentRow(0)
-            self._select_clip(self._clips[0].cue_id)
+        if not self._clips:
+            return
+        if preserve_selection and prev_cue_id is not None:
+            for idx, clip in enumerate(self._clips):
+                if clip.cue_id == prev_cue_id:
+                    self.list_items.blockSignals(True)
+                    self.list_items.setCurrentRow(idx)
+                    self.list_items.blockSignals(False)
+                    return
+        self.list_items.setCurrentRow(0)
+        self._select_clip(self._clips[0].cue_id)
+
+    def _refresh_clip_list_item(self, clip: TimelineClip) -> None:
+        for idx, candidate in enumerate(self._clips):
+            if candidate.cue_id == clip.cue_id:
+                item = self.list_items.item(idx)
+                if item is not None:
+                    item.setText(self._format_clip_list_text(clip))
+                return
 
     def _select_clip(self, cue_id: int) -> None:
         clip = next((c for c in self._clips if c.cue_id == cue_id), None)
@@ -894,33 +937,35 @@ class GroupTimelineStudioDialog(QDialog):
 
         self.lbl_selected_title.setText(f"Clip: {clip.name}")
         self.combo_layer.blockSignals(True)
-        self.combo_layer.setCurrentIndex(clip.layer - 1)
+        self.combo_layer.setCurrentIndex(max(0, min(2, clip.layer - 1)))
         self.combo_layer.blockSignals(False)
 
         self.spin_start.blockSignals(True)
-        self.spin_start.setValue(clip.start_sec)
+        self.spin_start.setValue(max(0.0, _safe_float(clip.start_sec, 0.0)))
         self.spin_start.blockSignals(False)
 
         self.spin_in.blockSignals(True)
-        self.spin_in.setValue(clip.in_point)
+        self.spin_in.setValue(max(0.0, _safe_float(clip.in_point, 0.0)))
         self.spin_in.blockSignals(False)
 
         self.spin_fi.blockSignals(True)
-        self.spin_fi.setValue(clip.fade_in)
+        self.spin_fi.setValue(max(0.0, _safe_float(clip.fade_in, 0.0)))
         self.spin_fi.blockSignals(False)
 
         self.spin_fo.blockSignals(True)
-        self.spin_fo.setValue(clip.fade_out)
+        self.spin_fo.setValue(max(0.0, _safe_float(clip.fade_out, 0.0)))
         self.spin_fo.blockSignals(False)
 
+        vol_pct = round(max(0.0, min(1.0, _safe_float(clip.volume, 1.0))) * 100.0)
         self.slider_vol.blockSignals(True)
-        self.slider_vol.setValue(int(round(clip.volume * 100.0)))
-        self.lbl_vol_val.setText(f"{int(round(clip.volume * 100.0))}%")
+        self.slider_vol.setValue(vol_pct)
+        self.lbl_vol_val.setText(f"{vol_pct}%")
         self.slider_vol.blockSignals(False)
 
+        op_pct = round(max(0.0, min(1.0, _safe_float(clip.opacity, 1.0))) * 100.0)
         self.slider_op.blockSignals(True)
-        self.slider_op.setValue(int(round(clip.opacity * 100.0)))
-        self.lbl_op_val.setText(f"{int(round(clip.opacity * 100.0))}%")
+        self.slider_op.setValue(op_pct)
+        self.lbl_op_val.setText(f"{op_pct}%")
         self.slider_op.blockSignals(False)
 
     def _update_total_duration_ui(self) -> None:
@@ -945,9 +990,16 @@ class GroupTimelineStudioDialog(QDialog):
                 return
         self._select_clip(-1)
 
+    def _selected_clip(self) -> TimelineClip | None:
+        if self.canvas.selected_cue_id is None:
+            return None
+        return next((c for c in self._clips if c.cue_id == self.canvas.selected_cue_id), None)
+
     def _on_canvas_clip_moved(self, cue_id: int) -> None:
         self._select_clip(cue_id)
-        self._populate_clips_list()
+        clip = next((c for c in self._clips if c.cue_id == cue_id), None)
+        if clip is not None:
+            self._refresh_clip_list_item(clip)
         self._update_total_duration_ui()
 
     def _on_canvas_playhead_moved(self, sec: float) -> None:
@@ -955,56 +1007,52 @@ class GroupTimelineStudioDialog(QDialog):
         self.lbl_timecode.setText(f"{_fmt_timecode(sec)} / {_fmt_timecode(tot)}")
 
     def _on_layer_combo_changed(self, idx: int) -> None:
-        if self.canvas.selected_cue_id:
-            clip = next((c for c in self._clips if c.cue_id == self.canvas.selected_cue_id), None)
-            if clip:
-                clip.layer = idx + 1
-                self.canvas.update()
-                self._populate_clips_list()
+        clip = self._selected_clip()
+        if clip is not None and clip.media_type != MediaType.ACTION:
+            clip.layer = max(1, min(3, idx + 1))
+            self.canvas.update()
+            self._refresh_clip_list_item(clip)
 
     def _on_spin_start_changed(self, val: float) -> None:
-        if self.canvas.selected_cue_id:
-            clip = next((c for c in self._clips if c.cue_id == self.canvas.selected_cue_id), None)
-            if clip:
-                clip.start_sec = max(0.0, float(val))
-                self.canvas.update()
-                self._populate_clips_list()
-                self._update_total_duration_ui()
+        clip = self._selected_clip()
+        if clip is not None and math.isfinite(val):
+            clip.start_sec = max(0.0, float(val))
+            self.canvas.update()
+            self._refresh_clip_list_item(clip)
+            self._update_total_duration_ui()
 
     def _on_spin_in_changed(self, val: float) -> None:
-        if self.canvas.selected_cue_id:
-            clip = next((c for c in self._clips if c.cue_id == self.canvas.selected_cue_id), None)
-            if clip:
-                clip.in_point = max(0.0, float(val))
-                self.canvas.update()
+        clip = self._selected_clip()
+        if clip is not None and clip.media_type != MediaType.ACTION and math.isfinite(val):
+            clip.in_point = max(0.0, float(val))
+            if clip.out_point is not None:
+                clip.duration_sec = max(0.5, clip.out_point - clip.in_point)
+            self.canvas.update()
+            self._update_total_duration_ui()
 
     def _on_spin_fi_changed(self, val: float) -> None:
-        if self.canvas.selected_cue_id:
-            clip = next((c for c in self._clips if c.cue_id == self.canvas.selected_cue_id), None)
-            if clip:
-                clip.fade_in = max(0.0, float(val))
-                self.canvas.update()
+        clip = self._selected_clip()
+        if clip is not None and clip.media_type != MediaType.ACTION and math.isfinite(val):
+            clip.fade_in = max(0.0, float(val))
+            self.canvas.update()
 
     def _on_spin_fo_changed(self, val: float) -> None:
-        if self.canvas.selected_cue_id:
-            clip = next((c for c in self._clips if c.cue_id == self.canvas.selected_cue_id), None)
-            if clip:
-                clip.fade_out = max(0.0, float(val))
-                self.canvas.update()
+        clip = self._selected_clip()
+        if clip is not None and clip.media_type != MediaType.ACTION and math.isfinite(val):
+            clip.fade_out = max(0.0, float(val))
+            self.canvas.update()
 
     def _on_slider_vol_changed(self, val: int) -> None:
         self.lbl_vol_val.setText(f"{val}%")
-        if self.canvas.selected_cue_id:
-            clip = next((c for c in self._clips if c.cue_id == self.canvas.selected_cue_id), None)
-            if clip:
-                clip.volume = val / 100.0
+        clip = self._selected_clip()
+        if clip is not None and clip.media_type in (MediaType.VIDEO, MediaType.AUDIO):
+            clip.volume = max(0.0, min(1.0, val / 100.0))
 
     def _on_slider_op_changed(self, val: int) -> None:
         self.lbl_op_val.setText(f"{val}%")
-        if self.canvas.selected_cue_id:
-            clip = next((c for c in self._clips if c.cue_id == self.canvas.selected_cue_id), None)
-            if clip:
-                clip.opacity = val / 100.0
+        clip = self._selected_clip()
+        if clip is not None and clip.media_type in (MediaType.VIDEO, MediaType.IMAGE):
+            clip.opacity = max(0.0, min(1.0, val / 100.0))
 
     def _on_snap_toggled(self, checked: bool) -> None:
         self.canvas.snap_enabled = checked
@@ -1052,22 +1100,36 @@ class GroupTimelineStudioDialog(QDialog):
 
     # ── Final Save and Sync ───────────────────────────────────────────
 
+    def _stop_preview_timer(self) -> None:
+        self._is_playing = False
+        self._timer_play.stop()
+
+    def reject(self) -> None:
+        """Stop preview playback before discarding changes."""
+        self._stop_preview_timer()
+        super().reject()
+
+    def closeEvent(self, event) -> None:
+        """Ensure preview timer is stopped when the dialog closes."""
+        self._stop_preview_timer()
+        super().closeEvent(event)
+
     def _on_save_and_apply(self) -> None:
         """Apply all visual modifications back into the child cues and mark group as composed."""
-        self._timer_play.stop()
+        self._stop_preview_timer()
         for clip in self._clips:
             c = clip.cue
-            c.pre_delay = max(0.0, round(clip.start_sec, 2))
+            c.pre_delay = max(0.0, round(_safe_float(clip.start_sec, 0.0), 2))
             if c.media_type == MediaType.ACTION:
                 continue  # its volume, IN/OUT and fades are not the action's business
-            c.layer = clip.layer
-            c.in_point = max(0.0, round(clip.in_point, 2))
+            c.layer = clip.layer if clip.layer in (1, 2, 3) else 1
+            c.in_point = max(0.0, round(_safe_float(clip.in_point, 0.0), 2))
             if clip.out_point is not None:
-                c.out_point = max(c.in_point + 0.1, round(clip.out_point, 2))
-            c.volume = max(0.0, min(1.0, clip.volume))
-            c.opacity = max(0.0, min(1.0, clip.opacity))
-            c.fade_in = max(0.0, round(clip.fade_in, 1))
-            c.fade_out = max(0.0, round(clip.fade_out, 1))
+                c.out_point = max(c.in_point + 0.1, round(_safe_float(clip.out_point, c.in_point + 0.1), 2))
+            c.volume = max(0.0, min(1.0, _safe_float(clip.volume, 1.0)))
+            c.opacity = max(0.0, min(1.0, _safe_float(clip.opacity, 1.0)))
+            c.fade_in = max(0.0, round(_safe_float(clip.fade_in, 0.0), 1))
+            c.fade_out = max(0.0, round(_safe_float(clip.fade_out, 0.0), 1))
 
         self._group_cue.timeline_composed = True
         self.accept()

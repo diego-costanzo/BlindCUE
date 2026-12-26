@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import os
 from collections.abc import Sequence
 from pathlib import Path
@@ -84,7 +85,7 @@ class MediaOptimizerDialog(QDialog):
 
         intro = QLabel(
             "Prepara copie leggere e fluide dei video 4K e delle foto ad altissima risoluzione "
-            f"nella cartella del progetto:\n<b>{self._dest_dir}</b>\n"
+            f"nella cartella del progetto:\n<b>{html.escape(str(self._dest_dir))}</b>\n"
             "• I file originali <b>non vengono mai modificati</b> e restano ripristinabili in 1 clic.\n"
             "• Durata, tagli IN/OUT, dissolvenze e sezioni virtuali restano allineati al millisecondo."
         )
@@ -181,7 +182,7 @@ class MediaOptimizerDialog(QDialog):
         if self._running:
             return
         pkey = self.current_profile_key()
-        _, max_long, max_short = RESOLUTION_PROFILES[pkey]
+        _, max_long, max_short = RESOLUTION_PROFILES.get(pkey, RESOLUTION_PROFILES["1080p"])
         self._candidates = scan_cues_for_optimization(self._cues, pkey)
 
         self.table.setRowCount(len(self._candidates))

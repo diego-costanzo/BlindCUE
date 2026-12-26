@@ -201,34 +201,105 @@ class _CueManipMixin:
 
     def _move_selected_cue(self, delta: int) -> None:
         sel_rows = self._selected_rows()
-        if len(sel_rows) != 1:
+        if len(sel_rows) != 1 or delta == 0:
             return
         row = sel_rows[0]
-        target_row = row + delta
-        if not (0 <= row < len(self._cues) and 0 <= target_row < len(self._cues)):
+        if not (0 <= row < len(self._cues)):
             return
-        if self._undo.is_debounce_active():
-            self._commit_undo_point()
 
         moving_cue = self._cues[row]
-        target_cue = self._cues[target_row]
+        new_row: int | None = None
 
-        # Do not swap a group header down into its own child row.
-        if delta > 0 and moving_cue.media_type == MediaType.GROUP and target_cue.parent_id == moving_cue.cue_id:
+        if moving_cue.media_type == MediaType.GROUP:
+            # Move the entire group block [row .. blk_end] as one contiguous unit so
+            # its children never detach and neighboring groups are never split.
+            blk_end = block_end(self._cues, row)
+            block = self._cues[row:blk_end + 1]
+            if delta < 0:
+                if row == 0:
+                    return
+                prev_idx = row - 1
+                prev_cue = self._cues[prev_idx]
+                if prev_cue.parent_id is not None:
+                    p_idx = next(
+                        (i for i, c in enumerate(self._cues) if c.cue_id == prev_cue.parent_id),
+                        prev_idx,
+                    )
+                    prev_idx = p_idx
+                if self._undo.is_debounce_active():
+                    self._commit_undo_point()
+                del self._cues[row:blk_end + 1]
+                self._cues[prev_idx:prev_idx] = block
+                new_row = prev_idx
+            else:
+                after_idx = blk_end + 1
+                if after_idx >= len(self._cues):
+                    return
+                next_end = block_end(self._cues, after_idx)
+                if self._undo.is_debounce_active():
+                    self._commit_undo_point()
+                del self._cues[row:blk_end + 1]
+                insert_at = next_end + 1 - len(block)
+                self._cues[insert_at:insert_at] = block
+                new_row = insert_at
+        else:
+            target_row = row + delta
+            if not (0 <= target_row < len(self._cues)):
+                return
+            if self._undo.is_debounce_active():
+                self._commit_undo_point()
+
+            target_cue = self._cues[target_row]
+
+            if moving_cue.parent_id is None:
+                # Root cue: jump over an adjacent group block instead of splitting it.
+                if delta < 0 and target_cue.parent_id is not None:
+                    dest = next(
+                        (i for i, c in enumerate(self._cues) if c.cue_id == target_cue.parent_id),
+                        target_row,
+                    )
+                    self._cues.pop(row)
+                    self._cues.insert(dest, moving_cue)
+                    new_row = dest
+                elif delta > 0 and target_cue.media_type == MediaType.GROUP:
+                    dest_end = block_end(self._cues, target_row)
+                    self._cues.pop(row)
+                    self._cues.insert(dest_end, moving_cue)
+                    new_row = dest_end
+                else:
+                    self._cues[row], self._cues[target_row] = self._cues[target_row], self._cues[row]
+                    new_row = target_row
+            else:
+                # Child cue inside a group
+                if delta < 0 and moving_cue.parent_id == target_cue.cue_id:
+                    moving_cue.parent_id = None
+                    self._cues[row], self._cues[target_row] = self._cues[target_row], self._cues[row]
+                    new_row = target_row
+                    self._status_label.setText(
+                        f"Estratta cue '{moving_cue.name}' dal gruppo (spostata sopra la scena)"
+                    )
+                elif delta > 0 and target_cue.parent_id != moving_cue.parent_id:
+                    moving_cue.parent_id = None
+                    if target_cue.media_type == MediaType.GROUP:
+                        dest_end = block_end(self._cues, target_row)
+                        self._cues.pop(row)
+                        self._cues.insert(dest_end, moving_cue)
+                        new_row = dest_end
+                    else:
+                        self._cues[row], self._cues[target_row] = self._cues[target_row], self._cues[row]
+                        new_row = target_row
+                    self._status_label.setText(
+                        f"Estratta cue '{moving_cue.name}' dal gruppo (spostata sotto la scena)"
+                    )
+                else:
+                    self._cues[row], self._cues[target_row] = self._cues[target_row], self._cues[row]
+                    new_row = target_row
+
+        if new_row is None:
             return
-
-        # Extract if moving past group boundaries
-        if delta < 0 and moving_cue.parent_id == target_cue.cue_id:
-            moving_cue.parent_id = None
-            self._status_label.setText(f"Estratta cue '{moving_cue.name}' dal gruppo (spostata sopra la scena)")
-        elif delta > 0 and moving_cue.parent_id is not None and target_cue.parent_id != moving_cue.parent_id:
-            moving_cue.parent_id = None
-            self._status_label.setText(f"Estratta cue '{moving_cue.name}' dal gruppo (spostata sotto la scena)")
-
-        self._cues[row], self._cues[target_row] = self._cues[target_row], self._cues[row]
-        self._current_index = target_row
-        self._refresh_cue_list(keep_selection=False, select_row=target_row)
-        self._sync_inspector_header_and_text(target_row, self._cues[target_row])
+        self._current_index = new_row
+        self._refresh_cue_list(keep_selection=False, select_row=new_row)
+        self._sync_inspector_header_and_text(new_row, self._cues[new_row])
         self._commit_undo_point()
         self._mark_modified(True)
         self._auto_save()

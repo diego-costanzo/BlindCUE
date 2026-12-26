@@ -153,7 +153,7 @@ class OscServer(QObject):
             return
 
         processed = 0
-        while self._socket.hasPendingDatagrams():
+        while self._socket is not None and self._socket.hasPendingDatagrams():
             if processed >= _MAX_DATAGRAMS_PER_TICK:
                 # Defer the backlog to the next event-loop turn to avoid GUI starvation
                 QTimer.singleShot(0, self._on_ready_read)
@@ -194,6 +194,9 @@ class OscServer(QObject):
             self._failed_auth = {
                 k: v for k, v in self._failed_auth.items() if v[1] > now
             }
+            if len(self._failed_auth) > 1024:
+                keep = sorted(self._failed_auth.items(), key=lambda kv: kv[1][1])[-1024:]
+                self._failed_auth = dict(keep)
 
         def _is_locked_out() -> bool:
             fails, until = self._failed_auth.get(ip_key, (0, 0.0))
@@ -311,8 +314,8 @@ class OscServer(QObject):
         m_go = re.match(r"^/cue/([^/]+)/(?:go|start)$", addr)
         if m_go:
             val = m_go.group(1)
-            # Try convert to int if numeric
-            target = int(val) if val.isdigit() else val
+            # Try convert to int if ASCII numeric and bounded
+            target: int | str = int(val) if (val.isascii() and val.isdigit() and len(val) <= 9) else val
             self.cue_go_requested.emit(target)
             return
 
@@ -320,7 +323,7 @@ class OscServer(QObject):
         m_sel = re.match(r"^/cue/([^/]+)/select$", addr)
         if m_sel:
             val = m_sel.group(1)
-            target = int(val) if val.isdigit() else val
+            target = int(val) if (val.isascii() and val.isdigit() and len(val) <= 9) else val
             self.cue_select_requested.emit(target)
             return
 
@@ -349,7 +352,7 @@ class OscServer(QObject):
             host = QHostAddress(ip)
             sent = self._socket.writeDatagram(data, host, port)
             return sent > 0
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.error("[OSC] Error sending feedback to %s:%d: %s", ip, port, exc)
             return False
 

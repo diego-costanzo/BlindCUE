@@ -190,9 +190,15 @@ class LivePlayer(_BaseCuePlayer):
         """Assign live output audio device (e.g. Master Sala / PA system)."""
         self._audio_device = device
         if self._audio is not None and device is not None and not device.isNull():
-            self._audio.setDevice(device)
+            try:
+                self._audio.setDevice(device)
+            except (RuntimeError, OSError, TypeError, ValueError) as exc:
+                logger.warning("[LIVE] Could not switch primary audio device: %s", exc)
         if self._standby_audio is not None and device is not None and not device.isNull():
-            self._standby_audio.setDevice(device)
+            try:
+                self._standby_audio.setDevice(device)
+            except (RuntimeError, OSError, TypeError, ValueError) as exc:
+                logger.warning("[LIVE] Could not switch standby audio device: %s", exc)
         logger.info("[LIVE] Audio device assigned: %s", device.description() if device and not device.isNull() else "Default")
 
     # ── Automation & Section Configuration ────────────────────────────
@@ -858,12 +864,19 @@ class LivePlayer(_BaseCuePlayer):
         if deck_idx != self._active_deck:
             logger.warning("[LIVE] Standby deck warning (%s): %s", error, msg)
             self._standby_ready = False
+            if self._loop_xfade_active and deck_idx == self._loop_xfade_in_deck:
+                self._cancel_loop_crossfade()
+                self._apply_current_level()
             if self._warm_file_path is not None:
                 self._warm_file_path = None
                 self._warm_in_ms = None
                 self._warm_is_video = False
                 self._warm_duration_sec = 0.0
             return
+        self._load_watchdog.stop()
+        self._watchdog_armed = False
+        self._driver_timer.stop()
+        self._cancel_loop_crossfade()
         logger.error("[LIVE] Playback error (%s): %s", error, msg)
         self.signals.error_occurred.emit(msg or str(error))
 
@@ -882,6 +895,26 @@ class LivePlayer(_BaseCuePlayer):
              end: float | None = None) -> None:
         """Load a media file cleanly, swapping to a matching warm deck when ready or falling back to Deck 0."""
         try:
+            if not file_path or not os.path.isfile(file_path):
+                self.stop()
+                self._file_path = ""
+                self._player.setSource(QUrl())
+                msg = f"File media non trovato: {file_path}"
+                logger.error("[LIVE] %s", msg)
+                self.signals.error_occurred.emit(msg)
+                return
+            try:
+                with open(file_path, "rb"):
+                    pass
+            except OSError as io_exc:
+                self.stop()
+                self._file_path = ""
+                self._player.setSource(QUrl())
+                msg = f"File media illeggibile: {file_path} ({io_exc})"
+                logger.error("[LIVE] %s", msg)
+                self.signals.error_occurred.emit(msg)
+                return
+
             req_start_ms = max(0, int(start * 1000))
             req_end_ms = int(end * 1000) if (end is not None and end > 0) else None
             norm_req_path = os.path.abspath(file_path) if file_path else ""
@@ -1097,7 +1130,8 @@ class LivePlayer(_BaseCuePlayer):
             if player.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
                 player.play()
                 logger.debug("[LIVE] play()")
-            self._arm_load_watchdog()
+            if self._file_path:
+                self._arm_load_watchdog()
             self._ensure_driver_timer()
             if self._sequencer.active:
                 self.signals.section_changed.emit(self._sequencer.current_index)
@@ -1298,7 +1332,7 @@ class LivePlayer(_BaseCuePlayer):
             else:
                 player, _ = self._deck_pair()
                 self._apply_envelope_at(player.position() / 1000.0)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.error("[LIVE] set_volume() failed: %s", exc)
 
     def set_loop(self, loop: bool, loop_count: int = 0, loop_fade: float | None = None) -> None:
@@ -1355,7 +1389,7 @@ class LivePlayer(_BaseCuePlayer):
             if loop and (self._is_video_cue and self._end_ms is not None or self._loop_fade_sec > 0.0):
                 self._pre_cue_next_target()
             self._ensure_driver_timer()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.error("[LIVE] set_loop() failed: %s", exc)
 
     def fade_in(self, target_volume: int, duration_sec: float) -> None:
@@ -1391,7 +1425,7 @@ class LivePlayer(_BaseCuePlayer):
 
             timer.timeout.connect(_tick)
             timer.start(step_interval)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.error("[LIVE] fade_in() failed: %s", exc)
             self.set_volume(target_volume)
 
@@ -1437,7 +1471,7 @@ class LivePlayer(_BaseCuePlayer):
 
             timer.timeout.connect(_tick)
             timer.start(15)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.error("[LIVE] fade_out() failed: %s", exc)
             self._deck_pair()[1].setVolume(0.0)
             if stop_after:
@@ -1572,5 +1606,5 @@ class LivePlayer(_BaseCuePlayer):
             if self._standby_player is not None:
                 self._standby_player.stop()
             logger.info("[LIVE] Shutdown complete")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.error("[LIVE] Shutdown error: %s", exc)

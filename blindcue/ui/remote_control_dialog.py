@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import logging
 import shutil
 import sys
@@ -45,36 +46,48 @@ def firewall_hint_parts(
         fw_u = bool(shutil.which("ufw")) if has_ufw is None else has_ufw
         if fw_d:
             return (
-                "Se lo smartphone non si collega, copia e incolla questo comando nel terminale "
-                "(apre le porte solo sulla rete locale; aggiungi <code>--permanent</code> per renderle fisse):",
+                (
+                    "Se lo smartphone non si collega, copia e incolla questo comando nel terminale "
+                    "(apre le porte solo sulla rete locale; aggiungi <code>--permanent</code> per renderle fisse):"
+                ),
                 f"sudo firewall-cmd --add-port={web_port}/tcp --add-port={osc_port}/udp",
             )
         if fw_u:
             return (
-                "Se lo smartphone non si collega, copia e incolla questo comando nel terminale "
-                "(consente le porte sulla rete locale):",
+                (
+                    "Se lo smartphone non si collega, copia e incolla questo comando nel terminale "
+                    "(consente le porte sulla rete locale):"
+                ),
                 f"sudo ufw allow {web_port}/tcp && sudo ufw allow {osc_port}/udp",
             )
         return (
-            f"Se lo smartphone non si collega, consenti in ingresso sulla rete locale le porte "
-            f"<b>{web_port}/TCP</b> (Web) e <b>{osc_port}/UDP</b> (OSC) nel firewall di sistema.",
+            (
+                f"Se lo smartphone non si collega, consenti in ingresso sulla rete locale le porte "
+                f"<b>{web_port}/TCP</b> (Web) e <b>{osc_port}/UDP</b> (OSC) nel firewall di sistema."
+            ),
             "",
         )
     if plat == "win32":
         return (
-            f"Se lo smartphone non si collega, clicca <b>Consenti accesso</b> su <b>Reti private</b> "
-            f"oppure apri in ingresso <b>{web_port}/TCP</b> e <b>{osc_port}/UDP</b> in Windows Defender Firewall.",
+            (
+                f"Se lo smartphone non si collega, clicca <b>Consenti accesso</b> su <b>Reti private</b> "
+                f"oppure apri in ingresso <b>{web_port}/TCP</b> e <b>{osc_port}/UDP</b> in Windows Defender Firewall."
+            ),
             "",
         )
     if plat == "darwin":
         return (
-            f"Se lo smartphone non si collega, clicca <b>Consenti</b> sull'avviso di rete oppure abilita BlindCUE "
-            f"in <b>Impostazioni di Sistema → Rete → Firewall</b> (porte <b>{web_port}/TCP</b> e <b>{osc_port}/UDP</b>).",
+            (
+                f"Se lo smartphone non si collega, clicca <b>Consenti</b> sull'avviso di rete oppure abilita BlindCUE "
+                f"in <b>Impostazioni di Sistema → Rete → Firewall</b> (porte <b>{web_port}/TCP</b> e <b>{osc_port}/UDP</b>)."
+            ),
             "",
         )
     return (
-        f"Se lo smartphone non si collega, consenti in ingresso sulla LAN le porte "
-        f"<b>{web_port}/TCP</b> (Web) e <b>{osc_port}/UDP</b> (OSC).",
+        (
+            f"Se lo smartphone non si collega, consenti in ingresso sulla LAN le porte "
+            f"<b>{web_port}/TCP</b> (Web) e <b>{osc_port}/UDP</b> (OSC)."
+        ),
         "",
     )
 
@@ -849,7 +862,7 @@ class RemoteControlDialog(QDialog):
         self.chk_osc.setChecked(self._remote_mgr._osc_enabled)
         self.chk_osc.blockSignals(False)
 
-        osc_addr = self._remote_mgr.get_osc_address()
+        osc_addr = html.escape(str(self._remote_mgr.get_osc_address()))
         self.lbl_osc_cheat.setText(
             f"<b>Indirizzo OSC:</b> <span style='color:#38bdf8;'>{osc_addr}</span><br>"
             "• <b style='color:#4ade80;'>/go</b> oppure <b>/cue/go</b> &nbsp;→&nbsp; Esegue GO sulla cue in Standby<br>"
@@ -905,7 +918,12 @@ class RemoteControlDialog(QDialog):
     def _on_pin_settings_changed(self) -> None:
         self._pin_debounce_timer.stop()
         p_en = self.chk_pin.isChecked()
-        pin = self.txt_pin.text().strip() or "123456"
+        raw_pin = self.txt_pin.text().strip()
+        # Keep the current PIN rather than silently downgrading to a trivial default while clearing/typing.
+        if raw_pin:
+            pin = raw_pin
+        else:
+            pin = self._remote_mgr.get_pin()
         qr_pin = self.chk_qr_pin.isChecked()
         self._remote_mgr.set_pin_security(p_en, pin, qr_pin)
         self._remote_mgr.set_osc_security(p_en, self._remote_mgr.get_osc_allowed_ips())

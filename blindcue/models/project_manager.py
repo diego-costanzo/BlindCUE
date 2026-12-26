@@ -64,8 +64,10 @@ class ProjectManager:
             suffix=".tmp",
             dir=str(target_dir),
         )
+        fd_owned = False
         try:
             with os.fdopen(temp_fd, "w", encoding="utf-8") as f:
+                fd_owned = True
                 json.dump(data, f, indent=2, ensure_ascii=False)
                 f.flush()
                 os.fsync(f.fileno())  # Ensure data is flushed to physical storage
@@ -73,6 +75,11 @@ class ProjectManager:
             os.replace(temp_path, str(file_path))
             logger.debug("[PROJECT] Atomically wrote: %s", file_path)
         except Exception:
+            if not fd_owned:
+                try:
+                    os.close(temp_fd)
+                except OSError:
+                    pass
             # Clean up temp file on failure
             if os.path.exists(temp_path):
                 try:
@@ -116,8 +123,11 @@ class ProjectManager:
         """Normalise a media path so the same file maps to one archive copy."""
         try:
             return str(Path(file_path).expanduser().resolve())
-        except OSError:
-            return os.path.abspath(os.path.expanduser(file_path))
+        except (OSError, ValueError):
+            try:
+                return os.path.abspath(os.path.expanduser(file_path))
+            except (OSError, ValueError):
+                return str(file_path)
 
     @staticmethod
     def _file_sha256(path: Path) -> str:
@@ -161,6 +171,9 @@ class ProjectManager:
         problems: list[str],
     ) -> str | None:
         """Archive one file into *media_dir* atomically, returning its relative path."""
+        if not isinstance(source_path, str) or any(ord(ch) < 32 or ord(ch) == 127 for ch in source_path):
+            problems.append(f"{label}: percorso non valido (caratteri di controllo)")
+            return None
         source = Path(source_path).expanduser()
         key = self._absolute_media_key(str(source))
         if key in mapping:
@@ -171,10 +184,25 @@ class ProjectManager:
         temp_target: Path | None = None
         try:
             media_dir.mkdir(parents=True, exist_ok=True)
+            media_dir_resolved = media_dir.resolve()
             target = self._media_target(media_dir, source, claimed)
+            if target.parent.resolve() != media_dir_resolved:
+                raise ValueError(f"percorso di destinazione fuori archivio: {target}")
             claimed.add(target.name)
-            if not target.is_file() or not self._files_identical(target, source):
-                temp_target = target.with_name(f".{target.name}.tmp")
+            # Never trust or reuse a pre-existing symlink inside media_dir
+            reuse_existing = (
+                not target.is_symlink()
+                and target.is_file()
+                and self._files_identical(target, source)
+            )
+            if not reuse_existing:
+                tmp_fd, tmp_name = tempfile.mkstemp(
+                    prefix=f".{target.name}_",
+                    suffix=".tmp",
+                    dir=str(media_dir),
+                )
+                os.close(tmp_fd)
+                temp_target = Path(tmp_name)
                 shutil.copy2(source, temp_target)
                 os.replace(temp_target, target)
                 temp_target = None
@@ -226,21 +254,42 @@ class ProjectManager:
         )
         return mapping, problems
 
+    @staticmethod
+    def _sanitize_archive_filename(raw_name: str) -> str:
+        """Sanitize a filename for portable archives (strips control chars, separators, and traversal)."""
+        cleaned = "".join(
+            "_" if (ord(ch) < 32 or ord(ch) == 127 or ch in ("/", "\\", ":")) else ch
+            for ch in (raw_name or "")
+        ).strip()
+        while ".." in cleaned:
+            cleaned = cleaned.replace("..", "_")
+        # Prevent hidden traversal names or empty results
+        cleaned = cleaned.lstrip(".")
+        if not cleaned or cleaned in (".", ".."):
+            return "media"
+        return cleaned
+
     @classmethod
     def _media_target(cls, media_dir: Path, source: Path, claimed: set[str]) -> Path:
         """Pick a free destination name, keeping distinct same-named files side by side."""
-        name = source.name or "media"
+        name = cls._sanitize_archive_filename(source.name)
         target = media_dir / name
-        if name in claimed or (target.is_file() and not cls._files_identical(target, source)):
+        target_is_same = (
+            not target.is_symlink()
+            and target.is_file()
+            and cls._files_identical(target, source)
+        )
+        if name in claimed or ((target.is_file() or target.is_symlink()) and not target_is_same):
             stem, suffix = os.path.splitext(name)
             index = 2
             while True:
                 candidate = f"{stem}_{index}{suffix}"
                 candidate_path = media_dir / candidate
-                if candidate not in claimed and not candidate_path.is_file():
+                if candidate not in claimed and not candidate_path.is_file() and not candidate_path.is_symlink():
                     return candidate_path
                 if (
                     candidate not in claimed
+                    and not candidate_path.is_symlink()
                     and candidate_path.is_file()
                     and cls._files_identical(candidate_path, source)
                 ):
@@ -398,8 +447,10 @@ class ProjectManager:
 
             current_index = data.get("current_cue_index", -1)
             try:
+                if isinstance(current_index, bool):
+                    raise TypeError("bool is not a valid cue index")
                 current_index = int(current_index)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 logger.warning("[PROJECT] Invalid current_cue_index %r, defaulting to -1", current_index)
                 current_index = -1
 
@@ -421,11 +472,24 @@ class ProjectManager:
             def _resolve_relative_asset(raw_path: Any) -> Any:
                 if not isinstance(raw_path, str) or not raw_path.strip():
                     return raw_path
+                if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_path):
+                    logger.warning("[PROJECT] Dropped asset path with control chars: %r", raw_path)
+                    return ""
                 p = Path(raw_path)
                 if p.is_absolute():
                     return raw_path
-                candidate = (proj_dir / p).resolve()
-                if candidate.is_relative_to(proj_dir) and candidate.is_file():
+                if (len(raw_path) >= 2 and raw_path[0].isalpha() and raw_path[1] == ":") or raw_path.startswith("\\"):
+                    logger.warning("[PROJECT] Dropped rooted/drive asset path: %r", raw_path)
+                    return ""
+                normalized = raw_path.replace("\\", "/")
+                try:
+                    candidate = (proj_dir / Path(normalized)).resolve()
+                except (OSError, ValueError):
+                    return ""
+                if not candidate.is_relative_to(proj_dir):
+                    logger.warning("[PROJECT] Dropped traversal/symlink asset path: %r", raw_path)
+                    return ""
+                if candidate.is_file():
                     return str(candidate)
                 return raw_path
 

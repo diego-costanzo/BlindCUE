@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from functools import lru_cache
 from typing import NamedTuple
 
@@ -21,6 +22,14 @@ STAGE_IMAGE_HARD_MAX_EDGE = 4096
 PREVIEW_IMAGE_MAX_EDGE = 1920
 
 
+def _safe_float(value: object, default: float = 0.0) -> float:
+    try:
+        v = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return v if math.isfinite(v) else default
+
+
 def stage_image_max_edge(
     canvas_w: int = 1920,
     canvas_h: int = 1080,
@@ -37,15 +46,13 @@ def stage_image_max_edge(
     When the cue applies significant zoom (``scale > 1.0``), tight cropping, or
     runs on a 4K/HiDPI display, the budget scales up cleanly up to ``4096 px``.
     """
-    physical_edge = max(1, round(max(canvas_w, canvas_h) * max(1.0, float(dpr))))
-    c = crop or {}
-    try:
-        cw = max(0.25, min(1.0, float(c.get("w", 1.0))))
-        ch = max(0.25, min(1.0, float(c.get("h", 1.0))))
-    except (TypeError, ValueError):
-        cw, ch = 1.0, 1.0
+    safe_dpr = max(1.0, _safe_float(dpr, 1.0))
+    physical_edge = max(1, round(max(1, canvas_w, canvas_h) * safe_dpr))
+    c = crop if isinstance(crop, dict) else {}
+    cw = max(0.25, min(1.0, _safe_float(c.get("w", 1.0), 1.0)))
+    ch = max(0.25, min(1.0, _safe_float(c.get("h", 1.0), 1.0)))
     crop_zoom = 1.0 / min(cw, ch)
-    eff_zoom = min(2.5, max(1.0, float(scale)) * crop_zoom)
+    eff_zoom = min(2.5, max(1.0, _safe_float(scale, 1.0)) * crop_zoom)
     needed = round(max(STAGE_IMAGE_BASE_MAX_EDGE, physical_edge * eff_zoom))
     if needed <= STAGE_IMAGE_BASE_MAX_EDGE:
         return STAGE_IMAGE_BASE_MAX_EDGE
@@ -126,7 +133,7 @@ def parse_aspect_ratio(aspect_ratio: str | None) -> float | None:
             parts = aspect_ratio.split(":", 1)
             w = float(parts[0])
             h = float(parts[1].split()[0])
-            if w > 0 and h > 0:
+            if math.isfinite(w) and math.isfinite(h) and w > 0 and h > 0:
                 return w / h
         except ValueError:
             return None
@@ -147,15 +154,19 @@ def compute_media_frame_geometry(
     aspect_ratio: str | None = None,
 ) -> MediaFrameGeometry:
     """Compute centered uncropped frame and stationary edge-anchored crop geometry."""
-    sw = max(1.0, float(stage_w))
-    sh = max(1.0, float(stage_h))
+    sx = _safe_float(stage_x, 0.0)
+    sy = _safe_float(stage_y, 0.0)
+    sw = max(1.0, _safe_float(stage_w, 1.0))
+    sh = max(1.0, _safe_float(stage_h, 1.0))
     stage_ar = sw / sh
 
+    src_w = _safe_float(source_w, 0.0)
+    src_h = _safe_float(source_h, 0.0)
     override_ar = parse_aspect_ratio(aspect_ratio)
     if override_ar is not None:
         eff_ar = override_ar
-    elif source_w > 0 and source_h > 0:
-        eff_ar = float(source_w) / float(source_h)
+    elif src_w > 0 and src_h > 0:
+        eff_ar = src_w / src_h
     else:
         eff_ar = stage_ar
 
@@ -166,18 +177,18 @@ def compute_media_frame_geometry(
         base_h = sh
         base_w = sh * eff_ar
 
-    target_scale = max(0.1, min(5.0, float(scale)))
+    target_scale = max(0.1, min(5.0, _safe_float(scale, 1.0)))
     full_w = max(1.0, base_w * target_scale)
     full_h = max(1.0, base_h * target_scale)
 
-    full_x = float(stage_x) + (sw - full_w) / 2.0 + (float(pos_x) * sw)
-    full_y = float(stage_y) + (sh - full_h) / 2.0 + (float(pos_y) * sh)
+    full_x = sx + (sw - full_w) / 2.0 + (_safe_float(pos_x, 0.0) * sw)
+    full_y = sy + (sh - full_h) / 2.0 + (_safe_float(pos_y, 0.0) * sh)
 
-    c = crop or {}
-    cx = max(0.0, min(0.99, float(c.get("x", 0.0))))
-    cy = max(0.0, min(0.99, float(c.get("y", 0.0))))
-    cw = max(0.01, min(1.0 - cx, float(c.get("w", 1.0))))
-    ch = max(0.01, min(1.0 - cy, float(c.get("h", 1.0))))
+    c = crop if isinstance(crop, dict) else {}
+    cx = max(0.0, min(0.99, _safe_float(c.get("x", 0.0), 0.0)))
+    cy = max(0.0, min(0.99, _safe_float(c.get("y", 0.0), 0.0)))
+    cw = max(0.01, min(1.0 - cx, _safe_float(c.get("w", 1.0), 1.0)))
+    ch = max(0.01, min(1.0 - cy, _safe_float(c.get("h", 1.0), 1.0)))
 
     cut_x = full_w * cx
     cut_y = full_h * cy
@@ -218,9 +229,19 @@ def polygon_path_from_normalized(
     path = QPainterPath()
     if not points or len(points) < 3 or w <= 0 or h <= 0:
         return path
-    path.moveTo(x + float(points[0][0]) * w, y + float(points[0][1]) * h)
-    for px, py in points[1:]:
-        path.lineTo(x + float(px) * w, y + float(py) * h)
+    valid: list[tuple[float, float]] = []
+    for pt in points:
+        try:
+            px, py = float(pt[0]), float(pt[1])
+        except (IndexError, TypeError, ValueError):
+            continue
+        if math.isfinite(px) and math.isfinite(py):
+            valid.append((px, py))
+    if len(valid) < 3:
+        return path
+    path.moveTo(x + valid[0][0] * w, y + valid[0][1] * h)
+    for px, py in valid[1:]:
+        path.lineTo(x + px * w, y + py * h)
     path.closeSubpath()
     return path
 
@@ -352,13 +373,24 @@ def feathered_mask_image(
     """
     if not points or len(points) < 3:
         return QImage()
+    valid_key: list[tuple[float, float]] = []
+    for p in points:
+        try:
+            px, py = float(p[0]), float(p[1])
+        except (IndexError, TypeError, ValueError):
+            continue
+        if math.isfinite(px) and math.isfinite(py):
+            valid_key.append((round(px, 4), round(py, 4)))
+    if len(valid_key) < 3:
+        return QImage()
     width = int(max(1, width))
     height = int(max(1, height))
-    soft_edge = float(feather_px) >= 1.0
+    safe_feather_px = max(0.0, _safe_float(feather_px, 0.0))
+    soft_edge = safe_feather_px >= 1.0
     long_side = max(width, height)
     # Ramp width in "hard" (1024 px) space: it decides whether we can afford the
     # cheaper 512 px grid without turning a thin feather into a wide blur.
-    feather_hi = float(feather_px) * min(1.0, _MASK_CACHE_LONG_SIDE_HARD / long_side)
+    feather_hi = safe_feather_px * min(1.0, _MASK_CACHE_LONG_SIDE_HARD / long_side)
     long_side_limit = (
         _MASK_CACHE_LONG_SIDE_SOFT
         if soft_edge and feather_hi >= 8.0
@@ -367,9 +399,9 @@ def feathered_mask_image(
     scale = min(1.0, long_side_limit / long_side)
     mask_w = max(1, round(width * scale))
     mask_h = max(1, round(height * scale))
-    key = tuple((round(float(p[0]), 4), round(float(p[1]), 4)) for p in points)
+    key = tuple(valid_key)
     # Cap the ramp so a huge value on a small surface cannot eat the shape.
-    feather = int(max(0, min(round(float(feather_px) * scale), max(mask_w, mask_h) // 3)))
+    feather = int(max(0, min(round(safe_feather_px * scale), max(mask_w, mask_h) // 3)))
     return _soft_mask_cached(key, mask_w, mask_h, feather)
 
 

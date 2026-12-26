@@ -12,7 +12,6 @@ zero-copy ``QMediaPlayer`` integration.
 from __future__ import annotations
 
 import logging
-import math
 import os
 import time
 from collections import OrderedDict
@@ -24,7 +23,6 @@ import shiboken6
 from engine.envelope import ramp_value, scurve_dissolve
 from models.surface import (
     DEFAULT_SURFACE_ID,
-    MaskType,
     SurfaceDefinition,
     SurfaceMode,
     create_default_surface,
@@ -34,7 +32,6 @@ from PySide6.QtCore import (
     QEvent,
     QObject,
     QPointF,
-    QRectF,
     Qt,
     QTimer,
     QUrl,
@@ -45,9 +42,7 @@ from PySide6.QtGui import (
     QGuiApplication,
     QImage,
     QKeyEvent,
-    QLinearGradient,
     QMatrix4x4,
-    QPainter,
     QPainterPath,
     QPolygonF,
     QScreen,
@@ -60,13 +55,23 @@ from PySide6.QtQuick import QQuickView, QSGRendererInterface
 
 from ui.layout_math import (
     MediaFrameGeometry,
-    blur_alpha_mask,
     compute_media_frame_geometry,
-    feathered_mask_image,
     load_scaled_qimage,
     parse_aspect_ratio,
-    polygon_path_from_normalized,
     stage_image_max_edge,
+)
+from ui.output_common import (
+    apply_polygon_mask_to_image,
+    build_surface_mask_image,
+    build_surface_mask_path,
+    compute_canvas_size,
+    disconnect_signal,
+    is_valid_screen,
+    safe_duration,
+    safe_finite_float,
+    safe_opacity,
+    stop_timer_entry,
+    surface_needs_mask,
 )
 from ui.tappo_pattern import is_default_tappo_path, render_default_tappo_pixmap
 from ui.theme import DEFAULT_LOGO_PATH
@@ -94,26 +99,8 @@ def _ensure_qml_types_registered() -> None:
         _QML_TYPES_REGISTERED = True
 
 
-def _safe_duration(value: float) -> float:
-    """Return a finite non-negative duration in seconds (0.0 for NaN/Inf/<=0)."""
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
-        return 0.0
-    if not math.isfinite(v) or v <= 0.0:
-        return 0.0
-    return v
-
-
-def _safe_opacity(value: float, default: float = 1.0) -> float:
-    """Return a finite opacity clamped to [0.0, 1.0]."""
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
-        v = default
-    if not math.isfinite(v):
-        v = default
-    return max(0.0, min(1.0, v))
+_safe_duration = safe_duration
+_safe_opacity = safe_opacity
 
 
 class QmlOutputWindow(QQuickView):
@@ -247,18 +234,7 @@ class QmlOutputWindow(QQuickView):
 
     @staticmethod
     def _stop_timer_entry(timer_map: dict[int, QTimer], layer: int) -> None:
-        old_timer = timer_map.pop(layer, None)
-        if old_timer is not None:
-            try:
-                if old_timer.isActive():
-                    old_timer.stop()
-            except RuntimeError:
-                pass
-            try:
-                old_timer.timeout.disconnect()
-            except (RuntimeError, TypeError):
-                pass
-            old_timer.deleteLater()
+        stop_timer_entry(timer_map, layer)
 
     def _stop_deck_swap(self, layer: int) -> None:
         self._stop_timer_entry(self._deck_swap_timers, layer)
@@ -276,11 +252,7 @@ class QmlOutputWindow(QQuickView):
 
     @staticmethod
     def _is_valid_screen(screen: QScreen | None) -> bool:
-        if screen is None:
-            return False
-        if isinstance(screen, QScreen):
-            return shiboken6.isValid(screen) and screen in QGuiApplication.screens()
-        return True
+        return is_valid_screen(screen)
 
     def _cancel_fallback_timer(self) -> None:
         """Cancel any pending Layer 0 fallback transition so new media is never wiped."""
@@ -293,10 +265,7 @@ class QmlOutputWindow(QQuickView):
                     timer.stop()
             except RuntimeError:
                 pass
-            try:
-                timer.timeout.disconnect()
-            except (RuntimeError, TypeError):
-                pass
+            disconnect_signal(getattr(timer, "timeout", None))
             timer.deleteLater()
 
     # ── QWidget compatibility shims ───────────────────────────────────
@@ -353,28 +322,20 @@ class QmlOutputWindow(QQuickView):
         External projector output uses the full window; single-monitor preview
         keeps a 16:9 letterboxed canvas inside the window.
         """
-        w, h = max(1, self.width()), max(1, self.height())
-        if self._is_external:
-            return w, h
-        if w * 9 > h * 16:
-            return max(1, round(h * 16 / 9)), h
-        return w, max(1, round(w * 9 / 16))
+        return compute_canvas_size(self.width(), self.height(), self._is_external)
 
     # ── Layer 0 (Tappo / Failsafe) ────────────────────────────────────
 
     def _load_layer0_source(self, target_path: str) -> bool:
-        self._layer0_pattern_cache = None
         if is_default_tappo_path(target_path):
+            self._layer0_pattern_cache = None
             self._layer0_path = str(_DEFAULT_LOGO)
             self._layer0_custom_image = None
             self._layer0_loaded_max_edge = 0
             return True
 
         if not os.path.isfile(target_path):
-            logger.warning("[OUTPUT-QML] Layer 0 image not found: %s – using black", target_path)
-            self._layer0_custom_image = None
-            self._layer0_loaded_max_edge = 0
-            self._bridge.set_layer0_url("")
+            logger.warning("[OUTPUT-QML] Layer 0 image not found: %s – keeping current Layer 0", target_path)
             return False
 
         cw, ch = self._canvas_size()
@@ -384,6 +345,7 @@ class QmlOutputWindow(QQuickView):
             logger.warning("[OUTPUT-QML] Layer 0 image could not be loaded: %s", target_path)
             return False
 
+        self._layer0_pattern_cache = None
         self._layer0_path = target_path
         self._layer0_custom_image = img
         self._layer0_loaded_max_edge = max_edge
@@ -1066,52 +1028,14 @@ class QmlOutputWindow(QQuickView):
         )
 
         if mask_polygon and len(mask_polygon) >= 3:
-            eff_img = image
-            if crop and (
-                crop.get("w", 1.0) < 0.9999
-                or crop.get("h", 1.0) < 0.9999
-                or crop.get("x", 0.0) > 0.0001
-                or crop.get("y", 0.0) > 0.0001
-            ):
-                cx = max(0, min(image.width() - 1, round(image.width() * crop.get("x", 0.0))))
-                cy = max(0, min(image.height() - 1, round(image.height() * crop.get("y", 0.0))))
-                cw = max(1, min(round(image.width() * crop.get("w", 1.0)), image.width() - cx))
-                ch = max(1, min(round(image.height() * crop.get("h", 1.0)), image.height() - cy))
-                eff_img = image.copy(cx, cy, cw, ch)
-
-            vis_iw = max(1, round(geom.vis_w))
-            vis_ih = max(1, round(geom.vis_h))
-            scaled = eff_img.scaled(
-                vis_iw,
-                vis_ih,
-                Qt.AspectRatioMode.IgnoreAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
+            display_img = apply_polygon_mask_to_image(
+                image,
+                crop,
+                geom.vis_w,
+                geom.vis_h,
+                mask_polygon,
+                mask_feather,
             )
-
-            feather_px = float(mask_feather or 0.0) * float(max(vis_iw, vis_ih))
-            soft = (
-                feathered_mask_image(mask_polygon, vis_iw, vis_ih, feather_px)
-                if feather_px >= 1.0
-                else None
-            )
-            masked = QImage(vis_iw, vis_ih, QImage.Format.Format_ARGB32_Premultiplied)
-            masked.fill(Qt.GlobalColor.transparent)
-            painter = QPainter(masked)
-            try:
-                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-                if soft is not None and not soft.isNull():
-                    painter.drawImage(0, 0, scaled)
-                    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
-                    painter.drawImage(QRectF(0.0, 0.0, float(vis_iw), float(vis_ih)), soft)
-                else:
-                    painter.setClipPath(
-                        polygon_path_from_normalized(mask_polygon, 0.0, 0.0, float(vis_iw), float(vis_ih))
-                    )
-                    painter.drawImage(0, 0, scaled)
-            finally:
-                painter.end()
-
-            display_img = masked
             media_x = 0.0
             media_y = 0.0
             media_w = geom.vis_w
@@ -1614,11 +1538,7 @@ class QmlOutputWindow(QQuickView):
 
     @staticmethod
     def _surface_needs_mask(surf: SurfaceDefinition) -> bool:
-        return (
-            surf.mask_type != MaskType.NONE.value
-            or float(surf.blend_left) > 0.0
-            or float(surf.blend_right) > 0.0
-        )
+        return surface_needs_mask(surf)
 
     def _compute_surface_mapping(
         self,
@@ -1634,8 +1554,8 @@ class QmlOutputWindow(QQuickView):
     ) -> tuple[MediaFrameGeometry, float, float, QMatrix4x4]:
         """Compute slice placement and homography matrix for RECTANGLE or QUAD surface."""
         win_w, win_h = self._canvas_size()
-        st_w = max(1.0, float(win_w) * float(surf.w))
-        st_h = max(1.0, float(win_h) * float(surf.h))
+        st_w = max(1.0, float(win_w) * safe_finite_float(surf.w, 1.0, lo=0.01, hi=1.0))
+        st_h = max(1.0, float(win_h) * safe_finite_float(surf.h, 1.0, lo=0.01, hi=1.0))
 
         geom = compute_media_frame_geometry(
             0.0,
@@ -1651,7 +1571,7 @@ class QmlOutputWindow(QQuickView):
             aspect_ratio=aspect_ratio,
         )
 
-        if surf.mode == SurfaceMode.QUAD.value and len(surf.corners) == 4:
+        if surf.mode == SurfaceMode.QUAD.value and len(surf.corners) >= 4:
             src_poly = QPolygonF(
                 [
                     QPointF(0.0, 0.0),
@@ -1663,7 +1583,7 @@ class QmlOutputWindow(QQuickView):
             dst_poly = QPolygonF(
                 [
                     QPointF(float(win_w) * float(pt[0]), float(win_h) * float(pt[1]))
-                    for pt in surf.corners
+                    for pt in surf.corners[:4]
                 ]
             )
             xf = QTransform()
@@ -1671,132 +1591,18 @@ class QmlOutputWindow(QQuickView):
             homography = QMatrix4x4(xf) if ok else QMatrix4x4()
             return geom, 0.0, 0.0, homography
 
-        slice_x = float(win_w) * float(surf.x) + geom.vis_x
-        slice_y = float(win_h) * float(surf.y) + geom.vis_y
+        slice_x = float(win_w) * safe_finite_float(surf.x, 0.0) + geom.vis_x
+        slice_y = float(win_h) * safe_finite_float(surf.y, 0.0) + geom.vis_y
         return geom, slice_x, slice_y, QMatrix4x4()
 
     @staticmethod
     def _build_surface_mask_path(surf: SurfaceDefinition, w: float, h: float) -> QPainterPath:
         """Build alpha cutout path for ELLIPSE or HOLE surface masks."""
-        path = QPainterPath()
-        if surf.mask_type == MaskType.ELLIPSE.value:
-            if surf.mask_invert:
-                path.addRect(0.0, 0.0, w, h)
-                sub = QPainterPath()
-                sub.addEllipse(0.0, 0.0, w, h)
-                path = path.subtracted(sub)
-            else:
-                path.addEllipse(0.0, 0.0, w, h)
-        elif surf.mask_type == MaskType.HOLE.value:
-            hx = w * float(surf.hole_x)
-            hy = h * float(surf.hole_y)
-            hw = max(1.0, w * float(surf.hole_w))
-            hh = max(1.0, h * float(surf.hole_h))
-            hole_path = QPainterPath()
-            hole_path.addRect(hx, hy, hw, hh)
-            if surf.mask_invert:
-                path = hole_path
-            else:
-                path.addRect(0.0, 0.0, w, h)
-                path = path.subtracted(hole_path)
-        else:
-            path.addRect(0.0, 0.0, w, h)
-        return path
+        return build_surface_mask_path(surf, w, h)
 
     def _build_surface_mask_image(self, surf: SurfaceDefinition, w: float, h: float) -> QImage:
         """Build (with bounded 8-entry LRU cache) the alpha mask QImage for *surf*."""
-        iw = max(1, round(w))
-        ih = max(1, round(h))
-        bl = max(0.0, min(0.5, float(surf.blend_left)))
-        br = max(0.0, min(0.5, float(surf.blend_right)))
-        feather = max(0, int(surf.mask_feather))
-
-        mtime_ns = 0
-        img_path_str = ""
-        if surf.mask_type == MaskType.IMAGE.value and surf.mask_image_path:
-            img_path_str = str(surf.mask_image_path)
-            try:
-                mtime_ns = Path(img_path_str).stat().st_mtime_ns
-            except OSError:
-                mtime_ns = 0
-
-        cache_key: tuple[Any, ...] = (
-            surf.mask_type,
-            img_path_str,
-            mtime_ns,
-            bool(surf.mask_invert),
-            feather,
-            round(float(surf.hole_x), 4),
-            round(float(surf.hole_y), 4),
-            round(float(surf.hole_w), 4),
-            round(float(surf.hole_h), 4),
-            round(bl, 4),
-            round(br, 4),
-            iw,
-            ih,
-        )
-        cached = self._surface_mask_cache.get(cache_key)
-        if cached is not None and not cached.isNull():
-            self._surface_mask_cache.move_to_end(cache_key)
-            return cached
-
-        if surf.mask_type == MaskType.IMAGE.value and img_path_str and os.path.isfile(img_path_str):
-            raw = QImage(img_path_str)
-            if not raw.isNull():
-                img = raw.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied).scaled(
-                    iw,
-                    ih,
-                    Qt.AspectRatioMode.IgnoreAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-                if surf.mask_invert:
-                    img.invertPixels(QImage.InvertMode.InvertRgba)
-                if feather > 0:
-                    img = blur_alpha_mask(img, feather)
-            else:
-                img = QImage(iw, ih, QImage.Format.Format_ARGB32_Premultiplied)
-                img.fill(QColor(255, 255, 255, 255))
-        elif surf.mask_type in (MaskType.ELLIPSE.value, MaskType.HOLE.value):
-            img = QImage(iw, ih, QImage.Format.Format_ARGB32_Premultiplied)
-            img.fill(Qt.GlobalColor.transparent)
-            painter = QPainter(img)
-            try:
-                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(255, 255, 255, 255))
-                painter.drawPath(self._build_surface_mask_path(surf, float(iw), float(ih)))
-            finally:
-                painter.end()
-            if feather > 0:
-                img = blur_alpha_mask(img, feather)
-        else:
-            img = QImage(iw, ih, QImage.Format.Format_ARGB32_Premultiplied)
-            img.fill(QColor(255, 255, 255, 255))
-
-        if bl > 0.0 or br > 0.0:
-            grad = QLinearGradient(0.0, 0.0, float(iw), 0.0)
-            if bl > 0.0:
-                grad.setColorAt(0.0, QColor(255, 255, 255, 0))
-                grad.setColorAt(bl, QColor(255, 255, 255, 255))
-            else:
-                grad.setColorAt(0.0, QColor(255, 255, 255, 255))
-            if br > 0.0:
-                grad.setColorAt(1.0 - br, QColor(255, 255, 255, 255))
-                grad.setColorAt(1.0, QColor(255, 255, 255, 0))
-            else:
-                grad.setColorAt(1.0, QColor(255, 255, 255, 255))
-
-            painter = QPainter(img)
-            try:
-                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
-                painter.fillRect(0, 0, iw, ih, grad)
-            finally:
-                painter.end()
-
-        self._surface_mask_cache[cache_key] = img
-        while len(self._surface_mask_cache) > 8:
-            self._surface_mask_cache.popitem(last=False)
-        return img
+        return build_surface_mask_image(surf, w, h, self._surface_mask_cache, max_entries=8)
 
     def _apply_surface_mask(
         self,
@@ -2139,6 +1945,8 @@ class QmlOutputWindow(QQuickView):
         self._sink_size_connections.clear()
 
         for layer in (1, 2, 3):
+            self._video_visible[layer] = False
+            self._image_visible[layer] = False
             self._clear_video_sinks(layer)
 
         self._image_layouts.clear()

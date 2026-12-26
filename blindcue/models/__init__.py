@@ -10,16 +10,16 @@ from models.surface import (
 )
 
 __all__ = [
+    "DEFAULT_SURFACE_ID",
+    "DEFAULT_SURFACE_NAME",
     "Cue",
     "CueSection",
     "CueStatus",
     "FollowMode",
     "GroupMode",
-    "MediaType",
     "MaskType",
+    "MediaType",
     "SurfaceDefinition",
     "SurfaceMode",
-    "DEFAULT_SURFACE_ID",
-    "DEFAULT_SURFACE_NAME",
     "create_default_surface",
 ]

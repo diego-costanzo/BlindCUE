@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from ui.main_window._common import *  # noqa: F403,F401,F405
+import math
+
+from ui.main_window._common import *
 from ui.main_window._common import (  # noqa: F401
-    _AutosaveWorker,
     _DEFAULT_TOP_RATIOS,
     _MEDIA_ICONS,
+    _AutosaveWorker,
     _demote_live_on_layer,
 )
 
@@ -47,7 +49,7 @@ class _InspectorMixin:
         self._mark_modified(True)
         self._refresh_rows_in_place(sel_rows)
 
-        anchor_row, anchor = self._anchor_row_and_cue()
+        _anchor_row, anchor = self._anchor_row_and_cue()
         if anchor is not None:
             if field_key in ("in_point", "out_point", "volume", "opacity", "fade_in", "fade_out", "hold_time", "loop"):
                 self._sync_timeline_for_cue(anchor)
@@ -59,7 +61,7 @@ class _InspectorMixin:
                         self.preview_cut_seek_requested.emit(float(anchor.in_point))
                 else:
                     self._emit_out_cut_preview(anchor)
-            if field_key == "volume":
+            if field_key == "volume" and anchor.media_type in (MediaType.VIDEO, MediaType.AUDIO):
                 self.live_volume_changed.emit(self._inspector.slider_volume.value())
             if anchor.media_type in (MediaType.VIDEO, MediaType.IMAGE):
                 self._render_cue_in_preview(anchor, load_image=(anchor.media_type == MediaType.VIDEO))
@@ -89,12 +91,13 @@ class _InspectorMixin:
         prev_in = cue.in_point
         prev_out = cue.out_point
         self._inspector.apply_to_cue(cue)
-        if cue.media_type == MediaType.ACTION:
+        if cue.media_type in (MediaType.ACTION, MediaType.GROUP):
             # No media: the volume slider must not reach a live player
             # (with Live Mirror on it would re-level layer 1).
             return
         self._sync_timeline_for_cue(cue)
-        self.live_volume_changed.emit(self._inspector.slider_volume.value())
+        if cue.media_type in (MediaType.VIDEO, MediaType.AUDIO):
+            self.live_volume_changed.emit(self._inspector.slider_volume.value())
         self.live_automation_updated.emit(cue)
         if cue.in_point != prev_in or cue.out_point != prev_out:
             self.preview_in_out_changed.emit(
@@ -105,10 +108,12 @@ class _InspectorMixin:
 
     @Slot(float, float)
     def _on_preview_position_changed(self, pos_x: float, pos_y: float) -> None:
-        self._inspector.set_position_silent(pos_x, pos_y)
+        if not (math.isfinite(pos_x) and math.isfinite(pos_y)):
+            return
         sel_cues = self._selected_cues()
         if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
             return
+        self._inspector.set_position_silent(pos_x, pos_y)
         for cue in sel_cues:
             cue.position_x = pos_x
             cue.position_y = pos_y
@@ -120,10 +125,12 @@ class _InspectorMixin:
     @Slot(float, float, float, float)
     def _on_preview_crop_changed(self, crop_l: float, crop_r: float,
                                  crop_t: float, crop_b: float) -> None:
-        self._inspector.set_crop_silent(crop_l, crop_r, crop_t, crop_b)
+        if not all(math.isfinite(v) for v in (crop_l, crop_r, crop_t, crop_b)):
+            return
         sel_cues = self._selected_cues()
         if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
             return
+        self._inspector.set_crop_silent(crop_l, crop_r, crop_t, crop_b)
         crop_dict = {
             "x": round(crop_l, 6),
             "y": round(crop_t, 6),
@@ -167,11 +174,13 @@ class _InspectorMixin:
     def _commit_waveform_in(
         self, new_in: float, *, clear_conflicting_out: bool = False, seek_preview: bool = True
     ) -> None:
+        if not math.isfinite(new_in):
+            return
         sel_cues = self._selected_cues()
         if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
             return
         rounded_in = round(max(0.0, new_in), 2)
-        dur = self._active_test_duration
+        dur = self._active_test_duration if math.isfinite(self._active_test_duration) else 0.0
         if dur > 0:
             max_in = max(0.0, round(dur - 0.05, 2)) if dur > 0.05 else round(dur, 2)
             rounded_in = min(max_in, rounded_in)
@@ -195,10 +204,12 @@ class _InspectorMixin:
         self._mark_modified(True)
 
     def _commit_waveform_out(self, new_out: float | None, *, seek_preview: bool = True) -> float | None:
+        if new_out is not None and not math.isfinite(new_out):
+            return None
         sel_cues = self._selected_cues()
         if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
             return None
-        dur = self._active_test_duration
+        dur = self._active_test_duration if math.isfinite(self._active_test_duration) else 0.0
         for cue in sel_cues:
             if new_out is None or new_out <= 0.0:
                 cue.out_point = None
@@ -233,6 +244,8 @@ class _InspectorMixin:
 
     @Slot(float)
     def _on_waveform_seek_requested(self, sec: float) -> None:
+        if not math.isfinite(sec):
+            return
         cue = self._selected_cue()
         if cue is None:
             return
@@ -274,7 +287,14 @@ class _InspectorMixin:
         cue = self._selected_cue()
         dur = self._waveform.duration_seconds()
         playhead_sec = self._waveform.playhead_seconds()
-        if cue is None or cue.media_type not in (MediaType.VIDEO, MediaType.AUDIO) or dur <= 0 or playhead_sec is None:
+        if (
+            cue is None
+            or cue.media_type not in (MediaType.VIDEO, MediaType.AUDIO)
+            or not math.isfinite(dur)
+            or dur <= 0
+            or playhead_sec is None
+            or not math.isfinite(playhead_sec)
+        ):
             return
         target_in = round(max(0.0, min(max(0.0, dur - 0.05), playhead_sec)), 2)
         self._commit_waveform_in(target_in, clear_conflicting_out=True, seek_preview=False)
@@ -285,7 +305,14 @@ class _InspectorMixin:
         cue = self._selected_cue()
         dur = self._waveform.duration_seconds()
         playhead_sec = self._waveform.playhead_seconds()
-        if cue is None or cue.media_type not in (MediaType.VIDEO, MediaType.AUDIO) or dur <= 0 or playhead_sec is None:
+        if (
+            cue is None
+            or cue.media_type not in (MediaType.VIDEO, MediaType.AUDIO)
+            or not math.isfinite(dur)
+            or dur <= 0
+            or playhead_sec is None
+            or not math.isfinite(playhead_sec)
+        ):
             return
         if playhead_sec >= dur - 0.05:
             applied = self._commit_waveform_out(None, seek_preview=False)

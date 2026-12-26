@@ -31,8 +31,40 @@ logger = logging.getLogger("blindcue.web")
 
 # Maximum permitted HTTP request payload (1 MB) to protect against DoS
 MAX_BODY_SIZE = 1024 * 1024
+# Cap JSON nesting depth on /api/action (flat command payload) to prevent CPU/stack DoS
+MAX_JSON_DEPTH = 16
 # Cap concurrent SSE streams so runaway tabs cannot exhaust threads/sockets
 MAX_SSE_CLIENTS = 32
+
+
+def _reject_non_finite_json(token: str) -> Any:
+    """Reject non-RFC8259 JSON constants (NaN, Infinity, -Infinity)."""
+    raise ValueError(f"Non-finite JSON constant not allowed: {token}")
+
+
+def _json_nesting_exceeds(text: str, max_depth: int = MAX_JSON_DEPTH) -> bool:
+    """Return True if raw JSON text nests objects/arrays deeper than *max_depth*."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "{[":
+            depth += 1
+            if depth > max_depth:
+                return True
+        elif ch in "}]":
+            depth = max(0, depth - 1)
+    return False
 # Sentinel pushed into SSE queues to unblock threads immediately on stop/revoke
 _SSE_CLOSE = object()
 
@@ -1065,6 +1097,9 @@ _HTML_PAGE = """<!DOCTYPE html>
     if (pinFromUrl) {
       currentPin = pinFromUrl;
       sessionStorage.setItem('blindcue_pin', currentPin);
+      if (window.history && window.history.replaceState) {
+        window.history.replaceState(null, "", window.location.pathname);
+      }
     }
 
     function vibrate(ms = 40) {
@@ -1073,8 +1108,12 @@ _HTML_PAGE = """<!DOCTYPE html>
       }
     }
 
+    function stripBidi(value) {
+      return String(value ?? "").replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069\u061c]/g, "");
+    }
+
     function escapeHtml(value) {
-      return String(value ?? "")
+      return stripBidi(value)
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
@@ -1128,7 +1167,7 @@ _HTML_PAGE = """<!DOCTYPE html>
       }
 
       // 1. Show Title & Connection
-      document.getElementById('showTitle').textContent = state.show_title || "Spettacolo";
+      document.getElementById('showTitle').textContent = stripBidi(state.show_title || "Spettacolo");
 
       // 2. In Onda / Live Hero Card (Smartphone: shows one compact row per active layer)
       const hero = document.getElementById('heroCard');
@@ -1156,8 +1195,9 @@ _HTML_PAGE = """<!DOCTYPE html>
               tStr = p ? `⏸ -${formatTime(rem)}` : `-${formatTime(rem)}`;
             }
             const safeTitle = escapeHtml(c.title || "Media Live");
+            const safeLayer = escapeHtml(c.layer);
             return `<div class="hero-layer-row${p ? ' paused' : ''}">` +
-              `<span class="hlr-tag">L${c.layer}</span>` +
+              `<span class="hlr-tag">L${safeLayer}</span>` +
               `<span class="hlr-title">${safeTitle}</span>` +
               `<span class="hlr-time">${tStr}</span>` +
               `<div class="hlr-bar" style="width:${pct.toFixed(1)}%"></div>` +
@@ -1196,7 +1236,7 @@ _HTML_PAGE = """<!DOCTYPE html>
           card.classList.add('is-live');
           const paused = !!(state.is_paused || item.is_paused);
           card.classList.toggle('is-paused', paused);
-          titleEl.textContent = item.title || "In onda";
+          titleEl.textContent = stripBidi(item.title || "In onda");
           const dur = Math.max(0.0, (item.end_sec || 0) - (item.start_sec || 0));
           const elap = Math.max(0.0, (item.pos_sec || 0) - (item.start_sec || 0));
           if (dur > 0.05) {
@@ -1219,7 +1259,7 @@ _HTML_PAGE = """<!DOCTYPE html>
       // 3. Standby Card & Smartphone GO button subtitle
       const goSub = document.getElementById('goSubNext');
       if (state.standby_cue) {
-        const nextText = `${state.standby_cue.ref} · ${state.standby_cue.name}`;
+        const nextText = stripBidi(`${state.standby_cue.ref} · ${state.standby_cue.name}`);
         document.getElementById('standbyTitle').textContent = nextText;
         if (goSub) goSub.textContent = `Prossima: ${nextText}`;
       } else {
@@ -1264,11 +1304,10 @@ _HTML_PAGE = """<!DOCTYPE html>
           else if (safeType === "action") icon = "⚡";
 
           const outPrefix = (String(c.output_target || "A").toUpperCase() === "B") ? "B·" : "";
-          const cueIdNum = Number(c.id);
-          const safeIdArg = Number.isFinite(cueIdNum) ? String(cueIdNum) : JSON.stringify(String(c.id));
+          const safeIdAttr = escapeHtml(String(c.id ?? ""));
 
           html += `
-            <div class="${rowClass}" onclick="doAction('select', ${safeIdArg})">
+            <div class="${rowClass}" data-action="select" data-cue-id="${safeIdAttr}">
               <div class="cue-info">
                 <div class="cue-title-row">
                   <span class="${typeClass}">${icon} ${escapeHtml(c.ref || ('#' + c.id))}</span>
@@ -1276,7 +1315,7 @@ _HTML_PAGE = """<!DOCTYPE html>
                 </div>
                 <div class="cue-meta">${c.type === 'ACTION' ? '⚡' : outPrefix + 'L' + escapeHtml(c.layer)} · ${formatTime(c.duration)}${isOffline ? ' · ⚠ OFFLINE' : ''}</div>
               </div>
-              <button class="btn-cue-go" onclick="event.stopPropagation(); doAction('cue_go', ${safeIdArg})">
+              <button class="btn-cue-go" type="button" data-action="cue_go" data-cue-id="${safeIdAttr}">
                 ${isLive ? '● LIVE' : '▶ GO'}
               </button>
             </div>
@@ -1285,6 +1324,20 @@ _HTML_PAGE = """<!DOCTYPE html>
         listEl.innerHTML = html;
       }
     }
+
+    (function setupCueListDelegation() {
+      const listEl = document.getElementById('cueListScroll');
+      if (!listEl) return;
+      listEl.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-action="cue_go"]');
+        const target = btn || e.target.closest('[data-action="select"]');
+        if (!target || !listEl.contains(target)) return;
+        const rawId = target.getAttribute('data-cue-id') || "";
+        const numId = Number(rawId);
+        const cueId = (rawId !== "" && Number.isFinite(numId) && String(numId) === rawId) ? numId : rawId;
+        doAction(target.getAttribute('data-action'), cueId);
+      });
+    })();
 
     function setOnline(online) {
       const b = document.getElementById('connBadge');
@@ -2194,10 +2247,17 @@ _HTML_MONITOR_PAGE = """<!DOCTYPE html>
     if (pinFromUrl) {
       currentPin = pinFromUrl;
       sessionStorage.setItem('blindcue_pin', currentPin);
+      if (window.history && window.history.replaceState) {
+        window.history.replaceState(null, "", window.location.pathname);
+      }
+    }
+
+    function stripBidi(value) {
+      return String(value ?? "").replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069\u061c]/g, "");
     }
 
     function escapeHtml(value) {
-      return String(value ?? "")
+      return stripBidi(value)
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
@@ -2227,7 +2287,7 @@ _HTML_MONITOR_PAGE = """<!DOCTYPE html>
       }
 
       // Show Title
-      document.getElementById('showTitle').textContent = state.show_title || "Spettacolo";
+      document.getElementById('showTitle').textContent = stripBidi(state.show_title || "Spettacolo");
 
       // Layers Deck (1-3 Output A, plus 4-6 Output B when dual output is active)
       const layers = state.layers || {};
@@ -2253,7 +2313,7 @@ _HTML_MONITOR_PAGE = """<!DOCTYPE html>
             card.classList.remove('is-paused');
             stat.textContent = lData.phase || "ON AIR";
           }
-          title.textContent = `${lData.q_label ? lData.q_label + ' · ' : ''}${lData.title}`;
+          title.textContent = stripBidi(`${lData.q_label ? lData.q_label + ' · ' : ''}${lData.title}`);
 
           const dur = Math.max(0.1, lData.end_sec - lData.start_sec);
           const pos = Math.max(0.0, lData.pos_sec - lData.start_sec);
@@ -2277,7 +2337,7 @@ _HTML_MONITOR_PAGE = """<!DOCTYPE html>
       const sbName = document.getElementById('standbyCueName');
       const sbMeta = document.getElementById('standbyMeta');
       if (state.standby_cue) {
-        sbName.textContent = `${state.standby_cue.ref} · ${state.standby_cue.name}`;
+        sbName.textContent = stripBidi(`${state.standby_cue.ref} · ${state.standby_cue.name}`);
         sbMeta.innerHTML = `
           ${state.standby_cue.type === 'ACTION'
             ? '<span class="standby-meta-item"><b>⚡</b></span>'
@@ -2612,12 +2672,27 @@ class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
         else:
             self.send_error(404, "Not Found")
 
+    def _send_security_headers(self, *, is_html: bool = False) -> None:
+        """Attach baseline anti-sniffing, anti-clickjacking, and referrer-protection headers."""
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if is_html:
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                "style-src 'self' 'unsafe-inline'; connect-src 'self'; "
+                "img-src 'self' data:; frame-ancestors 'none'; "
+                "base-uri 'none'; form-action 'self'",
+            )
+
     def _serve_html(self) -> None:
         content = _HTML_PAGE.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+        self._send_security_headers(is_html=True)
         self.end_headers()
         self._write_body(content)
 
@@ -2627,6 +2702,7 @@ class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+        self._send_security_headers(is_html=True)
         self.end_headers()
         self._write_body(content)
 
@@ -2651,6 +2727,7 @@ class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-cache")
+        self._send_security_headers()
         self.end_headers()
         self._write_body(data)
 
@@ -2666,26 +2743,22 @@ class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
             self.send_error(503, "Too Many SSE Clients")
             return
 
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("Connection", "keep-alive")
-        self.end_headers()
-
-        # Send initial full state immediately
         try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self._send_security_headers()
+            self.end_headers()
+
+            # Send initial full state immediately
             init_state = self.controller.get_state_snapshot()
             init_state["authenticated"] = True
             init_state["pin_required"] = self.controller.is_pin_required()
             msg = f"data: {json.dumps(init_state)}\n\n".encode()
             self.wfile.write(msg)
             self.wfile.flush()
-        except Exception:
-            logger.debug("[WEB] SSE handshake failed for %s", self.client_address[0], exc_info=True)
-            self.controller.unregister_sse_client(client_queue)
-            return
 
-        try:
             while self.controller.is_running():
                 try:
                     payload = client_queue.get(timeout=10.0)
@@ -2701,6 +2774,8 @@ class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
                 self.wfile.flush()
         except OSError as exc:
             logger.debug("[WEB] SSE client %s disconnected: %s", self.client_address[0], exc)
+        except (RuntimeError, ValueError, TypeError):
+            logger.debug("[WEB] SSE stream error for %s", self.client_address[0], exc_info=True)
         finally:
             # Explicitly close the underlying TCP socket so EventSource clients
             # receive immediate EOF on revoke/stop instead of waiting on keep-alive.
@@ -2714,30 +2789,65 @@ class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
             self.send_response(401)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(resp_err)))
+            self._send_security_headers()
             self.end_headers()
             self._write_body(resp_err)
             return
 
+        if self.headers.get("Transfer-Encoding"):
+            self.close_connection = True
+            self.send_error(400, "Transfer-Encoding not supported")
+            return
+
+        cl_headers = self.headers.get_all("Content-Length") or []
+        if len(cl_headers) > 1:
+            self.close_connection = True
+            self.send_error(400, "Duplicate Content-Length header")
+            return
+
         try:
-            length = int(self.headers.get("Content-Length", 0) or 0)
+            length = int(cl_headers[0]) if cl_headers else 0
         except (TypeError, ValueError):
+            self.close_connection = True
             self.send_error(400, "Invalid Content-Length")
             return
-        if length < 0 or length > MAX_BODY_SIZE:
+        if length < 0:
+            self.close_connection = True
+            self.send_error(400, "Invalid Content-Length")
+            return
+        if length > MAX_BODY_SIZE:
+            self.close_connection = True
             self.send_error(413, "Payload Too Large")
             return
         try:
-            raw_body = self.rfile.read(min(length, MAX_BODY_SIZE))
-            data = json.loads(raw_body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            raw_body = self.rfile.read(length)
+            body_text = raw_body.decode("utf-8")
+            if _json_nesting_exceeds(body_text):
+                self.close_connection = True
+                self.send_error(400, "Malformed JSON: nesting too deep")
+                return
+            data = json.loads(body_text, parse_constant=_reject_non_finite_json)
+        except OSError as exc:
+            logger.debug("[WEB] Client disconnected mid-POST: %s", exc)
+            return
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError) as exc:
+            self.close_connection = True
             self.send_error(400, f"Malformed JSON: {exc}")
             return
         if not isinstance(data, dict):
+            self.close_connection = True
             self.send_error(400, "JSON payload must be an object")
             return
 
         action = str(data.get("action", "")).lower()
         cue_id = data.get("cue_id")
+        if cue_id is not None and not (
+            (isinstance(cue_id, int) and not isinstance(cue_id, bool))
+            or (isinstance(cue_id, str) and len(cue_id) <= 128)
+        ):
+            self.close_connection = True
+            self.send_error(400, "Invalid cue_id")
+            return
 
         client_ip = self.client_address[0]
         self.controller.notify_action_received(action, cue_id, client_ip)
@@ -2768,6 +2878,7 @@ class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(resp)))
+        self._send_security_headers()
         self.end_headers()
         self._write_body(resp)
 
@@ -2821,6 +2932,7 @@ class WebRemoteServer:
         """
         if not self._pin_required:
             return True, ""
+        ip_key = str(client_ip or "").strip().removeprefix("::ffff:") or "unknown"
         now = time.monotonic()
         with self._auth_lock:
             if len(self._failed_attempts) > 256:
@@ -2828,7 +2940,11 @@ class WebRemoteServer:
                     ip: entry for ip, entry in self._failed_attempts.items()
                     if entry[1] > now
                 }
-            fails, lockout = self._failed_attempts.get(client_ip, (0, 0.0))
+                if len(self._failed_attempts) > 1024:
+                    # Hard cap against spoofed/distributed lockouts exhausting memory
+                    keep = sorted(self._failed_attempts.items(), key=lambda kv: kv[1][1])[-1024:]
+                    self._failed_attempts = dict(keep)
+            fails, lockout = self._failed_attempts.get(ip_key, (0, 0.0))
             if fails >= 5:
                 if now < lockout:
                     rem = max(1, int(lockout - now))
@@ -2837,12 +2953,12 @@ class WebRemoteServer:
                 fails = 0
 
             if self._pin and hmac.compare_digest(str(candidate).strip(), self._pin):
-                self._failed_attempts.pop(client_ip, None)
+                self._failed_attempts.pop(ip_key, None)
                 return True, ""
             else:
                 fails += 1
                 lock = now + 30.0 if fails >= 5 else 0.0
-                self._failed_attempts[client_ip] = (fails, lock)
+                self._failed_attempts[ip_key] = (fails, lock)
                 return False, "PIN errato."
 
     def _close_all_sse_clients(self) -> None:
@@ -2931,6 +3047,15 @@ class WebRemoteServer:
                     dead.append(q)
             for d in dead:
                 self._sse_clients.discard(d)
+        for d in dead:
+            try:
+                d.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                d.put_nowait(_SSE_CLOSE)
+            except queue.Full:
+                pass
 
     def get_state_snapshot(self) -> dict[str, Any]:
         """Return the latest state dictionary without invoking the provider again."""
@@ -2958,6 +3083,7 @@ class WebRemoteServer:
             # protetto da PIN, limite concorrenza e senza CORS '*'.
             self._httpd = _ThreadingHttpServer(("0.0.0.0", self.port), _BlindCueHttpRequestHandler, controller=self)  # nosec B104
             self._running = True
+            self._serve_started.clear()
 
             self._thread = threading.Thread(target=self._run_server, daemon=True, name="BlindCue-WebServer")
             self._thread.start()

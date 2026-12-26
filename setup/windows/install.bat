@@ -285,14 +285,14 @@ REM ----------------------------------------------------------------------------
 >>"%UNINSTALL_BAT%" echo if exist "%APPDATA%\Microsoft\Windows\Start Menu\Programs\BlindCue.lnk" del /f /q "%APPDATA%\Microsoft\Windows\Start Menu\Programs\BlindCue.lnk"
 >>"%UNINSTALL_BAT%" echo if exist "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Uninstall BlindCue.lnk" del /f /q "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Uninstall BlindCue.lnk"
 if defined OneDrive >>"%UNINSTALL_BAT%" echo if exist "%OneDrive%\Desktop\BlindCue.lnk" del /f /q "%OneDrive%\Desktop\BlindCue.lnk"
->>"%UNINSTALL_BAT%" echo if "%PURGE%"=="1" if exist "%APPDATA%\BlindCue" rmdir /s /q "%APPDATA%\BlindCue"
->>"%UNINSTALL_BAT%" echo if "%PURGE%"=="1" reg delete "HKCU\Software\BlindCue" /f ^>nul 2^>nul
+>>"%UNINSTALL_BAT%" echo if "%%PURGE%%"=="1" if exist "%APPDATA%\BlindCue" rmdir /s /q "%APPDATA%\BlindCue"
+>>"%UNINSTALL_BAT%" echo if "%%PURGE%%"=="1" reg delete "HKCU\Software\BlindCue" /f ^>nul 2^>nul
 >>"%UNINSTALL_BAT%" echo echo.
 >>"%UNINSTALL_BAT%" echo echo Rimozione del programma in corso ...
 >>"%UNINSTALL_BAT%" echo rmdir /s /q "%INSTALL_DIR%"
 >>"%UNINSTALL_BAT%" echo echo.
 >>"%UNINSTALL_BAT%" echo echo BlindCue e stato rimosso.
->>"%UNINSTALL_BAT%" echo if exist "%ICON_DST%" del /f /q "%ICON_DST%"
+>>"%UNINSTALL_BAT%" echo if exist "%UNINSTALL_DIR%\BlindCue.ico" del /f /q "%UNINSTALL_DIR%\BlindCue.ico"
 >>"%UNINSTALL_BAT%" echo (goto) 2^>nul ^& del "%UNINSTALL_BAT%" ^& exit /b 0
 >>"%UNINSTALL_BAT%" echo :cancelled
 >>"%UNINSTALL_BAT%" echo echo Operazione annullata.

@@ -251,7 +251,7 @@ def _wrap_set_data(cls) -> None:
         return orig(self, *args)
 
     wrapper._bc_i18n = True  # type: ignore[attr-defined]
-    setattr(cls, "setData", wrapper)
+    cls.setData = wrapper
 
 
 def install(language: str | None = None) -> str:
@@ -352,6 +352,12 @@ def _install_qt_translator() -> None:
 
 
 __all__: list[str] = [
-    "LANGUAGES", "DEFAULT_LANGUAGE", "tr", "install", "current_language",
-    "saved_language", "save_language", "set_language",
+    "DEFAULT_LANGUAGE",
+    "LANGUAGES",
+    "current_language",
+    "install",
+    "save_language",
+    "saved_language",
+    "set_language",
+    "tr",
 ]
