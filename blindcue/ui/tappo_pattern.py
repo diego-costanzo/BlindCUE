@@ -20,11 +20,20 @@ from PySide6.QtGui import (
 
 from ui.theme import CLR_LIVE, CLR_PREVIZ, DEFAULT_LOGO_PATH
 
+BLACK_TAPPO_TOKEN = "__black__"
+
+
+def is_black_tappo_path(file_path: str | Path | None) -> bool:
+    """Return True when *file_path* selects the built-in pure black Layer 0 Tappo."""
+    return str(file_path or "").strip() == BLACK_TAPPO_TOKEN
+
 
 def is_default_tappo_path(file_path: str | Path | None) -> bool:
     """Return True when *file_path* refers to the built-in BlindCue Layer 0 Tappo."""
     if not file_path:
         return True
+    if is_black_tappo_path(file_path):
+        return False
     try:
         return Path(file_path).resolve() == Path(DEFAULT_LOGO_PATH).resolve()
     except (OSError, ValueError, TypeError):

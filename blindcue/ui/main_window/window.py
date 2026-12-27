@@ -91,6 +91,8 @@ class MainWindow(
         """Wire the main window to output A and, when present, to output B."""
         super().__init__(parent)
         self._output = output_window
+        if self._output is not None and hasattr(self._output, "set_director_window"):
+            self._output.set_director_window(self)
         # Second independent projector window (output B). It receives the cues
         # whose ``output_target`` is "B"; ``None`` means dual routing is off.
         self._output_b = secondary_output_window
@@ -191,6 +193,8 @@ class MainWindow(
         self._act_jam_mode: Any | None = None
         self._act_undo: Any | None = None
         self._act_redo: Any | None = None
+        self._act_show_sim_monitor: Any | None = None
+        self._act_pin_sim_monitor: Any | None = None
         self._theme_actions: dict[str, Any] = {}
 
         self._undo = UndoManager(self)
@@ -204,6 +208,7 @@ class MainWindow(
         self._setup_window()
         self._build_menu_bar()
         self._build_ui()
+        self._sync_simulated_monitor_controls()
         self._setup_shortcuts()
         self._update_inspector(None)
         self._build_status_bar()

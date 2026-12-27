@@ -2254,4 +2254,46 @@ T: dict[str, str] = {
         "Zoptymalizowano '{}' → {} (zaktualizowano {} cue)",
     'Ripristinati i file originali su {} cue':
         'Przywrócono oryginalne pliki w {} cue',
+    '🖥️ &Mostra Monitor Simulato':
+        '🖥️ &Pokaż monitor symulowany',
+    'Riapre la finestra del Monitor Simulato se è stata chiusa o ridotta a icona e la porta davanti.':
+        'Ponownie otwiera okno monitora symulowanego, jeśli zostało zamknięte lub zminimalizowane, i wysuwa je na wierzch.',
+    'Riapre la finestra del Monitor Simulato se è stata chiusa o ridotta a icona e la porta davanti [F6]':
+        'Ponownie otwiera okno monitora symulowanego, jeśli zostało zamknięte lub zminimalizowane, i wysuwa je na wierzch [F6]',
+    '📌 Monitor Simulato sempre in &Primo Piano':
+        '📌 Monitor symulowany zawsze na &wierzchu',
+    'Mantiene il Monitor Simulato davanti alla finestra di BlindCue anche quando premi GO durante le prove.':
+        'Utrzymuje monitor symulowany przed oknem BlindCue nawet po naciśnięciu GO podczas prób.',
+    'Mantiene il Monitor Simulato davanti alla finestra di BlindCue anche quando premi GO [Shift+F6]':
+        'Utrzymuje monitor symulowany przed oknem BlindCue nawet po naciśnięciu GO [Shift+F6]',
+    'Monitor Simulato:':
+        'Monitor symulowany:',
+    '🖥️ Mostra':
+        '🖥️ Pokaż',
+    'Mostra Monitor Simulato':
+        'Pokaż monitor symulowany',
+    '📌 Primo Piano':
+        '📌 Na wierzchu',
+    '📌 Primo Piano: ON':
+        '📌 Na wierzchu: WŁ.',
+    'Monitor Simulato sempre in Primo Piano':
+        'Monitor symulowany zawsze na wierzchu',
+    '🖥️ Monitor Simulato riaperto e portato in primo piano':
+        '🖥️ Monitor symulowany ponownie otwarty i wysunięty na wierzch',
+    '📌 Monitor Simulato fissato in primo piano (resta visibile anche premendo GO)':
+        '📌 Monitor symulowany przypięty na wierzchu (zostaje widoczny nawet po naciśnięciu GO)',
+    'Monitor Simulato: primo piano disattivato':
+        'Monitor symulowany: tryb zawsze na wierzchu wyłączony',
+    'Proiettore esterno attivo: il Monitor Simulato è disponibile solo su singolo schermo':
+        'Zewnętrzny projektor aktywny: monitor symulowany jest dostępny tylko przy jednym ekranie',
+    '⬛ Usa Tappo &Nero':
+        '⬛ Użyj &czarnej zaślepki',
+    '⬛ Nero':
+        '⬛ Czarna',
+    'Imposta un Tappo nero assoluto come Layer 0 (nessuna griglia né logo visibili a riposo)':
+        'Ustaw czysto czarną zaślepkę jako warstwę 0 (bez siatki i logo w spoczynku)',
+    'Tappo (L0): Nero':
+        'Zaślepka (L0): Czarna',
+    'Tappo (Layer 0) impostato su Nero':
+        'Zaślepka (warstwa 0) ustawiona na czerń',
 }

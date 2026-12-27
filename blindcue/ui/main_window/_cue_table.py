@@ -305,6 +305,12 @@ class _CueTableMixin:
             for out in (self._output, getattr(self, "_output_b", None)):
                 if out is None or not out.isVisible() or out.isMinimized():
                     continue
+                if (
+                    not getattr(out, "_is_external", False)
+                    and not out.isFullScreen()
+                    and not bool(out.windowFlags() & Qt.WindowType.FramelessWindowHint)
+                ):
+                    continue
                 on_top = bool(out.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
                 if on_top and out.screen() == director_screen:
                     covered = True
@@ -314,6 +320,12 @@ class _CueTableMixin:
             covered = False
             for out in (self._output, getattr(self, "_output_b", None)):
                 if out is None or not out.isVisible() or out.isMinimized():
+                    continue
+                if (
+                    not getattr(out, "_is_external", False)
+                    and not out.isFullScreen()
+                    and not bool(out.windowFlags() & Qt.WindowType.FramelessWindowHint)
+                ):
                     continue
                 on_top = bool(out.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
                 if on_top and out.frameGeometry().contains(center):
@@ -335,6 +347,8 @@ class _CueTableMixin:
         The pickers stay hidden unless two external displays are connected:
         with a single projector everything goes there automatically.
         """
+        if hasattr(self, "_sync_simulated_monitor_controls"):
+            self._sync_simulated_monitor_controls()
         if self._device_mgr is None:
             return
         screens = self._device_mgr.get_external_screens()
@@ -400,6 +414,8 @@ class _CueTableMixin:
 
     def _update_hardware_status_bar(self, *args: Any) -> None:
         """Refresh the hardware and device brief in the status bar."""
+        if hasattr(self, "_sync_simulated_monitor_controls"):
+            self._sync_simulated_monitor_controls()
         if hasattr(self, "_lbl_hw_info"):
             pref = self._device_mgr.get_profile_preference() if self._device_mgr else "auto"
             self._lbl_hw_info.setText(detect_hardware_brief(pref))

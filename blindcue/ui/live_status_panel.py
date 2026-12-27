@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid as _qt_is_valid
 
 from ui.hold_button import HoldProgressButton
+from ui.tappo_pattern import is_black_tappo_path, is_default_tappo_path
 from ui.theme import CLR_LIVE, CLR_PREVIZ, get_active_theme
 
 
@@ -848,9 +849,12 @@ class LiveStatusPanel(QGroupBox):
     layer_seek_requested = Signal(int, float)
     blackout_clicked = Signal()
     choose_layer0_clicked = Signal()
+    black_layer0_clicked = Signal()
     reset_layer0_clicked = Signal()
     output_screen_changed = Signal(str, str)  # (output "A"/"B", screen name)
     dual_mode_changed = Signal(bool)
+    show_simulated_monitor_clicked = Signal()
+    pin_simulated_monitor_toggled = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None, compact_live_mode: bool = False) -> None:
         """Create the live output monitor (``compact_live_mode`` = embedded in the live view)."""
@@ -874,12 +878,50 @@ class LiveStatusPanel(QGroupBox):
         self._lbl_badge_a: QLabel | None = None
         self._lbl_legend_a: QLabel | None = None
         self._lbl_badge_b: QLabel | None = None
+        self._lbl_sub: QLabel | None = None
+        self._lbl_sim_tag: QLabel | None = None
+        self._sim_monitor_available: bool = False
+        self._sim_monitor_bar: QWidget | None = None
+        self.btn_show_sim_monitor: QPushButton | None = None
+        self.btn_pin_sim_monitor: QPushButton | None = None
         self._build_ui()
         if self._compact_live_mode:
             self.set_locked(True)
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
+        self._sim_monitor_bar = QWidget(self)
+        sim_bar_layout = QHBoxLayout(self._sim_monitor_bar)
+        sim_bar_layout.setContentsMargins(0, 0, 0, 0)
+        sim_bar_layout.setSpacing(6)
+        if not self._compact_live_mode:
+            self._lbl_sim_tag = QLabel("Monitor Simulato:")
+            self._lbl_sim_tag.setMinimumWidth(0)
+            self._lbl_sim_tag.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            sim_bar_layout.addWidget(self._lbl_sim_tag, stretch=1)
+
+        self.btn_show_sim_monitor = QPushButton("🖥️ Mostra")
+        self.btn_show_sim_monitor.setFixedHeight(22)
+        self.btn_show_sim_monitor.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_show_sim_monitor.setToolTip(
+            "Riapre la finestra del Monitor Simulato se è stata chiusa o ridotta a icona e la porta davanti [F6]"
+        )
+        self.btn_show_sim_monitor.setAccessibleName("Mostra Monitor Simulato")
+        self.btn_show_sim_monitor.clicked.connect(self.show_simulated_monitor_clicked.emit)
+        sim_bar_layout.addWidget(self.btn_show_sim_monitor)
+
+        self.btn_pin_sim_monitor = QPushButton("📌 Primo Piano")
+        self.btn_pin_sim_monitor.setCheckable(True)
+        self.btn_pin_sim_monitor.setFixedHeight(22)
+        self.btn_pin_sim_monitor.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_pin_sim_monitor.setToolTip(
+            "Mantiene il Monitor Simulato davanti alla finestra di BlindCue anche quando premi GO [Shift+F6]"
+        )
+        self.btn_pin_sim_monitor.setAccessibleName("Monitor Simulato sempre in Primo Piano")
+        self.btn_pin_sim_monitor.toggled.connect(self._on_pin_sim_button_toggled)
+        sim_bar_layout.addWidget(self.btn_pin_sim_monitor)
+        self._sim_monitor_bar.setVisible(False)
+
         if self._compact_live_mode:
             layout.setContentsMargins(8, 7, 8, 8)
             layout.setSpacing(6)
@@ -890,6 +932,7 @@ class LiveStatusPanel(QGroupBox):
             self._lbl_compact_hint = QLabel("L3 Sopra · L2 Principale · L1 Sfondo")
             top_hdr.addWidget(self._lbl_compact_title)
             top_hdr.addStretch(1)
+            top_hdr.addWidget(self._sim_monitor_bar)
             top_hdr.addWidget(self._lbl_compact_hint)
             layout.addLayout(top_hdr)
         else:
@@ -898,7 +941,10 @@ class LiveStatusPanel(QGroupBox):
         lbl_sub = QLabel("Controllo emissione in tempo reale sui 3 livelli live:")
         lbl_sub.setStyleSheet("color: #777; font-size: 10px;")
         lbl_sub.setVisible(not self._compact_live_mode)
+        self._lbl_sub = lbl_sub
         layout.addWidget(lbl_sub)
+        if not self._compact_live_mode:
+            layout.addWidget(self._sim_monitor_bar)
 
         self._combo_screen_a = QComboBox()
         self._combo_screen_a.setToolTip("Schermo fisico su cui viene proiettata l'uscita A.")
@@ -1109,7 +1155,7 @@ class LiveStatusPanel(QGroupBox):
 
         row_tappo = QHBoxLayout()
         row_tappo.setContentsMargins(0, 2, 0, 0)
-        row_tappo.setSpacing(8)
+        row_tappo.setSpacing(6)
         self.lbl_tappo_info = QLabel("Tappo (L0): Logo BlindCue (Predefinito)")
         self.lbl_tappo_info.setMinimumWidth(0)
         self.lbl_tappo_info.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -1122,10 +1168,22 @@ class LiveStatusPanel(QGroupBox):
         )
         self.btn_choose_tappo.setStyleSheet(
             f"QPushButton {{ background-color: #1e293b; color: {CLR_PREVIZ}; border: 1px solid {CLR_PREVIZ}; "
-            f"border-radius: 4px; font-weight: bold; padding: 0px 10px; font-size: 11px; }} "
+            f"border-radius: 4px; font-weight: bold; padding: 0px 8px; font-size: 11px; }} "
             f"QPushButton:hover {{ background-color: #334155; color: #ffffff; }}"
         )
         self.btn_choose_tappo.clicked.connect(self.choose_layer0_clicked)
+
+        self.btn_black_tappo = QPushButton("⬛ Nero")
+        self.btn_black_tappo.setFixedHeight(24)
+        self.btn_black_tappo.setToolTip(
+            "Imposta un Tappo nero assoluto come Layer 0 (nessuna griglia né logo visibili a riposo)"
+        )
+        self.btn_black_tappo.setStyleSheet(
+            "QPushButton { background-color: #0f172a; color: #cbd5e1; border: 1px solid #334155; "
+            "border-radius: 4px; padding: 0px 8px; font-size: 11px; font-weight: bold; } "
+            "QPushButton:hover { background-color: #1e293b; color: #ffffff; border-color: #64748b; }"
+        )
+        self.btn_black_tappo.clicked.connect(self.black_layer0_clicked)
 
         self.btn_reset_tappo = QPushButton("🔄 Reset")
         self.btn_reset_tappo.setFixedHeight(24)
@@ -1139,8 +1197,14 @@ class LiveStatusPanel(QGroupBox):
 
         row_tappo.addWidget(self.lbl_tappo_info, stretch=1)
         row_tappo.addWidget(self.btn_choose_tappo)
+        row_tappo.addWidget(self.btn_black_tappo)
         row_tappo.addWidget(self.btn_reset_tappo)
-        for w_t in (self.lbl_tappo_info, self.btn_choose_tappo, self.btn_reset_tappo):
+        for w_t in (
+            self.lbl_tappo_info,
+            self.btn_choose_tappo,
+            self.btn_black_tappo,
+            self.btn_reset_tappo,
+        ):
             w_t.setVisible(not self._compact_live_mode)
         layout.addLayout(row_tappo)
         if not self._compact_live_mode:
@@ -1369,8 +1433,104 @@ class LiveStatusPanel(QGroupBox):
 
     def set_layer0_label(self, file_path: str | None) -> None:
         """Show which file backs Layer 0 (the always-on background)."""
-        name = Path(file_path).name if file_path else "Logo BlindCue (Predefinito)"
+        if is_black_tappo_path(file_path):
+            name = "Nero"
+        elif file_path and not is_default_tappo_path(file_path):
+            name = Path(file_path).name
+        else:
+            name = "Logo BlindCue (Predefinito)"
         self.lbl_tappo_info.setText(f"Tappo (L0): {name}")
+
+    def _on_pin_sim_button_toggled(self, checked: bool) -> None:
+        self._style_sim_monitor_buttons()
+        self.pin_simulated_monitor_toggled.emit(bool(checked))
+
+    def set_simulated_monitor_state(self, available: bool, always_on_top: bool) -> None:
+        """Show or hide the Simulated Monitor quick controls and sync their pinned state."""
+        self._sim_monitor_available = bool(available)
+        if self._sim_monitor_bar is not None:
+            self._sim_monitor_bar.setVisible(self._sim_monitor_available)
+        if not self._compact_live_mode and self._lbl_sub is not None:
+            self._lbl_sub.setVisible(not self._sim_monitor_available)
+        if self.btn_pin_sim_monitor is not None:
+            self.btn_pin_sim_monitor.blockSignals(True)
+            self.btn_pin_sim_monitor.setChecked(bool(always_on_top))
+            self.btn_pin_sim_monitor.blockSignals(False)
+        self._style_sim_monitor_buttons()
+
+    def _style_sim_monitor_buttons(self) -> None:
+        active_t = get_active_theme()
+        is_mono = active_t.is_monochrome
+        if self._lbl_sim_tag is not None:
+            if is_mono:
+                self._lbl_sim_tag.setStyleSheet("color: #d4d4d8; font-size: 10px; font-weight: bold;")
+            elif active_t.theme_id == "warm_amber_studio":
+                self._lbl_sim_tag.setStyleSheet("color: #d6c5b8; font-size: 10px; font-weight: bold;")
+            else:
+                self._lbl_sim_tag.setStyleSheet("color: #94a3b8; font-size: 10px; font-weight: bold;")
+
+        if self.btn_show_sim_monitor is not None:
+            if is_mono:
+                self.btn_show_sim_monitor.setStyleSheet(
+                    "QPushButton { background-color: #22232a; color: #ffffff; border: 1px solid #525363; "
+                    "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 0 8px; }"
+                    "QPushButton:hover { background-color: #2d2f38; border-color: #ffffff; }"
+                )
+            elif active_t.theme_id == "warm_amber_studio":
+                self.btn_show_sim_monitor.setStyleSheet(
+                    "QPushButton { background-color: #26201b; color: #e7d8cc; border: 1px solid #4a3d33; "
+                    "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 0 8px; }"
+                    "QPushButton:hover { background-color: #362d26; border-color: #f59e0b; color: #ffffff; }"
+                )
+            else:
+                self.btn_show_sim_monitor.setStyleSheet(
+                    "QPushButton { background-color: #16202e; color: #cbd5e1; border: 1px solid #2d3e56; "
+                    "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 0 8px; }"
+                    "QPushButton:hover { background-color: #1e2d42; border-color: #38bdf8; color: #ffffff; }"
+                )
+
+        if self.btn_pin_sim_monitor is not None:
+            pinned = self.btn_pin_sim_monitor.isChecked()
+            if pinned:
+                self.btn_pin_sim_monitor.setText("📌 Primo Piano: ON")
+                if is_mono:
+                    self.btn_pin_sim_monitor.setStyleSheet(
+                        "QPushButton { background-color: #26272e; color: #ffffff; border: 1.5px solid #ffffff; "
+                        "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 0 8px; }"
+                        "QPushButton:hover { background-color: #32343d; }"
+                    )
+                elif active_t.theme_id == "warm_amber_studio":
+                    self.btn_pin_sim_monitor.setStyleSheet(
+                        "QPushButton { background-color: #451a03; color: #fcd34d; border: 1px solid #f59e0b; "
+                        "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 0 8px; }"
+                        "QPushButton:hover { background-color: #5c2406; color: #ffffff; }"
+                    )
+                else:
+                    self.btn_pin_sim_monitor.setStyleSheet(
+                        "QPushButton { background-color: #083344; color: #7dd3fc; border: 1px solid #38bdf8; "
+                        "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 0 8px; }"
+                        "QPushButton:hover { background-color: #0c4a6e; color: #ffffff; }"
+                    )
+            else:
+                self.btn_pin_sim_monitor.setText("📌 Primo Piano")
+                if is_mono:
+                    self.btn_pin_sim_monitor.setStyleSheet(
+                        "QPushButton { background-color: #22232a; color: #d4d4d8; border: 1px solid #3f404d; "
+                        "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 0 8px; }"
+                        "QPushButton:hover { background-color: #2d2f38; border-color: #ffffff; color: #ffffff; }"
+                    )
+                elif active_t.theme_id == "warm_amber_studio":
+                    self.btn_pin_sim_monitor.setStyleSheet(
+                        "QPushButton { background-color: #26201b; color: #bfa89b; border: 1px solid #42372f; "
+                        "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 0 8px; }"
+                        "QPushButton:hover { background-color: #362d26; border-color: #f59e0b; color: #ffffff; }"
+                    )
+                else:
+                    self.btn_pin_sim_monitor.setStyleSheet(
+                        "QPushButton { background-color: #16202e; color: #94a3b8; border: 1px solid #2d3e56; "
+                        "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 0 8px; }"
+                        "QPushButton:hover { background-color: #1e2d42; border-color: #38bdf8; color: #e2e8f0; }"
+                    )
 
     def refresh_theme_styles(self) -> None:
         """Update button styles and hold button palettes according to the active theme."""
@@ -1528,4 +1688,5 @@ class LiveStatusPanel(QGroupBox):
                 self._lbl_badge_a.setStyleSheet(pill_a)
             if self._lbl_badge_b is not None:
                 self._lbl_badge_b.setStyleSheet(pill_b)
+        self._style_sim_monitor_buttons()
         self.update()

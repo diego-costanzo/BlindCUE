@@ -83,6 +83,9 @@ class _MenuMixin:
             QAction("Imposta Immagine di &Tappo (Layer 0)…", self, triggered=self._on_choose_layer0)
         )
         show_menu.addAction(
+            QAction("⬛ Usa Tappo &Nero", self, triggered=self._on_use_black_layer0)
+        )
+        show_menu.addAction(
             QAction("&Ripristina Tappo Predefinito", self, triggered=self._on_reset_layer0)
         )
         show_menu.addSeparator()
@@ -158,6 +161,27 @@ class _MenuMixin:
         self._act_calib_guides.setChecked(self._output.is_calibration_guides_visible())
         self._act_calib_guides.toggled.connect(self._toggle_calibration_guides)
         view_menu.addAction(self._act_calib_guides)
+
+        view_menu.addSeparator()
+        self._act_show_sim_monitor = QAction("🖥️ &Mostra Monitor Simulato", self)
+        self._act_show_sim_monitor.setShortcut(QKeySequence(Qt.Key.Key_F6))
+        self._act_show_sim_monitor.setToolTip(
+            "Riapre la finestra del Monitor Simulato se è stata chiusa o ridotta a icona e la porta davanti."
+        )
+        self._act_show_sim_monitor.triggered.connect(self._on_show_simulated_monitor)
+        view_menu.addAction(self._act_show_sim_monitor)
+
+        self._act_pin_sim_monitor = QAction("📌 Monitor Simulato sempre in &Primo Piano", self, checkable=True)
+        self._act_pin_sim_monitor.setShortcut(QKeySequence("Shift+F6"))
+        self._act_pin_sim_monitor.setToolTip(
+            "Mantiene il Monitor Simulato davanti alla finestra di BlindCue anche quando premi GO durante le prove."
+        )
+        self._act_pin_sim_monitor.setChecked(
+            bool(getattr(self._output, "is_simulated_always_on_top", lambda: False)())
+        )
+        self._act_pin_sim_monitor.toggled.connect(self._on_toggle_simulated_monitor_on_top)
+        view_menu.addAction(self._act_pin_sim_monitor)
+        view_menu.aboutToShow.connect(self._sync_simulated_monitor_controls)
 
         view_menu.addSeparator()
         self._act_lock_layout = QAction("🔒 &Blocca Larghezza Pannelli", self, checkable=True)
@@ -352,6 +376,7 @@ class _MenuMixin:
         self._live_status.clear_layer_clicked.connect(self._on_clear_live_layer)
         self._live_status.blackout_clicked.connect(self._on_blackout)
         self._live_status.choose_layer0_clicked.connect(self._on_choose_layer0)
+        self._live_status.black_layer0_clicked.connect(self._on_use_black_layer0)
         self._live_status.reset_layer0_clicked.connect(self._on_reset_layer0)
         self._live_status.layer_play_pause_clicked.connect(self.layer_play_pause_requested.emit)
         self._live_status.layer_seek_requested.connect(self.layer_seek_requested.emit)
@@ -391,10 +416,86 @@ class _MenuMixin:
         ]
         for status_panel in self._status_panels:
             status_panel.output_screen_changed.connect(self._on_output_screen_selected)
+            status_panel.show_simulated_monitor_clicked.connect(self._on_show_simulated_monitor)
+            status_panel.pin_simulated_monitor_toggled.connect(self._on_toggle_simulated_monitor_on_top)
 
         self._central_stack.addWidget(self._design_page)
         self._central_stack.addWidget(self._live_show_panel)
         self._central_stack.setCurrentIndex(0)
+
+    def _is_simulated_monitor_active(self) -> bool:
+        """Return True when the main output runs as the floating Simulated Monitor."""
+        out = getattr(self, "_output", None)
+        if out is None:
+            return False
+        is_sim_fn = getattr(out, "is_simulated_monitor", None)
+        if callable(is_sim_fn):
+            return bool(is_sim_fn())
+        return not bool(getattr(out, "_is_external", False))
+
+    @Slot()
+    def _sync_simulated_monitor_controls(self) -> None:
+        """Keep View menu actions and LiveStatusPanel buttons in sync with the output mode."""
+        out = getattr(self, "_output", None)
+        is_sim = self._is_simulated_monitor_active()
+        pinned = bool(getattr(out, "is_simulated_always_on_top", lambda: False)()) if out is not None else False
+
+        act_show = getattr(self, "_act_show_sim_monitor", None)
+        if act_show is not None:
+            act_show.setEnabled(is_sim)
+        act_pin = getattr(self, "_act_pin_sim_monitor", None)
+        if act_pin is not None:
+            act_pin.blockSignals(True)
+            act_pin.setChecked(pinned)
+            act_pin.setEnabled(is_sim)
+            act_pin.blockSignals(False)
+
+        for sp in getattr(self, "_status_panels", ()):
+            setter = getattr(sp, "set_simulated_monitor_state", None)
+            if callable(setter):
+                setter(is_sim, pinned)
+
+    @Slot()
+    def _on_show_simulated_monitor(self) -> None:
+        """Reopen or raise the Simulated Monitor window."""
+        out = getattr(self, "_output", None)
+        if out is not None and hasattr(out, "set_director_window"):
+            out.set_director_window(self)
+        show_fn = getattr(out, "show_simulated_monitor", None)
+        ok = bool(show_fn()) if callable(show_fn) else False
+        self._sync_simulated_monitor_controls()
+        if ok:
+            if bool(getattr(out, "is_simulated_always_on_top", lambda: False)()):
+                self.activateWindow()
+            if self._status_label is not None:
+                self._status_label.setText("🖥️ Monitor Simulato riaperto e portato in primo piano")
+        elif self._status_label is not None:
+            self._status_label.setText(
+                "Proiettore esterno attivo: il Monitor Simulato è disponibile solo su singolo schermo"
+            )
+
+    @Slot(bool)
+    def _on_toggle_simulated_monitor_on_top(self, checked: bool) -> None:
+        """Pin or unpin the Simulated Monitor above the BlindCue window."""
+        out = getattr(self, "_output", None)
+        if out is not None and hasattr(out, "set_director_window"):
+            out.set_director_window(self)
+        pin_fn = getattr(out, "set_simulated_always_on_top", None)
+        ok = bool(pin_fn(bool(checked))) if callable(pin_fn) else False
+        self._sync_simulated_monitor_controls()
+        if ok:
+            if checked:
+                self.activateWindow()
+                if self._status_label is not None:
+                    self._status_label.setText(
+                        "📌 Monitor Simulato fissato in primo piano (resta visibile anche premendo GO)"
+                    )
+            elif self._status_label is not None:
+                self._status_label.setText("Monitor Simulato: primo piano disattivato")
+        elif self._status_label is not None:
+            self._status_label.setText(
+                "Proiettore esterno attivo: il Monitor Simulato è disponibile solo su singolo schermo"
+            )
 
     def _rebuild_recent_menu(self) -> None:
         """Rebuild the "Apri recenti" submenu from QSettings.

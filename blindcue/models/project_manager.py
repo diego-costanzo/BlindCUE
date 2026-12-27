@@ -32,6 +32,7 @@ AUTOSAVE_FILENAME = "autosave.json"
 # Folder created next to the project file when the operator wants a portable
 # archive: "<project name>_media/".
 MEDIA_DIR_SUFFIX = "_media"
+BLACK_TAPPO_TOKEN = "__black__"
 
 
 class ProjectManager:
@@ -378,7 +379,12 @@ class ProjectManager:
 
         eff_settings = copy.deepcopy(settings) if isinstance(settings, dict) else {}
         layer0 = eff_settings.get("layer0_image")
-        if isinstance(layer0, str) and layer0 and os.path.isfile(layer0):
+        if (
+            isinstance(layer0, str)
+            and layer0
+            and layer0 != BLACK_TAPPO_TOKEN
+            and os.path.isfile(layer0)
+        ):
             rel_l0 = self._archive_single_file(
                 layer0, "Layer 0 (Tappo)", media_dir, media_map, claimed, problems
             )
@@ -469,7 +475,9 @@ class ProjectManager:
             proj_dir = path.parent.resolve()
 
             # Resolve optional relative asset paths inside settings safely (Layer 0 & surface masks)
-            def _resolve_relative_asset(raw_path: Any) -> Any:
+            def _resolve_relative_asset(raw_path: Any, *, allow_black_tappo: bool = False) -> Any:
+                if allow_black_tappo and isinstance(raw_path, str) and raw_path.strip() == BLACK_TAPPO_TOKEN:
+                    return BLACK_TAPPO_TOKEN
                 if not isinstance(raw_path, str) or not raw_path.strip():
                     return raw_path
                 if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_path):
@@ -494,7 +502,9 @@ class ProjectManager:
                 return raw_path
 
             if "layer0_image" in settings:
-                settings["layer0_image"] = _resolve_relative_asset(settings.get("layer0_image"))
+                settings["layer0_image"] = _resolve_relative_asset(
+                    settings.get("layer0_image"), allow_black_tappo=True
+                )
             if isinstance(settings.get("surfaces"), list):
                 for sd in settings["surfaces"]:
                     if isinstance(sd, dict) and sd.get("mask_image_path"):

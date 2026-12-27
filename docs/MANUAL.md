@@ -630,10 +630,11 @@ Quando nessun media è in onda, il proiettore mostra il **Layer 0**. Per default
 - regolare il keystone del proiettore;
 - centrare il fascio.
 
-Puoi sostituirlo con un'immagine di **blackout totale** o con il logo del teatro:
+Puoi sostituirlo con il **nero assoluto** oppure con un'immagine personalizzata (locandina o logo):
 
-- **`Show` → `Imposta Immagine di Tappo (Layer 0)…`**
-- **`Show` → `Ripristina Tappo Predefinito`**
+- **`Show` → `Imposta Immagine di Tappo (Layer 0)…`** (o **`📁 Cambia Tappo…`**)
+- **`Show` → `⬛ Usa Tappo Nero`** (o **`⬛ Nero`** nel pannello in basso — nessun file immagine necessario, viene salvato direttamente nel progetto)
+- **`Show` → `Ripristina Tappo Predefinito`** (o **`🔄 Reset`**)
 
 ### Blackout
 
@@ -788,6 +789,8 @@ Fino a **40 passaggi**, con `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`. Anche le opera
 | Tasto | Azione |
 |---|---|
 | `F1` | Apri il manuale utente integrato (IT / EN / PL) |
+| `F6` | Riapri / mostra il Monitor Simulato (con un solo schermo) |
+| `Shift+F6` | Mantieni il Monitor Simulato sempre in primo piano |
 | `F7` | Studio superfici di proiezione e mapping |
 | `Shift+F7` | Guide di calibrazione sul proiettore |
 | `F8` | Controllo remoto LAN (Web e OSC) |
@@ -845,7 +848,7 @@ Il log è la prima cosa da guardare dopo un blocco o un comportamento anomalo: c
 
 ### L'app si apre ma non vedo l'uscita
 
-- Con un solo schermo l'uscita è una finestra flottante: cerca la finestra, oppure usa `--output-screen 0`.
+- Con un solo schermo l'uscita è una finestra flottante (**Monitor Simulato**): se l'hai chiusa o è finita dietro la finestra principale, riaprila da **View → Mostra Monitor Simulato** (`F6`) oppure con il tasto **🖥️ Mostra** nel pannello **Live Output Status** (usa **📌 Primo Piano** / `Shift+F6` per mantenerla davanti anche quando clicchi su GO).
 - Su Wayland alcuni compositori richiedono di autorizzare la finestra a schermo intero: controlla le impostazioni del compositore.
 
 ### Una cue è rossa e dice OFFLINE
@@ -892,8 +895,8 @@ Il log è la prima cosa da guardare dopo un blocco o un comportamento anomalo: c
 
 ### Il reticolo di calibrazione resta sempre visibile
 
-- Non è un errore: è il Layer 0 che compare quando non c'è nulla in onda.
-- Per cambiarlo o rimuoverlo: `Show` → `Imposta Immagine di Tappo`.
+- Non è un errore: è il Layer 0 predefinito che compare quando non c'è nulla in onda.
+- Per passare al nero assoluto durante lo spettacolo scegli `Show` → `⬛ Usa Tappo Nero` (oppure clicca `⬛ Nero` nel pannello delle uscite); per mettere una locandina usa `Show` → `Imposta Immagine di Tappo (Layer 0)…`.
 
 ---
 

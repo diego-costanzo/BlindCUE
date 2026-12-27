@@ -68,15 +68,23 @@ from ui.output_common import (
     build_surface_mask_image,
     build_surface_mask_path,
     compute_canvas_size,
+    default_simulated_geometry,
     disconnect_signal,
     is_valid_screen,
     safe_duration,
     safe_finite_float,
     safe_opacity,
+    simulated_monitor_flags,
     stop_timer_entry,
     surface_needs_mask,
+    sync_simulated_transient_parent,
 )
-from ui.tappo_pattern import is_default_tappo_path, render_default_tappo_pixmap
+from ui.tappo_pattern import (
+    BLACK_TAPPO_TOKEN,
+    is_black_tappo_path,
+    is_default_tappo_path,
+    render_default_tappo_pixmap,
+)
 from ui.theme import DEFAULT_LOGO_PATH
 
 from .bridge import (
@@ -152,6 +160,8 @@ class QmlOutputWindow(QQuickView):
         self._span_screens: list[QScreen] = []
         self._is_external: bool = False
         self._force_close_allowed: bool = False
+        self._simulated_on_top: bool = False
+        self._director_window: Any | None = None
 
         self._layer0_path: str = fallback_image or str(_DEFAULT_LOGO)
         self._layer0_custom_image: QImage | None = None
@@ -338,6 +348,10 @@ class QmlOutputWindow(QQuickView):
         """Set the window title (QWidget compatibility shim)."""
         self.setTitle(title)
 
+    def activateWindow(self) -> None:
+        """Request window focus/activation (QWidget compatibility shim)."""
+        self.requestActivate()
+
     def devicePixelRatioF(self) -> float:
         """Return device pixel ratio as float (QWidget compatibility shim)."""
         return float(self.devicePixelRatio())
@@ -367,6 +381,13 @@ class QmlOutputWindow(QQuickView):
     # ── Layer 0 (Tappo / Failsafe) ────────────────────────────────────
 
     def _load_layer0_source(self, target_path: str) -> bool:
+        if is_black_tappo_path(target_path):
+            self._layer0_pattern_cache = None
+            self._layer0_path = BLACK_TAPPO_TOKEN
+            self._layer0_custom_image = None
+            self._layer0_loaded_max_edge = 0
+            return True
+
         if is_default_tappo_path(target_path):
             self._layer0_pattern_cache = None
             self._layer0_path = str(_DEFAULT_LOGO)
@@ -443,7 +464,7 @@ class QmlOutputWindow(QQuickView):
         return any(self._video_visible.values()) or any(self._image_visible.values())
 
     def _update_tappo_visibility(self) -> None:
-        if self._panic_black:
+        if self._panic_black or is_black_tappo_path(self._layer0_path):
             self._bridge.set_layer0_visible(False)
             return
         self._bridge.set_layer0_visible(not self._has_active_media())
@@ -462,7 +483,7 @@ class QmlOutputWindow(QQuickView):
         has_media = bool(visible_videos) or bool(visible_images)
         if not has_media or dur <= 0.0:
             self.clear_all_layers()
-            self._bridge.set_layer0_visible(True)
+            self._update_tappo_visibility()
             logger.info("[OUTPUT-QML] Fallback (Layer 0 Tappo) restored immediately")
             if callback:
                 callback()
@@ -480,7 +501,7 @@ class QmlOutputWindow(QQuickView):
             if self._fallback_gen != expected_gen:
                 return
             self.clear_all_layers()
-            self._bridge.set_layer0_visible(True)
+            self._update_tappo_visibility()
             logger.info("[OUTPUT-QML] Fallback (Layer 0 Tappo) restored after %.2fs fade", dur)
             if callback:
                 callback()
@@ -504,7 +525,9 @@ class QmlOutputWindow(QQuickView):
         self._master_fade_clocks.clear()
         self.clear_all_layers()
         self.clear_countdown_overlay()
-        self._panic_black = is_default_tappo_path(self._layer0_path)
+        self._panic_black = (
+            is_default_tappo_path(self._layer0_path) or is_black_tappo_path(self._layer0_path)
+        )
         self._update_tappo_visibility()
         logger.warning(
             "[OUTPUT-QML] PANIC hard blackout executed -> %s",
@@ -1821,6 +1844,27 @@ class QmlOutputWindow(QQuickView):
         self.setGeometry(geo)
         self.showFullScreen()
 
+    def set_director_window(self, director_window: Any | None) -> None:
+        """Register the Director MainWindow used as transient owner when pinned on top."""
+        self._director_window = director_window
+        self._sync_transient_parent()
+
+    def is_simulated_monitor(self) -> bool:
+        """Return True when the output runs as the single-screen floating Simulated Monitor."""
+        return bool(not self._is_external and not self._span_screens)
+
+    def is_simulated_always_on_top(self) -> bool:
+        """Return True when the Simulated Monitor is pinned to stay above BlindCue."""
+        return bool(self._simulated_on_top)
+
+    def _sync_transient_parent(self) -> None:
+        sync_simulated_transient_parent(
+            self,
+            is_simulated=self.is_simulated_monitor(),
+            always_on_top=self._simulated_on_top,
+            director_window=self._director_window,
+        )
+
     def configure_screen(self, screen: QScreen, is_external: bool = True) -> None:
         """Attach to *screen*. If is_external=True (multi-monitor), goes fullscreen borderless.
         If is_external=False (single monitor test), opens as a clean 16:9 preview window."""
@@ -1830,12 +1874,16 @@ class QmlOutputWindow(QQuickView):
         self._span_screens = []
 
         if is_external:
+            if self.isVisible() and self.transientParent() is not None:
+                self.hide()
+            self._sync_transient_parent()
             self.setFlags(
                 Qt.WindowType.FramelessWindowHint
                 | Qt.WindowType.WindowStaysOnTopHint
                 | Qt.WindowType.Window
             )
             self._bind_to_screen(valid_screen)
+            self._sync_transient_parent()
             self.setTitle("BlindCue – Live Output")
             self.setCursor(QCursor(Qt.CursorShape.BlankCursor))
             if valid_screen is not None:
@@ -1847,27 +1895,17 @@ class QmlOutputWindow(QQuickView):
             else:
                 self.showFullScreen()
         else:
-            self.setFlags(
-                Qt.WindowType.Window
-                | Qt.WindowType.WindowTitleHint
-                | Qt.WindowType.WindowCloseButtonHint
-                | Qt.WindowType.WindowMinMaxButtonsHint
-            )
+            if self.isVisible():
+                self.hide()
+            self.setFlags(simulated_monitor_flags(always_on_top=self._simulated_on_top))
             self._bind_to_screen(valid_screen)
+            self._sync_transient_parent()
             self.setTitle("BlindCue – Live Output [Monitor Simulato]")
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
-            if valid_screen is not None:
-                geo = valid_screen.availableGeometry()
-                if geo.width() > 0 and geo.height() > 0:
-                    w = max(min(320, geo.width()), min(800, int(geo.width() * 0.45)))
-                    h = max(1, round(w * 9 / 16))
-                    self.setGeometry(
-                        geo.x() + geo.width() - w - 30,
-                        geo.y() + geo.height() - h - 60,
-                        w,
-                        h,
-                    )
-                    logger.info("[OUTPUT-QML] Single monitor preview window (%dx%d)", w, h)
+            dgeo = default_simulated_geometry(valid_screen)
+            if dgeo is not None:
+                self.setGeometry(*dgeo)
+                logger.info("[OUTPUT-QML] Single monitor preview window (%dx%d)", dgeo[2], dgeo[3])
             self.showNormal()
 
         self._fit_layer0()
@@ -1875,6 +1913,110 @@ class QmlOutputWindow(QQuickView):
             self._reapply_video_layout(layer)
             self._reapply_image_layout(layer)
         self._update_tappo_visibility()
+
+    def set_simulated_always_on_top(self, enabled: bool) -> bool:
+        """Pin or unpin the Simulated Monitor so it stays in front of BlindCue on GO."""
+        want = bool(enabled)
+        self._simulated_on_top = want
+        if not self.is_simulated_monitor():
+            self._sync_transient_parent()
+            return False
+
+        was_visible = self.isVisible()
+        was_fullscreen = self.isFullScreen()
+        saved_geo = self.geometry()
+        has_valid_geo = saved_geo.width() >= 160 and saved_geo.height() >= 90
+
+        if not was_fullscreen:
+            if was_visible:
+                self.hide()
+            self.setFlags(simulated_monitor_flags(always_on_top=self._simulated_on_top))
+            self._bind_to_screen(self._target_screen)
+            self._sync_transient_parent()
+            self.setTitle("BlindCue – Live Output [Monitor Simulato]")
+            self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
+            if has_valid_geo:
+                self.setGeometry(saved_geo)
+            else:
+                dgeo = default_simulated_geometry(self._target_screen)
+                if dgeo is not None:
+                    self.setGeometry(*dgeo)
+        else:
+            self._sync_transient_parent()
+
+        if want or was_visible:
+            self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+            if was_fullscreen:
+                self.showFullScreen()
+            else:
+                self.showNormal()
+            self.raise_()
+            self._fit_layer0()
+            for layer in (1, 2, 3):
+                self._reapply_video_layout(layer)
+                self._reapply_image_layout(layer)
+            self._update_tappo_visibility()
+        return True
+
+    def show_simulated_monitor(self) -> bool:
+        """Reopen or bring forward the Simulated Monitor window when in single-screen mode."""
+        if not self.is_simulated_monitor():
+            return False
+
+        target = (
+            self._target_screen
+            if self._is_valid_screen(self._target_screen)
+            else QGuiApplication.primaryScreen()
+        )
+        self._target_screen = target
+
+        saved_geo = self.geometry()
+        has_valid_geo = saved_geo.width() >= 160 and saved_geo.height() >= 90
+        screens = QGuiApplication.screens()
+        on_any_screen = (
+            not screens
+            or (QGuiApplication.platformName() or "").lower().startswith("wayland")
+            or any(s.geometry().intersects(saved_geo) for s in screens)
+        )
+
+        if not self.isFullScreen():
+            expected_flags = simulated_monitor_flags(always_on_top=self._simulated_on_top)
+            flag_mask = (
+                Qt.WindowType.FramelessWindowHint
+                | Qt.WindowType.WindowStaysOnTopHint
+                | Qt.WindowType.WindowCloseButtonHint
+            )
+            if (self.flags() & flag_mask) != (expected_flags & flag_mask):
+                if self.isVisible():
+                    self.hide()
+                self.setFlags(expected_flags)
+            self._bind_to_screen(target)
+            self._sync_transient_parent()
+            self.setTitle("BlindCue – Live Output [Monitor Simulato]")
+            self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
+            if has_valid_geo and on_any_screen:
+                self.setGeometry(saved_geo)
+            else:
+                dgeo = default_simulated_geometry(target)
+                if dgeo is not None:
+                    self.setGeometry(*dgeo)
+
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        if self.isFullScreen():
+            self.showFullScreen()
+        else:
+            self.showNormal()
+        self.raise_()
+        if not self._simulated_on_top:
+            self.requestActivate()
+
+        self._fit_layer0()
+        for layer in (1, 2, 3):
+            self._reapply_video_layout(layer)
+            self._reapply_image_layout(layer)
+        self._update_tappo_visibility()
+        logger.info("[OUTPUT-QML] Simulated monitor shown (always_on_top=%s)", self._simulated_on_top)
+        return True
 
     def attach_to_screen(self, screen: QScreen, is_external: bool = True) -> None:
         """Move the output window onto *screen* and match its geometry."""
@@ -1946,12 +2088,16 @@ class QmlOutputWindow(QQuickView):
         self._span_screens = list(targets)
         self._target_screen = targets[0]
         self._is_external = True
+        if self.isVisible() and self.transientParent() is not None:
+            self.hide()
+        self._sync_transient_parent()
         self.setFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Window
         )
         self._bind_to_screen(targets[0])
+        self._sync_transient_parent()
         # Leave fullscreen before setting an explicit geometry: while fullscreen,
         # the compositor ignores setGeometry().
         if self.isFullScreen():
@@ -1999,13 +2145,9 @@ class QmlOutputWindow(QQuickView):
         """Toggle fullscreen mode on the current screen."""
         target = self.current_target_screen()
         if self.isFullScreen():
-            self.setFlags(
-                Qt.WindowType.Window
-                | Qt.WindowType.WindowTitleHint
-                | Qt.WindowType.WindowCloseButtonHint
-                | Qt.WindowType.WindowMinMaxButtonsHint
-            )
+            self.setFlags(simulated_monitor_flags(always_on_top=self._simulated_on_top))
             self._bind_to_screen(target)
+            self._sync_transient_parent()
             self.setTitle("BlindCue – Live Output [Monitor Simulato]")
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
             self.showNormal()
@@ -2030,6 +2172,8 @@ class QmlOutputWindow(QQuickView):
     def force_close(self) -> None:
         """Close the output reliably during shutdown, releasing timers, signals, and images."""
         self._force_close_allowed = True
+        self._director_window = None
+        self._sync_transient_parent()
         self._cancel_fallback_timer()
         for layer in (1, 2, 3):
             self._stop_timer_entry(self._video_fade_timers, layer)

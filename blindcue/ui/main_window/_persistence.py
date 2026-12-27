@@ -136,7 +136,7 @@ class _PersistenceMixin:
 
             rec_settings = recovery.get("settings", {})
             lay0 = rec_settings.get("layer0_image") if isinstance(rec_settings, dict) else None
-            if lay0 and os.path.isfile(lay0):
+            if lay0 == "__black__" or (isinstance(lay0, str) and lay0 and os.path.isfile(lay0)):
                 self.set_layer0_image(lay0)
             else:
                 self._on_reset_layer0()
@@ -348,7 +348,7 @@ class _PersistenceMixin:
             self._project_bundled = self._project_manager.uses_media_archive(file_path, cues)
 
             layer0 = settings.get("layer0_image") if isinstance(settings, dict) else None
-            if layer0 and os.path.isfile(layer0):
+            if layer0 == "__black__" or (isinstance(layer0, str) and layer0 and os.path.isfile(layer0)):
                 self.set_layer0_image(layer0)
             else:
                 self._on_reset_layer0()

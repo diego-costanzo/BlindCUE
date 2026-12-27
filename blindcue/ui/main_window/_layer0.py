@@ -15,6 +15,7 @@ from ui.main_window._common import (  # noqa: F401
     _AutosaveWorker,
     _demote_live_on_layer,
 )
+from ui.tappo_pattern import BLACK_TAPPO_TOKEN
 
 
 class _Layer0Mixin:
@@ -49,6 +50,14 @@ class _Layer0Mixin:
                 self._status_label.setText(f"Tappo (Layer 0) impostato: {Path(file_path).name}")
             else:
                 QMessageBox.warning(self, "File non valido", "Impossibile caricare l'immagine di tappo selezionata.")
+
+    @Slot()
+    def _on_use_black_layer0(self) -> None:
+        """Switch Layer 0 (Tappo) to built-in pure black without needing any external image file."""
+        if self.set_layer0_image(BLACK_TAPPO_TOKEN):
+            self._mark_modified(True)
+            self._auto_save()
+            self._status_label.setText("Tappo (Layer 0) impostato su Nero")
 
     @Slot()
     def _on_reset_layer0(self) -> None:

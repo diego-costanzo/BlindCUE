@@ -30,6 +30,7 @@ from PySide6.QtGui import (
     QPolygonF,
     QScreen,
     QTransform,
+    QWindow,
 )
 
 from ui.layout_math import (
@@ -604,3 +605,59 @@ def draw_calibration_overlay(
             Qt.AlignmentFlag.AlignCenter,
             "📐 CALIBRAZIONE SUPERFICI LIVE · Premi F7 per Chiudere",
         )
+
+
+def simulated_monitor_flags(*, always_on_top: bool = False) -> Qt.WindowType:
+    """Return window flags for the single-screen floating Simulated Monitor."""
+    flags = (
+        Qt.WindowType.Window
+        | Qt.WindowType.WindowTitleHint
+        | Qt.WindowType.WindowCloseButtonHint
+        | Qt.WindowType.WindowMinMaxButtonsHint
+    )
+    if always_on_top:
+        flags |= Qt.WindowType.WindowStaysOnTopHint
+    return flags
+
+
+def default_simulated_geometry(screen: QScreen | None) -> tuple[int, int, int, int] | None:
+    """Compute the default 16:9 bottom-right placement for the Simulated Monitor."""
+    scr = screen if is_valid_screen(screen) else QGuiApplication.primaryScreen()
+    if not is_valid_screen(scr) or scr is None:
+        return None
+    geo = scr.availableGeometry()
+    if geo.width() <= 0 or geo.height() <= 0:
+        return None
+    w = max(min(320, geo.width()), min(800, int(geo.width() * 0.45)))
+    h = max(1, round(w * 9 / 16))
+    return geo.x() + geo.width() - w - 30, geo.y() + geo.height() - h - 60, w, h
+
+
+def resolve_director_qwindow(director_window: Any | None) -> QWindow | None:
+    """Extract the native QWindow of the Director MainWindow if alive."""
+    if director_window is None:
+        return None
+    if isinstance(director_window, QWindow):
+        return director_window if shiboken6.isValid(director_window) else None
+    if shiboken6.isValid(director_window) and hasattr(director_window, "windowHandle"):
+        wh = director_window.windowHandle()
+        return wh if (wh is not None and shiboken6.isValid(wh)) else None
+    return None
+
+
+def sync_simulated_transient_parent(
+    window_handle: QWindow | None,
+    *,
+    is_simulated: bool,
+    always_on_top: bool,
+    director_window: Any | None,
+) -> None:
+    """Bind or clear transientParent so Wayland/Windows/macOS keep the pinned monitor above BlindCue."""
+    if window_handle is None or not shiboken6.isValid(window_handle):
+        return
+    if is_simulated and always_on_top:
+        owner = resolve_director_qwindow(director_window)
+        if window_handle.transientParent() is not owner:
+            window_handle.setTransientParent(owner)
+    elif window_handle.transientParent() is not None:
+        window_handle.setTransientParent(None)

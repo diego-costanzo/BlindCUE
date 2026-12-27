@@ -30,7 +30,12 @@ from ui.layout_math import (
     load_scaled_qimage,
     polygon_path_from_normalized,
 )
-from ui.tappo_pattern import is_default_tappo_path, render_default_tappo_pixmap
+from ui.tappo_pattern import (
+    BLACK_TAPPO_TOKEN,
+    is_black_tappo_path,
+    is_default_tappo_path,
+    render_default_tappo_pixmap,
+)
 from ui.theme import DEFAULT_LOGO_PATH
 
 
@@ -284,6 +289,9 @@ class StudioPreviewMonitor(QWidget):
         self._layer0_is_default = is_default_tappo_path(file_path)
         if self._layer0_is_default:
             self._layer0_path = str(file_path or DEFAULT_LOGO_PATH)
+            self._layer0_pixmap = None
+        elif is_black_tappo_path(file_path):
+            self._layer0_path = BLACK_TAPPO_TOKEN
             self._layer0_pixmap = None
         elif file_path and os.path.isfile(file_path):
             self._layer0_path = file_path

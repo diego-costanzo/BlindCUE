@@ -2036,4 +2036,46 @@ T: dict[str, str] = {
         "Optimised '{}' → {} ({} cues updated)",
     'Ripristinati i file originali su {} cue':
         'Restored original files on {} cues',
+    '🖥️ &Mostra Monitor Simulato':
+        '🖥️ &Show Simulated Monitor',
+    'Riapre la finestra del Monitor Simulato se è stata chiusa o ridotta a icona e la porta davanti.':
+        'Reopens the Simulated Monitor window if it was closed or minimised and brings it to the front.',
+    'Riapre la finestra del Monitor Simulato se è stata chiusa o ridotta a icona e la porta davanti [F6]':
+        'Reopens the Simulated Monitor window if it was closed or minimised and brings it to the front [F6]',
+    '📌 Monitor Simulato sempre in &Primo Piano':
+        '📌 Keep Simulated Monitor &Always on Top',
+    'Mantiene il Monitor Simulato davanti alla finestra di BlindCue anche quando premi GO durante le prove.':
+        'Keeps the Simulated Monitor in front of the BlindCue window even when you press GO during rehearsals.',
+    'Mantiene il Monitor Simulato davanti alla finestra di BlindCue anche quando premi GO [Shift+F6]':
+        'Keeps the Simulated Monitor in front of the BlindCue window even when you press GO [Shift+F6]',
+    'Monitor Simulato:':
+        'Simulated Monitor:',
+    '🖥️ Mostra':
+        '🖥️ Show',
+    'Mostra Monitor Simulato':
+        'Show Simulated Monitor',
+    '📌 Primo Piano':
+        '📌 On Top',
+    '📌 Primo Piano: ON':
+        '📌 On Top: ON',
+    'Monitor Simulato sempre in Primo Piano':
+        'Keep Simulated Monitor Always on Top',
+    '🖥️ Monitor Simulato riaperto e portato in primo piano':
+        '🖥️ Simulated Monitor reopened and brought to the front',
+    '📌 Monitor Simulato fissato in primo piano (resta visibile anche premendo GO)':
+        '📌 Simulated Monitor pinned on top (stays visible even when pressing GO)',
+    'Monitor Simulato: primo piano disattivato':
+        'Simulated Monitor: always on top disabled',
+    'Proiettore esterno attivo: il Monitor Simulato è disponibile solo su singolo schermo':
+        'External projector active: the Simulated Monitor is only available on a single screen',
+    '⬛ Usa Tappo &Nero':
+        '⬛ Use &Black Cover',
+    '⬛ Nero':
+        '⬛ Black',
+    'Imposta un Tappo nero assoluto come Layer 0 (nessuna griglia né logo visibili a riposo)':
+        'Set a pure black Cover as Layer 0 (no grid or logo shown when idle)',
+    'Tappo (L0): Nero':
+        'Cover (L0): Black',
+    'Tappo (Layer 0) impostato su Nero':
+        'Cover (Layer 0) set to Black',
 }
