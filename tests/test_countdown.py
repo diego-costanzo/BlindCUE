@@ -542,3 +542,123 @@ def test_sfx_readonly_fallback_data_uri_and_shutdown(qapp, tmp_path, monkeypatch
         QCoreApplication.processEvents()
         assert player._effects == {}
         assert player.is_preloaded("tick_wood") is False
+
+
+def test_countdown_start_options_defaults_roundtrip_and_sanitization():
+    default_cfg = CountdownConfig()
+    assert default_cfg.start_action == "none"
+    assert default_cfg.start_cue_id is None
+    assert default_cfg.clear_layers_on_start is False
+
+    cfg = CountdownConfig.from_dict({
+        "start_action": "fire_cue",
+        "start_cue_id": "13",
+        "clear_layers_on_start": True,
+    })
+    assert cfg.start_action == "fire_cue"
+    assert cfg.start_cue_id == 13
+    assert cfg.clear_layers_on_start is True
+    assert CountdownConfig.from_dict(cfg.to_dict()) == cfg
+
+    bad = CountdownConfig.from_dict({
+        "start_action": "invalid_action",
+        "start_cue_id": "not-an-int",
+        "clear_layers_on_start": 0,
+    })
+    assert bad.start_action == "none"
+    assert bad.start_cue_id is None
+    assert bad.clear_layers_on_start is False
+
+
+def test_countdown_controller_start_triggered_clock_duration_and_stopwatch(qapp):
+    ctrl = CountdownController()
+    starts: list[tuple[bool, str, object]] = []
+    zeros: list[tuple[str, object]] = []
+    ctrl.start_triggered.connect(lambda clr, act, cid: starts.append((clr, act, cid)))
+    ctrl.zero_triggered.connect(lambda act, cid: zeros.append((act, cid)))
+
+    # Default (both optional start features disabled): start_triggered is never emitted
+    ctrl.arm_or_start(CountdownConfig(mode="duration", duration_sec=10))
+    assert starts == []
+    ctrl.stop(clear_overlay=False)
+
+    # Clock mode with auto_show_sec=60: fires ONCE on ARMED_WAITING -> RUNNING transition
+    cfg_clock = CountdownConfig(
+        mode="clock",
+        target_time="00:00:00",
+        auto_show_sec=60,
+        clear_layers_on_start=True,
+        start_action="fire_cue",
+        start_cue_id=13,
+        zero_action="fire_cue",
+        zero_cue_id=15,
+    )
+    ctrl.arm_or_start(cfg_clock, now=datetime(2026, 12, 31, 23, 55, 0))
+    assert ctrl.state() == "ARMED_WAITING"
+    assert starts == []
+
+    # Transition to RUNNING at 23:59:00 -> emits start_triggered ONCE
+    ctrl._on_tick(now=datetime(2026, 12, 31, 23, 59, 0))
+    assert ctrl.state() == "RUNNING"
+    assert starts == [(True, "fire_cue", 13)]
+
+    # Subsequent ticks do NOT re-fire start_triggered
+    ctrl._on_tick(now=datetime(2026, 12, 31, 23, 59, 30))
+    assert len(starts) == 1
+
+    # Exact ZERO triggers zero_triggered ONCE
+    ctrl._on_tick(now=datetime(2027, 1, 1, 0, 0, 0))
+    assert zeros == [("fire_cue", 15)]
+    assert len(starts) == 1
+
+    # Duration mode: pause/resume must NOT re-fire start_triggered
+    starts.clear()
+    ctrl.arm_or_start(
+        CountdownConfig(mode="duration", duration_sec=30, clear_layers_on_start=True, start_action="none")
+    )
+    assert starts == [(True, "none", None)]
+    ctrl.pause_toggle()
+    ctrl.pause_toggle()
+    assert len(starts) == 1
+    ctrl.stop(clear_overlay=False)
+
+    # Stopwatch mode: fires ONCE on start, not on resume
+    starts.clear()
+    ctrl.arm_or_start(
+        CountdownConfig(mode="stopwatch", start_action="go_next", clear_layers_on_start=False)
+    )
+    assert starts == [(False, "go_next", None)]
+    ctrl.pause_toggle()
+    ctrl.pause_toggle()
+    assert len(starts) == 1
+    ctrl.stop(clear_overlay=False)
+
+
+def test_countdown_dialog_start_options_ui_defaults_and_selection(qapp):
+    ctrl = CountdownController()
+    cues = [
+        Cue(name="01 Loop 50s", q_label="Q2", media_type=MediaType.VIDEO, file_path="loop50.mp4", cue_id=13),
+        Cue(name="02 Buon 2027", q_label="Q3", media_type=MediaType.VIDEO, file_path="buon2027.mp4", cue_id=15),
+    ]
+    dlg = CountdownDialog(ctrl, lambda: cues)
+    try:
+        # Optional start options are OFF by default
+        assert dlg.chk_clear_layers_on_start.isChecked() is False
+        assert dlg.combo_start_action.currentData() == "none"
+        assert dlg.combo_start_cue.isEnabled() is False
+        assert dlg.combo_start_cue.count() == 3
+
+        # Enabling clear layers + start cue populates config cleanly
+        dlg.chk_clear_layers_on_start.setChecked(True)
+        dlg.combo_start_action.setCurrentIndex(dlg.combo_start_action.findData("fire_cue"))
+        assert dlg.combo_start_cue.isEnabled() is True
+        dlg.combo_start_cue.setCurrentIndex(dlg.combo_start_cue.findData(13))
+
+        cfg = dlg.current_config()
+        assert cfg.clear_layers_on_start is True
+        assert cfg.start_action == "fire_cue"
+        assert cfg.start_cue_id == 13
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        ctrl.stop(clear_overlay=False)

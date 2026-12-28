@@ -2296,4 +2296,22 @@ T: dict[str, str] = {
         'Zaślepka (L0): Czarna',
     'Tappo (Layer 0) impostato su Nero':
         'Zaślepka (warstwa 0) ustawiona na czerń',
+    '4 · USCITA, AVVIO TIMER & EVENTO ALLO ZERO':
+        '4 · WYJŚCIE, START MINUTNIKA I ZDARZENIE ZERO',
+    "Dissolvi e svuota tutti i layer attivi all'avvio":
+        'Wycisz i wyczyść wszystkie aktywne warstwy na starcie',
+    "Opzionale: quando il timer parte, dissolve in fade out tutti i layer attivi prima di lanciare l'eventuale cue di avvio o mostrare il countdown su sfondo pulito.":
+        'Opcjonalnie: po starcie minutnika płynnie wygasza wszystkie aktywne warstwy przed uruchomieniem ewentualnego cue startowego lub wyświetleniem odliczania na czystym tle.',
+    "All'avvio:":
+        'Na starcie:',
+    'Cue di avvio:':
+        'Cue startowe:',
+    'Nessuna azione (solo timer)':
+        'Brak akcji (tylko minutnik)',
+    'Lancia Cue / Gruppo specifico…':
+        'Uruchom wybrane Cue / Grupę…',
+    'Esegui GO (prossima in Standby)':
+        'Wykonaj GO (następne w Standby)',
+    '— Seleziona una Cue o un Gruppo —':
+        '— Wybierz Cue lub Grupę —',
 }

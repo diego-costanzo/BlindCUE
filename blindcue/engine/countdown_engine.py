@@ -114,6 +114,9 @@ class CountdownConfig:
     layer: int = 3                      # 1..3
     zero_action: str = "none"           # "none" | "fire_cue" | "go_next"
     zero_cue_id: int | None = None
+    start_action: str = "none"          # "none" | "fire_cue" | "go_next"
+    start_cue_id: int | None = None
+    clear_layers_on_start: bool = False
     zero_message: str = ""
     zero_message_sec: float = 4.0
     tick_sound: str = "none"            # optional 10s tick SFX
@@ -141,6 +144,9 @@ class CountdownConfig:
             "layer": self.layer,
             "zero_action": self.zero_action,
             "zero_cue_id": self.zero_cue_id,
+            "start_action": self.start_action,
+            "start_cue_id": self.start_cue_id,
+            "clear_layers_on_start": self.clear_layers_on_start,
             "zero_message": self.zero_message,
             "zero_message_sec": self.zero_message_sec,
             "tick_sound": self.tick_sound,
@@ -161,6 +167,7 @@ class CountdownConfig:
         pos = _LEGACY_POS_MAP.get(raw_pos, raw_pos)
         target = str(d.get("output_target", "A")).upper()
         z_act = str(d.get("zero_action", "none"))
+        s_act = str(d.get("start_action", "none"))
         t_sfx = str(d.get("tick_sound", "none"))
         z_sfx = str(d.get("zero_sound", "none"))
         raw_cid = d.get("zero_cue_id")
@@ -168,6 +175,11 @@ class CountdownConfig:
             cid = int(raw_cid) if raw_cid is not None else None
         except (TypeError, ValueError):
             cid = None
+        raw_scid = d.get("start_cue_id")
+        try:
+            scid = int(raw_scid) if raw_scid is not None else None
+        except (TypeError, ValueError):
+            scid = None
         return cls(
             mode=mode if mode in _VALID_MODES else "clock",
             target_time=normalize_hms(str(d.get("target_time", "00:00:00"))),
@@ -184,6 +196,9 @@ class CountdownConfig:
             layer=_safe_int(d.get("layer", 3), 3, 1, 3),
             zero_action=z_act if z_act in _VALID_ZERO_ACTIONS else "none",
             zero_cue_id=cid,
+            start_action=s_act if s_act in _VALID_ZERO_ACTIONS else "none",
+            start_cue_id=scid,
+            clear_layers_on_start=bool(d.get("clear_layers_on_start", False)),
             zero_message=str(d.get("zero_message", "") or ""),
             zero_message_sec=round(_safe_float(d.get("zero_message_sec", 4.0), 4.0, 0.5, 30.0), 1),
             tick_sound=t_sfx if t_sfx in _VALID_TICK_SOUNDS else "none",

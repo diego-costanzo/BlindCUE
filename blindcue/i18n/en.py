@@ -2078,4 +2078,22 @@ T: dict[str, str] = {
         'Cover (L0): Black',
     'Tappo (Layer 0) impostato su Nero':
         'Cover (Layer 0) set to Black',
+    '4 · USCITA, AVVIO TIMER & EVENTO ALLO ZERO':
+        '4 · OUTPUT, TIMER START & ZERO EVENT',
+    "Dissolvi e svuota tutti i layer attivi all'avvio":
+        'Fade out and clear all active layers on start',
+    "Opzionale: quando il timer parte, dissolve in fade out tutti i layer attivi prima di lanciare l'eventuale cue di avvio o mostrare il countdown su sfondo pulito.":
+        'Optional: when the timer starts, fades out all active layers before launching any start cue or showing the countdown on a clean background.',
+    "All'avvio:":
+        'On start:',
+    'Cue di avvio:':
+        'Start cue:',
+    'Nessuna azione (solo timer)':
+        'No action (timer only)',
+    'Lancia Cue / Gruppo specifico…':
+        'Launch specific Cue / Group…',
+    'Esegui GO (prossima in Standby)':
+        'Trigger GO (next in Standby)',
+    '— Seleziona una Cue o un Gruppo —':
+        '— Select a Cue or Group —',
 }

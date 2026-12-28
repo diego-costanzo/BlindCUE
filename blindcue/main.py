@@ -395,7 +395,7 @@ def create_standby_warm_sync(
 
 
 def _dispatch_countdown_zero(main_win: MainWindow, action: str, cue_id) -> None:
-    """Execute the configured zero-second action for CountdownController."""
+    """Execute the configured cue action for CountdownController (START or ZERO)."""
     if action == "fire_cue" and cue_id is not None:
         for idx, c in enumerate(main_win._cues):
             if c.cue_id == cue_id:
@@ -404,6 +404,57 @@ def _dispatch_countdown_zero(main_win: MainWindow, action: str, cue_id) -> None:
         logger.warning("[COUNTDOWN] Target cue_id=%s not found in cue list", cue_id)
     elif action == "go_next" and main_win._cues:
         main_win._fire_cue_chain(main_win._go_target_index(), auto=True)
+
+
+def _dispatch_countdown_start(
+    main_win: MainWindow,
+    clear_layers: bool,
+    action: str,
+    cue_id,
+    *,
+    fade_seconds: float | None = None,
+    scheduler=None,
+    output_windows: tuple = (),
+    paused_layers_by_global: set | None = None,
+    active_live_cues: dict | None = None,
+    clear_layer_fn=None,
+) -> None:
+    """Execute optional actions when CountdownController starts running.
+
+    Safe deterministic order:
+    1. If *clear_layers* is True, fade out and clear all currently active layers
+       via ``_execute_fade_all`` (preserving the running countdown itself).
+    2. If *action* is configured (``fire_cue`` or ``go_next``), fire the start cue.
+    """
+    if clear_layers and scheduler is not None and clear_layer_fn is not None:
+        from ui.main_window._transport import read_fade_all_sec
+
+        sec = read_fade_all_sec() if fade_seconds is None else max(0.05, float(fade_seconds))
+        if hasattr(main_win, "_live_phase_tags"):
+            main_win._live_phase_tags.clear()
+        ShowEngine.demote_all_live(getattr(main_win, "_cues", []))
+        if hasattr(main_win, "_for_each_status_panel"):
+            for sp in main_win._for_each_status_panel():
+                sp.reset_all_layers()
+        if hasattr(main_win, "_live_clocks"):
+            for l_idx in _ALL_RUNTIME_LAYERS:
+                main_win._live_clocks.clear(l_idx)
+        if hasattr(main_win, "_live_fast_standby_row"):
+            main_win._live_fast_standby_row = None
+        if hasattr(main_win, "_refresh_cue_list"):
+            main_win._refresh_cue_list()
+        _execute_fade_all(
+            sec,
+            countdown_ctrl=None,
+            scheduler=scheduler,
+            output_windows=output_windows,
+            paused_layers_by_global=paused_layers_by_global if paused_layers_by_global is not None else set(),
+            main_win=main_win,
+            active_live_cues=active_live_cues if active_live_cues is not None else {},
+            clear_layer_fn=clear_layer_fn,
+        )
+    if action != "none":
+        _dispatch_countdown_zero(main_win, action, cue_id)
 
 
 def _wire_countdown_overlay(
@@ -949,7 +1000,7 @@ def wire_live_controller(
             live_img_timer.stop()
             return
         now = time.monotonic()
-        done_layers: list[int] = []
+        done_entries: list[tuple[int, dict]] = []
         for l_idx, entry in list(live_image_envelopes.items()):
             if "paused_at" in entry:
                 continue  # held by Pause All; a picture started by GO during the pause runs
@@ -957,14 +1008,17 @@ def wire_live_controller(
                 cue_item: Cue = _resolve_current_cue(entry["cue"])
                 active_on_layer = active_live_cues.get(l_idx)
                 if active_on_layer is None or active_on_layer.cue_id != cue_item.cue_id:
-                    done_layers.append(l_idx)
+                    done_entries.append((l_idx, entry))
                     continue
                 if active_on_layer is not cue_item:
                     active_live_cues[l_idx] = cue_item
                     entry["cue"] = cue_item
                 elapsed = max(0.0, now - entry["started"])
                 if cue_item.hold_time > 0 and elapsed >= cue_item.hold_time:
-                    done_layers.append(l_idx)
+                    # Pop the expired entry BEFORE finalizing so a synchronous
+                    # AUTO_FOLLOW replacing the same layer keeps its new envelope.
+                    if live_image_envelopes.get(l_idx) is entry:
+                        live_image_envelopes.pop(l_idx, None)
                     op_end = _eval_image_opacity(cue_item, cue_item.hold_time)
                     _set_layer_opacity(l_idx, op_end)
                     _enter_post_delay_or_finalize(
@@ -1040,13 +1094,14 @@ def wire_live_controller(
                     main_win.set_waveform_playhead_seconds(min(dur, elapsed), dur, source_tag=f"LIVE L{l_idx}")
 
                 if cue_item.hold_time <= 0 and elapsed > entry["anim_end"] + 0.05:
-                    done_layers.append(l_idx)
+                    done_entries.append((l_idx, entry))
             except Exception:
                 logger.exception("[MAIN] Error in live image envelope tick L%d", l_idx)
-                done_layers.append(l_idx)
+                done_entries.append((l_idx, entry))
 
-        for l_idx in done_layers:
-            live_image_envelopes.pop(l_idx, None)
+        for l_idx, done_entry in done_entries:
+            if live_image_envelopes.get(l_idx) is done_entry:
+                live_image_envelopes.pop(l_idx, None)
         if not live_image_envelopes:
             live_img_timer.stop()
 
@@ -1917,6 +1972,28 @@ def wire_live_controller(
 
     main_win.layer_clear_requested.connect(_on_layer_clear_requested)
     main_win.fade_all_requested.connect(_on_fade_all_requested)
+    if countdown_ctrl is not None and hasattr(countdown_ctrl, "start_triggered"):
+        def _on_countdown_start(clear_layers: bool, action: str, cue_id) -> None:
+            try:
+                _dispatch_countdown_start(
+                    main_win,
+                    clear_layers,
+                    action,
+                    cue_id,
+                    scheduler=scheduler,
+                    output_windows=(output_win, output_win_b),
+                    paused_layers_by_global=paused_layers_by_global,
+                    active_live_cues=active_live_cues,
+                    clear_layer_fn=_on_layer_clear_requested,
+                )
+            except Exception:
+                logger.exception(
+                    "[COUNTDOWN] Error executing START action (clear_layers=%s, action=%s)",
+                    clear_layers,
+                    action,
+                )
+
+        countdown_ctrl.start_triggered.connect(_on_countdown_start)
     main_win.blackout_requested.connect(_on_blackout_requested)
     main_win.panic_requested.connect(_on_panic_requested)
     main_win.show_reset_requested.connect(_on_show_reset_requested)

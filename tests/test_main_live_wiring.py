@@ -215,10 +215,11 @@ class _FakeRemoteManager:
 class _FakeCountdownCtrl(QObject):
     frame_ready = Signal(str, int, object)
     overlay_cleared = Signal(str, int)
+    start_triggered = Signal(bool, str, object)
     zero_triggered = Signal(str, object)
-    status_changed = Signal(str)
-    tick_sound_requested = Signal(str)
-    zero_sound_requested = Signal(str)
+    status_changed = Signal(str, str)
+    tick_sound_requested = Signal(str, int)
+    zero_sound_requested = Signal(str, int)
 
     def __init__(self) -> None:
         super().__init__()
@@ -939,3 +940,262 @@ def test_perform_shutdown_idempotent(live_harness, monkeypatch):
     assert ctrl["live_img_timer"].isActive() is False
     assert ctrl["warm_sync_timer"].isActive() is False
     assert ctrl["video_budget_timer"].isActive() is False
+
+
+def test_image_auto_follow_loop_group_full_cycle(live_harness, tmp_path):
+    """Timed IMAGE cues with fade_in/fade_out in GroupMode.LOOP advance through a full cycle and stay visible."""
+    mw = live_harness["main_win"]
+    out_a = live_harness["output_win"]
+    ctrl = live_harness["controller"]
+
+    p1 = _make_png(tmp_path, "quote1.png")
+    p2 = _make_png(tmp_path, "quote2.png")
+    p3 = _make_png(tmp_path, "quote3.png")
+
+    grp = Cue(
+        cue_id=100,
+        q_label="Q1",
+        name="Citazioni Rock — Loop",
+        file_path="",
+        media_type=MediaType.GROUP,
+        layer=1,
+        group_mode=GroupMode.LOOP.value,
+    )
+    img1 = Cue(
+        cue_id=101,
+        q_label="1.1",
+        name="Quote 1",
+        file_path=p1,
+        media_type=MediaType.IMAGE,
+        layer=1,
+        parent_id=100,
+        hold_time=0.22,
+        fade_in=0.05,
+        fade_out=0.05,
+        fade_curve="scurve",
+        follow_mode=FollowMode.AUTO_FOLLOW.value,
+    )
+    img2 = Cue(
+        cue_id=102,
+        q_label="1.2",
+        name="Quote 2",
+        file_path=p2,
+        media_type=MediaType.IMAGE,
+        layer=1,
+        parent_id=100,
+        hold_time=0.22,
+        fade_in=0.05,
+        fade_out=0.05,
+        fade_curve="scurve",
+        follow_mode=FollowMode.AUTO_FOLLOW.value,
+    )
+    img3 = Cue(
+        cue_id=103,
+        q_label="1.3",
+        name="Quote 3",
+        file_path=p3,
+        media_type=MediaType.IMAGE,
+        layer=1,
+        parent_id=100,
+        hold_time=0.22,
+        fade_in=0.05,
+        fade_out=0.05,
+        fade_curve="scurve",
+        follow_mode=FollowMode.AUTO_FOLLOW.value,
+    )
+    mw._cues = [grp, img1, img2, img3]
+    mw._refresh_cue_list()
+
+    # Fire the LOOP group exactly as GO does
+    mw._fire_cue_chain(0)
+    assert ctrl["active_live_cues"].get(1) is img1
+    assert 1 in ctrl["live_image_envelopes"]
+    assert ctrl["live_img_timer"].isActive() is True
+    gen1 = ctrl["layer_fire_gen"][1]
+
+    # img1 reaches hold_time -> AUTO_FOLLOW fires img2 on the same Layer 1
+    assert _wait_until(lambda: ctrl["active_live_cues"].get(1) is img2, timeout_sec=1.2)
+    assert ctrl["layer_fire_gen"][1] > gen1
+    assert 1 in ctrl["live_image_envelopes"]
+    assert ctrl["live_image_envelopes"][1]["cue"].cue_id == img2.cue_id
+    assert ctrl["live_img_timer"].isActive() is True
+
+    # img2 must actually fade in and become visible (not stuck at opacity 0.0!)
+    assert _wait_until(
+        lambda: (
+            ctrl["active_live_cues"].get(1) is img2
+            and out_a._image_containers[1].isVisible()
+            and out_a._layer_pixmaps[1].opacity() > 0.7
+        ),
+        timeout_sec=0.6,
+    )
+
+    # img2 -> img3
+    assert _wait_until(lambda: ctrl["active_live_cues"].get(1) is img3, timeout_sec=1.2)
+    assert 1 in ctrl["live_image_envelopes"]
+    assert ctrl["live_img_timer"].isActive() is True
+    assert _wait_until(
+        lambda: (
+            ctrl["active_live_cues"].get(1) is img3
+            and out_a._layer_pixmaps[1].opacity() > 0.7
+        ),
+        timeout_sec=0.6,
+    )
+
+    # Full LOOP wrap-around: img3 -> img1 again, and stays visible + timed
+    assert _wait_until(lambda: ctrl["active_live_cues"].get(1) is img1, timeout_sec=1.2)
+    assert 1 in ctrl["live_image_envelopes"]
+    assert ctrl["live_image_envelopes"][1]["cue"].cue_id == img1.cue_id
+    assert ctrl["live_img_timer"].isActive() is True
+    assert _wait_until(
+        lambda: (
+            ctrl["active_live_cues"].get(1) is img1
+            and out_a._layer_pixmaps[1].opacity() > 0.7
+        ),
+        timeout_sec=0.6,
+    )
+
+
+def test_countdown_start_clear_layers_and_fire_cue_order(qapp, tmp_path):
+    """End-to-end: armed countdown clears active layers -> fires start cue -> runs -> fires ZERO cue."""
+    from datetime import datetime
+
+    from engine.countdown_engine import CountdownConfig
+    from ui.countdown_dialog import CountdownController
+
+    output_win = OutputWindow()
+    output_win_b = OutputWindow()
+    main_win = MainWindow(output_window=output_win, secondary_output_window=output_win_b)
+    live_players = {layer: _FakeLivePlayer() for layer in (1, 2, 3, 4, 5, 6)}
+    device_mgr = _FakeDeviceManager("single")
+    remote_mgr = _FakeRemoteManager()
+    countdown_ctrl = CountdownController(main_win)
+    countdown_sfx = _FakeCountdownSfx()
+    sleep_inhibitor = _FakeSleepInhibitor()
+    scheduler = ShowScheduler(main_win)
+
+    controller = blindcue_main.wire_live_controller(
+        main_win=main_win,
+        output_win=output_win,
+        output_win_b=output_win_b,
+        live_players=live_players,
+        test_player=None,
+        device_mgr=device_mgr,
+        remote_mgr=remote_mgr,
+        countdown_ctrl=countdown_ctrl,
+        countdown_sfx=countdown_sfx,
+        scheduler=scheduler,
+        sleep_inhibitor=sleep_inhibitor,
+        app=None,
+        signal_timer=None,
+    )
+    try:
+        img_path = _make_png(tmp_path, "quote.png")
+        q1_img = Cue(
+            cue_id=201,
+            q_label="1.1",
+            name="Citazione Rock",
+            file_path=img_path,
+            media_type=MediaType.IMAGE,
+            layer=1,
+            hold_time=30.0,
+            fade_in=1.0,
+            fade_out=1.0,
+            follow_mode=FollowMode.AUTO_FOLLOW.value,
+        )
+        bg_audio = Cue(
+            cue_id=202,
+            q_label="BG",
+            name="Sottofondo Sala",
+            file_path=str(tmp_path / "bg.wav"),
+            media_type=MediaType.AUDIO,
+            layer=2,
+        )
+        q2_start = Cue(
+            cue_id=203,
+            q_label="Q2",
+            name="01 Loop 50s",
+            file_path=str(tmp_path / "loop50.mp4"),
+            media_type=MediaType.VIDEO,
+            layer=1,
+        )
+        q3_zero = Cue(
+            cue_id=204,
+            q_label="Q3",
+            name="02 Buon 2027",
+            file_path=str(tmp_path / "buon2027.mp4"),
+            media_type=MediaType.VIDEO,
+            layer=1,
+        )
+        main_win._cues = [q1_img, bg_audio, q2_start, q3_zero]
+        main_win._refresh_cue_list()
+
+        # Start pre-countdown content on Layer 1 (image) and Layer 2 (audio)
+        main_win.cue_fired.emit(q1_img)
+        main_win.cue_fired.emit(bg_audio)
+        assert controller["active_live_cues"][1] is q1_img
+        assert controller["active_live_cues"][2] is bg_audio
+        assert live_players[2].playing is True
+
+        # Arm countdown for 00:00:00 (auto-show 60s -> starts at 23:59:00)
+        cfg = CountdownConfig(
+            mode="clock",
+            target_time="00:00:00",
+            auto_show_sec=60,
+            clear_layers_on_start=True,
+            start_action="fire_cue",
+            start_cue_id=203,
+            zero_action="fire_cue",
+            zero_cue_id=204,
+        )
+        countdown_ctrl.arm_or_start(cfg, now=datetime(2026, 12, 31, 23, 55, 0))
+        assert countdown_ctrl.state() == "ARMED_WAITING"
+        # Nothing cleared or fired while waiting
+        assert controller["active_live_cues"][1] is q1_img
+        assert controller["active_live_cues"][2] is bg_audio
+
+        # At 23:59:00: clears active layers -> fires Q2 -> countdown stays RUNNING and visible
+        countdown_ctrl._on_tick(now=datetime(2026, 12, 31, 23, 59, 0))
+        assert countdown_ctrl.state() == "RUNNING"
+        assert output_win._countdown_item.isVisible() is True
+        assert live_players[2].fade_out_calls[-1][1] is True
+        assert live_players[2].playing is False
+        assert 2 not in controller["active_live_cues"]
+        assert 1 not in controller["live_image_envelopes"]
+        assert controller["active_live_cues"][1] is q2_start
+        assert live_players[1].playing is True
+        assert live_players[1].loaded_path == q2_start.file_path
+        assert q1_img.status == CueStatus.LOADED
+        assert bg_audio.status == CueStatus.LOADED
+        assert q2_start.status == CueStatus.LIVE
+
+        # At 00:00:00: countdown clears overlay and fires Q3
+        countdown_ctrl._on_tick(now=datetime(2027, 1, 1, 0, 0, 0))
+        assert countdown_ctrl.state() == "IDLE"
+        assert output_win._countdown_item.isVisible() is False
+        assert controller["active_live_cues"][1] is q3_zero
+        assert live_players[1].loaded_path == q3_zero.file_path
+        assert q3_zero.status == CueStatus.LIVE
+
+        # Also verify clear_layers_on_start=True with start_action="none" leaves clean stage + RUNNING timer
+        main_win.cue_fired.emit(bg_audio)
+        assert controller["active_live_cues"][2] is bg_audio
+        cfg_clear_only = CountdownConfig(
+            mode="duration",
+            duration_sec=30,
+            clear_layers_on_start=True,
+            start_action="none",
+        )
+        countdown_ctrl.arm_or_start(cfg_clear_only)
+        assert countdown_ctrl.state() == "RUNNING"
+        assert output_win._countdown_item.isVisible() is True
+        assert live_players[2].playing is False
+        assert 2 not in controller["active_live_cues"]
+        countdown_ctrl.stop(clear_overlay=True)
+    finally:
+        countdown_ctrl.stop(clear_overlay=False)
+        controller["perform_shutdown"](from_about_to_quit=True)
+        for obj in (main_win, output_win, output_win_b):
+            obj.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        QCoreApplication.processEvents()

@@ -58,6 +58,8 @@ class CountdownController(QObject):
     frame_ready = Signal(str, int, QImage)
     # (output_target, layer)
     overlay_cleared = Signal(str, int)
+    # (clear_layers_on_start, action "none"|"fire_cue"|"go_next", cue_id | None)
+    start_triggered = Signal(bool, str, object)
     # (action "none"|"fire_cue"|"go_next", cue_id | None)
     zero_triggered = Signal(str, object)
     # (state "IDLE"|"ARMED_WAITING"|"RUNNING"|"PAUSED"|"ZERO_MESSAGE", status_text)
@@ -79,6 +81,7 @@ class CountdownController(QObject):
         self._paused_remaining: float = 0.0
         self._paused_elapsed: float = 0.0
         self._total_sec: float = 60.0
+        self._start_fired: bool = False
         self._zero_fired: bool = False
         self._zero_msg_end_monotonic: float | None = None
         self._is_quick_test: bool = False
@@ -131,6 +134,7 @@ class CountdownController(QObject):
 
         self._active_target = self._cfg.output_target
         self._active_layer = self._cfg.layer
+        self._start_fired = False
         self._zero_fired = False
         self._is_quick_test = False
         self._zero_msg_end_monotonic = None
@@ -172,6 +176,7 @@ class CountdownController(QObject):
         self.stop(clear_overlay=True)
         self._active_target = self._cfg.output_target
         self._active_layer = self._cfg.layer
+        self._start_fired = False
         self._zero_fired = False
         self._is_quick_test = True
         self._last_tick_sec = None
@@ -245,14 +250,33 @@ class CountdownController(QObject):
         self._zero_msg_end_monotonic = None
         self._is_quick_test = False
         self._last_tick_sec = None
+        self._start_fired = False
         if clear_overlay and was_visible:
             self.overlay_cleared.emit(self._active_target, self._active_layer)
         self._emit_status("Disarmato")
 
     def emergency_stop(self) -> None:
-        """Immediate PANIC / Blackout stop: hides overlay and disarms zero trigger."""
+        """Immediate PANIC / Blackout stop: hides overlay and disarms start/zero triggers."""
+        self._start_fired = True
         self._zero_fired = True
         self.stop(clear_overlay=True)
+
+    def _fire_start_trigger_if_needed(self) -> None:
+        """Emit ``start_triggered`` at most once when the countdown actually starts running."""
+        if self._start_fired:
+            return
+        self._start_fired = True
+        clear_layers = bool(self._cfg.clear_layers_on_start)
+        action = self._cfg.start_action
+        cue_id = self._cfg.start_cue_id
+        if clear_layers or action != "none":
+            logger.info(
+                "[COUNTDOWN] START triggered -> clear_layers=%s action=%s cue_id=%s",
+                clear_layers,
+                action,
+                cue_id,
+            )
+            self.start_triggered.emit(clear_layers, action, cue_id)
 
     # ── Internals ─────────────────────────────────────────────────────
 
@@ -279,6 +303,7 @@ class CountdownController(QObject):
             return
 
         if self._cfg.mode == "stopwatch" and not self._is_quick_test and self._start_monotonic is not None:
+            self._fire_start_trigger_if_needed()
             elapsed = max(0.0, time.monotonic() - self._start_monotonic)
             sw_cfg = CountdownConfig.from_dict({**self._cfg.to_dict(), "climax_10s": False})
             img = render_countdown_image(
@@ -310,6 +335,8 @@ class CountdownController(QObject):
         if rem <= 0.0:
             self._handle_zero()
             return
+
+        self._fire_start_trigger_if_needed()
 
         want_interval = 33 if (self._cfg.climax_10s and rem <= 10.5) else 100
         if self._timer.interval() != want_interval:
@@ -724,8 +751,8 @@ class CountdownDialog(QDialog):
         l_sfx.addLayout(sfx_row2)
         left_lay.addWidget(c_sfx)
 
-        # Output & ZERO action card
-        c_zero, l_zero = self._card("4 · USCITA & EVENTO ALLO ZERO (00:00:00)")
+        # Output, START & ZERO action card
+        c_zero, l_zero = self._card("4 · USCITA, AVVIO TIMER & EVENTO ALLO ZERO")
         out_row = QHBoxLayout()
         out_row.addWidget(self._lbl("Schermo:"))
         self.combo_output = QComboBox()
@@ -740,6 +767,32 @@ class CountdownDialog(QDialog):
         self.combo_layer.setCurrentIndex(max(0, self.combo_layer.findData(cfg.layer)))
         out_row.addWidget(self.combo_layer)
         l_zero.addLayout(out_row)
+
+        self.chk_clear_layers_on_start = QCheckBox("Dissolvi e svuota tutti i layer attivi all'avvio")
+        self.chk_clear_layers_on_start.setStyleSheet("border: none; background: transparent; color: #cbd5e1;")
+        self.chk_clear_layers_on_start.setToolTip(
+            "Opzionale: quando il timer parte, dissolve in fade out tutti i layer attivi prima "
+            "di lanciare l'eventuale cue di avvio o mostrare il countdown su sfondo pulito."
+        )
+        self.chk_clear_layers_on_start.setChecked(cfg.clear_layers_on_start)
+        l_zero.addWidget(self.chk_clear_layers_on_start)
+
+        start_act_row = QHBoxLayout()
+        start_act_row.addWidget(self._lbl("All'avvio:"))
+        self.combo_start_action = QComboBox()
+        self.combo_start_action.addItem("Nessuna azione (solo timer)", "none")
+        self.combo_start_action.addItem("Lancia Cue / Gruppo specifico…", "fire_cue")
+        self.combo_start_action.addItem("Esegui GO (prossima in Standby)", "go_next")
+        self.combo_start_action.setCurrentIndex(max(0, self.combo_start_action.findData(cfg.start_action)))
+        start_act_row.addWidget(self.combo_start_action, 1)
+        l_zero.addLayout(start_act_row)
+
+        start_cue_row = QHBoxLayout()
+        start_cue_row.addWidget(self._lbl("Cue di avvio:"))
+        self.combo_start_cue = QComboBox()
+        self.combo_start_cue.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        start_cue_row.addWidget(self.combo_start_cue, 1)
+        l_zero.addLayout(start_cue_row)
 
         act_row = QHBoxLayout()
         act_row.addWidget(self._lbl("Allo ZERO:"))
@@ -947,7 +1000,11 @@ class CountdownDialog(QDialog):
             self.spin_sound_vol.valueChanged,
             self.combo_output.currentIndexChanged,
             self.combo_layer.currentIndexChanged,
+            self.chk_clear_layers_on_start.toggled,
+            self.combo_start_action.currentIndexChanged,
+            self.combo_start_cue.currentIndexChanged,
             self.combo_zero_action.currentIndexChanged,
+            self.combo_zero_cue.currentIndexChanged,
             self.chk_preview_climax.toggled,
         ):
             sig.connect(self._on_ui_changed)
@@ -971,26 +1028,32 @@ class CountdownDialog(QDialog):
         self.spin_dur_sec.setEnabled(is_dur)
         self.btn_pause.setEnabled(is_dur or is_sw)
         self.btn_plus30.setEnabled(is_dur)
+        self.combo_start_cue.setEnabled(self.combo_start_action.currentData() == "fire_cue")
         self.combo_zero_cue.setEnabled(self.combo_zero_action.currentData() == "fire_cue")
 
-    def refresh_cue_catalog(self) -> None:
-        """Reload available cues/groups into the ZERO-action combo preserving selection."""
-        cur_id = self.combo_zero_cue.currentData()
+    def _populate_cue_combo(self, combo: QComboBox, fallback_id: int | None, cues: list[Any]) -> None:
+        cur_id = combo.currentData()
         if cur_id is None:
-            cur_id = self._ctrl.config().zero_cue_id
-        self.combo_zero_cue.blockSignals(True)
-        self.combo_zero_cue.clear()
-        self.combo_zero_cue.addItem("— Seleziona una Cue o un Gruppo —", None)
-        cues = self._cue_catalog_provider() or []
+            cur_id = fallback_id
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("— Seleziona una Cue o un Gruppo —", None)
         for idx, c in enumerate(cues):
             q = f"[{c.q_label}] " if getattr(c, "q_label", "") else ""
             mtype = getattr(getattr(c, "media_type", None), "value", "")
-            self.combo_zero_cue.addItem(f"#{idx + 1} {q}{c.name} ({mtype})", c.cue_id)
+            combo.addItem(f"#{idx + 1} {q}{c.name} ({mtype})", c.cue_id)
         if cur_id is not None:
-            found = self.combo_zero_cue.findData(cur_id)
+            found = combo.findData(cur_id)
             if found >= 0:
-                self.combo_zero_cue.setCurrentIndex(found)
-        self.combo_zero_cue.blockSignals(False)
+                combo.setCurrentIndex(found)
+        combo.blockSignals(False)
+
+    def refresh_cue_catalog(self) -> None:
+        """Reload available cues/groups into the START and ZERO action combos preserving selection."""
+        cues = self._cue_catalog_provider() or []
+        cfg = self._ctrl.config()
+        self._populate_cue_combo(self.combo_start_cue, cfg.start_cue_id, cues)
+        self._populate_cue_combo(self.combo_zero_cue, cfg.zero_cue_id, cues)
 
     def current_config(self) -> CountdownConfig:
         t = self.time_target.time()
@@ -1014,6 +1077,9 @@ class CountdownDialog(QDialog):
             layer=int(self.combo_layer.currentData() or 3),
             zero_action=str(self.combo_zero_action.currentData() or "none"),
             zero_cue_id=self.combo_zero_cue.currentData(),
+            start_action=str(self.combo_start_action.currentData() or "none"),
+            start_cue_id=self.combo_start_cue.currentData(),
+            clear_layers_on_start=self.chk_clear_layers_on_start.isChecked(),
             zero_message=self.edit_zero_msg.text().strip(),
             zero_message_sec=float(self.spin_zero_msg_sec.value()),
             tick_sound=str(self.combo_tick_sound.currentData() or "none"),
