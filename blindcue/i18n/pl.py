@@ -2314,4 +2314,32 @@ T: dict[str, str] = {
         'Wykonaj GO (następne w Standby)',
     '— Seleziona una Cue o un Gruppo —':
         '— Wybierz Cue lub Grupę —',
+    'MONITOR USCITE LIVE':
+        'PODGLĄD WYJŚĆ LIVE',
+    'L3 Sopra · L2 Principale · L1 Sfondo':
+        'L3 Góra · L2 Główna · L1 Tło',
+    'CONTROLLO SCENA':
+        'STEROWANIE SCENĄ',
+    'SPAZIO = GO':
+        'SPACJA = GO',
+    'USCITA LIVE':
+        'WYJŚCIE LIVE',
+    'PROIETTORE A':
+        'PROJEKTOR A',
+    'PROIETTORE B':
+        'PROJEKTOR B',
+    'PROIETTORE B — secondo schermo indipendente':
+        'PROJEKTOR B — drugi niezależny ekran',
+    'Overlay — vuoto':
+        'Nakładka — pusta',
+    'Principale — vuoto':
+        'Główna — pusta',
+    'Sfondo — vuoto':
+        'Tło — puste',
+    'Fade':
+        'Wygaś',
+    '🔒\nBLOCCO\nLAYER\n(1,2s)':
+        '🔒\nBLOKADA\nWARSTW\n(1,2s)',
+    '🔓\nLAYER\nATTIVI\n(Click)':
+        '🔓\nWARSTWY\nAKTYWNE\n(Klik)',
 }

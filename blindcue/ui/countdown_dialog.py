@@ -895,7 +895,7 @@ class CountdownDialog(QDialog):
             "<b>appare da solo sullo schermo</b> ai secondi impostati in <i>Appare prima di</i>, "
             "poi allo ZERO avvia subito la Cue/Gruppo scelta.<br>"
             "• <b>Conto alla rovescia</b>: parte subito per i min/sec impostati (con <b>Pausa</b> e <b>+30 s</b>).<br>"
-            "• <b>Cronometro</b>: conta in avanti da <code>00:00</code> (solo visivo, con <b>Pausa</b> e <b>Ferma</b>).<br>"
+            "• <b>Cronometro</b>: conta in avanti da <code>00:00</code> (con <b>Pausa</b>, <b>Ferma</b> e azioni opzionali all'avvio).<br>"
             "• <b>Sicurezza Live</b>: <b>PANIC (Esc ×2)</b> e <b>Blackout</b> fermano e disarmano subito il timer."
         )
         guide_lbl.setWordWrap(True)

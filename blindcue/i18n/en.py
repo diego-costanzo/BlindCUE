@@ -2096,4 +2096,32 @@ T: dict[str, str] = {
         'Trigger GO (next in Standby)',
     '— Seleziona una Cue o un Gruppo —':
         '— Select a Cue or Group —',
+    'MONITOR USCITE LIVE':
+        'LIVE OUTPUTS MONITOR',
+    'L3 Sopra · L2 Principale · L1 Sfondo':
+        'L3 Top · L2 Main · L1 Background',
+    'CONTROLLO SCENA':
+        'STAGE TRANSPORT',
+    'SPAZIO = GO':
+        'SPACE = GO',
+    'USCITA LIVE':
+        'LIVE OUTPUT',
+    'PROIETTORE A':
+        'PROJECTOR A',
+    'PROIETTORE B':
+        'PROJECTOR B',
+    'PROIETTORE B — secondo schermo indipendente':
+        'PROJECTOR B — second independent display',
+    'Overlay — vuoto':
+        'Overlay — empty',
+    'Principale — vuoto':
+        'Main — empty',
+    'Sfondo — vuoto':
+        'Background — empty',
+    'Fade':
+        'Fade',
+    '🔒\nBLOCCO\nLAYER\n(1,2s)':
+        '🔒\nLAYER\nLOCK\n(1.2s)',
+    '🔓\nLAYER\nATTIVI\n(Click)':
+        '🔓\nLAYERS\nLIVE\n(Click)',
 }

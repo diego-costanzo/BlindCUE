@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -183,6 +183,7 @@ class QmlOutputWindow(QQuickView):
         self._surface_mask_cache: OrderedDict[tuple[Any, ...], QImage] = OrderedDict()
         self._image_prewarm_pool = QThreadPool(self)
         self._image_prewarm_pool.setMaxThreadCount(1)
+        self._prewarm_queue: deque[tuple[int, tuple[str, int, int, int], str, int]] = deque()
         self._prewarm_inflight: set[tuple[str, int, int, int]] = set()
         self._active_prewarm_workers: set[_ImagePrewarmRunnable] = set()
         self._prewarm_gen: int = 0
@@ -1171,6 +1172,26 @@ class QmlOutputWindow(QQuickView):
         while len(self._image_cache) > 16:
             self._image_cache.popitem(last=False)
 
+    def _pump_prewarm_queue(self) -> None:
+        """Start at most one background image decode at a time so clear() never leaks runnables."""
+        if self._active_prewarm_workers:
+            return
+        while self._prewarm_queue:
+            gen, img_key, file_path, max_edge = self._prewarm_queue.popleft()
+            if gen != self._prewarm_gen:
+                continue
+            if img_key in self._image_cache:
+                self._prewarm_inflight.discard(img_key)
+                continue
+            worker = _ImagePrewarmRunnable(gen, img_key, file_path, max_edge)
+            worker.signals.ready.connect(
+                self._on_image_prewarmed,
+                Qt.ConnectionType.QueuedConnection,
+            )
+            self._active_prewarm_workers.add(worker)
+            self._image_prewarm_pool.start(worker)
+            return
+
     def _on_image_prewarmed(
         self,
         gen: int,
@@ -1179,11 +1200,12 @@ class QmlOutputWindow(QQuickView):
         worker: _ImagePrewarmRunnable,
     ) -> None:
         self._active_prewarm_workers.discard(worker)
-        self._prewarm_inflight.discard(img_key)
-        if gen != self._prewarm_gen or not isinstance(img, QImage) or img.isNull():
-            return
-        self._store_cached_image(img_key, img)
-        logger.debug("[OUTPUT-QML] Pre-warmed image cache: %s (edge=%d)", img_key[0], img_key[3])
+        if gen == self._prewarm_gen:
+            self._prewarm_inflight.discard(img_key)
+            if isinstance(img, QImage) and not img.isNull():
+                self._store_cached_image(img_key, img)
+                logger.debug("[OUTPUT-QML] Pre-warmed image cache: %s (edge=%d)", img_key[0], img_key[3])
+        self._pump_prewarm_queue()
 
     def prewarm_image(
         self,
@@ -1207,18 +1229,14 @@ class QmlOutputWindow(QQuickView):
         if img_key in self._image_cache or img_key in self._prewarm_inflight:
             return False
         self._prewarm_inflight.add(img_key)
-        worker = _ImagePrewarmRunnable(self._prewarm_gen, img_key, file_path, max_edge)
-        worker.signals.ready.connect(
-            self._on_image_prewarmed,
-            Qt.ConnectionType.QueuedConnection,
-        )
-        self._active_prewarm_workers.add(worker)
-        self._image_prewarm_pool.start(worker)
+        self._prewarm_queue.append((self._prewarm_gen, img_key, file_path, max_edge))
+        self._pump_prewarm_queue()
         return True
 
     def clear_media_caches(self) -> None:
         """Drop decoded stage images and surface masks when switching to another show."""
         self._prewarm_gen += 1
+        self._prewarm_queue.clear()
         self._image_prewarm_pool.clear()
         self._prewarm_inflight.clear()
         self._image_cache.clear()
@@ -2145,6 +2163,8 @@ class QmlOutputWindow(QQuickView):
         """Toggle fullscreen mode on the current screen."""
         target = self.current_target_screen()
         if self.isFullScreen():
+            if self.isVisible():
+                self.hide()
             self.setFlags(simulated_monitor_flags(always_on_top=self._simulated_on_top))
             self._bind_to_screen(target)
             self._sync_transient_parent()
@@ -2152,12 +2172,18 @@ class QmlOutputWindow(QQuickView):
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
             self.showNormal()
         else:
+            if self.isVisible():
+                self.hide()
+            if self.transientParent() is not None:
+                self.setTransientParent(None)
             self.setFlags(
                 Qt.WindowType.FramelessWindowHint
                 | Qt.WindowType.WindowStaysOnTopHint
                 | Qt.WindowType.Window
             )
             self._bind_to_screen(target)
+            if self.transientParent() is not None:
+                self.setTransientParent(None)
             self.setTitle("BlindCue – Live Output")
             self.setCursor(QCursor(Qt.CursorShape.BlankCursor))
             if target is not None:
@@ -2203,10 +2229,12 @@ class QmlOutputWindow(QQuickView):
             self._clear_video_sinks(layer)
 
         self._prewarm_gen += 1
+        self._prewarm_queue.clear()
         self._image_prewarm_pool.clear()
-        self._image_prewarm_pool.waitForDone(1000)
+        drained = self._image_prewarm_pool.waitForDone(1500)
         self._prewarm_inflight.clear()
-        self._active_prewarm_workers.clear()
+        if drained:
+            self._active_prewarm_workers.clear()
         self._image_layouts.clear()
         self._video_layouts.clear()
         self._image_cache.clear()

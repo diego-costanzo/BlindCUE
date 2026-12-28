@@ -1199,3 +1199,82 @@ def test_countdown_start_clear_layers_and_fire_cue_order(qapp, tmp_path):
             obj.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         QCoreApplication.processEvents()
+
+
+def test_show_reset_disarms_armed_countdown_and_output_image_stops_video_fade(qapp, tmp_path):
+    """Switching shows disarms any active/armed countdown; show_image cancels stale video fade timers."""
+    from datetime import datetime
+
+    from engine.countdown_engine import CountdownConfig
+    from ui.countdown_dialog import CountdownController
+
+    output_win = OutputWindow()
+    output_win_b = OutputWindow()
+    main_win = MainWindow(output_window=output_win, secondary_output_window=output_win_b)
+    live_players = {layer: _FakeLivePlayer() for layer in (1, 2, 3, 4, 5, 6)}
+    device_mgr = _FakeDeviceManager("single")
+    remote_mgr = _FakeRemoteManager()
+    countdown_ctrl = CountdownController(main_win)
+    countdown_sfx = _FakeCountdownSfx()
+    sleep_inhibitor = _FakeSleepInhibitor()
+    scheduler = ShowScheduler(main_win)
+
+    controller = blindcue_main.wire_live_controller(
+        main_win=main_win,
+        output_win=output_win,
+        output_win_b=output_win_b,
+        live_players=live_players,
+        test_player=None,
+        device_mgr=device_mgr,
+        remote_mgr=remote_mgr,
+        countdown_ctrl=countdown_ctrl,
+        countdown_sfx=countdown_sfx,
+        scheduler=scheduler,
+        sleep_inhibitor=sleep_inhibitor,
+        app=None,
+        signal_timer=None,
+    )
+    try:
+        # 1. Arm a clock countdown while NO cue is LIVE, then trigger show_reset_requested (New/Open Show)
+        cfg = CountdownConfig(
+            mode="clock",
+            target_time="00:00:00",
+            auto_show_sec=60,
+            start_action="fire_cue",
+            start_cue_id=1,
+            zero_action="fire_cue",
+            zero_cue_id=2,
+        )
+        countdown_ctrl.arm_or_start(cfg, now=datetime(2026, 12, 31, 23, 55, 0))
+        assert countdown_ctrl.state() == "ARMED_WAITING"
+
+        main_win.show_reset_requested.emit()
+        assert countdown_ctrl.state() == "IDLE"
+        assert countdown_ctrl.is_active() is False
+
+        # 2. OutputWindow.show_image() replacing a fading video on the same layer stops _video_fade_timers
+        img_path = _make_png(tmp_path, "replace_video.png")
+        output_win.show_video_widget(layer=2)
+        output_win.fade_out_video(duration_sec=2.0, layer=2)
+        assert 2 in output_win._video_fade_timers
+        output_win.show_image(layer=2, file_path=img_path)
+        assert 2 not in output_win._video_fade_timers
+
+        # 3. _execute_fade_all tolerates None entries in output_windows
+        blindcue_main._execute_fade_all(
+            0.2,
+            countdown_ctrl=None,
+            scheduler=scheduler,
+            output_windows=(output_win, None),
+            paused_layers_by_global=set(),
+            main_win=main_win,
+            active_live_cues={},
+            clear_layer_fn=lambda _l, fade_override=None: None,
+        )
+    finally:
+        countdown_ctrl.stop(clear_overlay=False)
+        controller["perform_shutdown"](from_about_to_quit=True)
+        for obj in (main_win, output_win, output_win_b):
+            obj.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        QCoreApplication.processEvents()

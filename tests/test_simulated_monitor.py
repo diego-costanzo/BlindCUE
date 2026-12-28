@@ -278,7 +278,17 @@ def test_black_tappo_backend_parity_fallback_and_reset(qapp, monkeypatch, tmp_pa
         else:
             assert win._bridge.layer0Visible is False
 
-        # Reset returns cleanly to the default calibration grid + logo
+        # Switch from pure black Tappo to a custom Tappo image: must become visible again
+        custom_tappo = _save_png(tmp_path / "custom_tappo.png", QColor(30, 90, 180, 255))
+        assert win.set_layer0_image(custom_tappo) is True
+        assert win.get_layer0_path() == custom_tappo
+        if backend == "raster":
+            assert win._logo_item is not None and win._logo_item.isVisible() is True
+        else:
+            assert win._bridge.layer0Visible is True
+
+        # Switch back to pure black Tappo, then reset to default calibration grid + logo
+        assert win.set_layer0_image(BLACK_TAPPO_TOKEN) is True
         win.reset_layer0_default()
         assert is_default_tappo_path(win.get_layer0_path()) is True
         if backend == "raster":
@@ -340,3 +350,58 @@ def test_black_tappo_mainwindow_button_preview_and_project_persistence(qapp, tmp
         mw.deleteLater()
         output.deleteLater()
         _pump(0.03)
+
+
+def test_toggle_fullscreen_clears_and_restores_simulated_transient_parent(qapp):
+    from PySide6.QtWidgets import QMainWindow
+    from ui.output_qml.qml_output_window import QmlOutputWindow
+
+    mw = QMainWindow()
+    mw.show()
+    _pump(0.02)
+    qw = QmlOutputWindow()
+    try:
+        qw.set_director_window(mw)
+        qw.configure_screen(qapp.primaryScreen(), is_external=False)
+        assert qw.set_simulated_always_on_top(True) is True
+        assert qw.transientParent() is mw.windowHandle()
+
+        # Entering fullscreen must detach transientParent so compositors treat it as true fullscreen
+        qw.toggle_fullscreen()
+        _pump(0.02)
+        assert qw.transientParent() is None
+
+        # Leaving fullscreen must restore transientParent when still pinned
+        qw.toggle_fullscreen()
+        _pump(0.02)
+        assert qw.transientParent() is mw.windowHandle()
+    finally:
+        qw.force_close()
+        mw.close()
+        qw.deleteLater()
+        mw.deleteLater()
+        _pump(0.02)
+
+
+def test_dual_projector_live_ui_i18n_entries_present():
+    from i18n import en, pl
+
+    required = (
+        "MONITOR USCITE LIVE",
+        "L3 Sopra · L2 Principale · L1 Sfondo",
+        "CONTROLLO SCENA",
+        "SPAZIO = GO",
+        "USCITA LIVE",
+        "PROIETTORE A",
+        "PROIETTORE B",
+        "PROIETTORE B — secondo schermo indipendente",
+        "Overlay — vuoto",
+        "Principale — vuoto",
+        "Sfondo — vuoto",
+        "Fade",
+        "🔒\nBLOCCO\nLAYER\n(1,2s)",
+        "🔓\nLAYER\nATTIVI\n(Click)",
+    )
+    for key in required:
+        assert en.T.get(key), f"Missing EN translation for {key!r}"
+        assert pl.T.get(key), f"Missing PL translation for {key!r}"

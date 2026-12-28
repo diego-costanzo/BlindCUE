@@ -608,3 +608,109 @@ def test_live_player_loop_fade_emits_debug_log(qapp, tmp_path, caplog):
     assert any("[LIVE] loop_fade start:" in m for m in msgs)
     assert any("[LIVE] loop_fade complete:" in m for m in msgs)
     lp.release_media()
+
+
+def test_qml_prewarm_clear_media_caches_zero_worker_leak_and_raster_parity(qapp, tmp_path):
+    """clear_media_caches() never leaks queued workers, guards stale inflight keys, and exists on OutputWindow."""
+    from PySide6.QtGui import QColor, QImage
+    from ui.output_qml.qml_output_window import QmlOutputWindow
+    from ui.output_window import OutputWindow
+
+    img_path = tmp_path / "burst_photo.png"
+    src = QImage(320, 180, QImage.Format.Format_RGBA8888)
+    src.fill(QColor(80, 160, 220))
+    assert src.save(str(img_path))
+
+    qwin = QmlOutputWindow()
+    owin = OutputWindow()
+    try:
+        for sc in (1.0, 1.5, 2.0, 2.5, 3.0):
+            qwin.prewarm_image(str(img_path), scale=sc)
+        qwin.clear_media_caches()
+        assert len(qwin._prewarm_queue) == 0
+        assert len(qwin._prewarm_inflight) == 0
+
+        # Queue a new prewarm immediately after reset while any old worker drains:
+        # stale completion must NOT discard the new generation's inflight key.
+        assert qwin.prewarm_image(str(img_path), scale=1.0) is True
+        qwin._image_prewarm_pool.waitForDone(3000)
+        qapp.processEvents()
+        # Drain any follow-up pumped item from the single-worker queue
+        qwin._image_prewarm_pool.waitForDone(3000)
+        qapp.processEvents()
+        assert len(qwin._active_prewarm_workers) == 0
+        assert len(qwin._prewarm_inflight) == 0
+        assert len(qwin._image_cache) == 1
+
+        # OutputWindow (raster backend) exposes matching clear_media_caches()
+        owin.show_image(1, str(img_path))
+        assert len(owin._image_pixmap_cache) >= 1
+        owin.clear_media_caches()
+        assert len(owin._image_pixmap_cache) == 0
+        assert len(owin._surface_mask_cache) == 0
+    finally:
+        qwin.force_close()
+        owin.force_close()
+
+
+def test_standby_warm_sync_retriggers_on_crop_and_group_child_change(tmp_path):
+    """Editing crop on a standby image or a group's image child triggers a fresh pre-warm."""
+    from main import create_standby_warm_sync
+    from models.cue import Cue, GroupMode, MediaType
+
+    img1 = tmp_path / "crop_a.png"
+    img1.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    single = Cue(
+        cue_id=30,
+        name="Croppable",
+        file_path=str(img1),
+        media_type=MediaType.IMAGE,
+        layer=1,
+        scale=1.0,
+        crop={"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0},
+    )
+    grp = Cue(
+        cue_id=31,
+        name="Group",
+        file_path="",
+        media_type=MediaType.GROUP,
+        group_mode=GroupMode.SIMULTANEOUS.value,
+    )
+    child = Cue(
+        cue_id=32,
+        name="Child Img",
+        file_path=str(img1),
+        media_type=MediaType.IMAGE,
+        layer=2,
+        parent_id=31,
+        scale=1.0,
+        crop={"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0},
+    )
+    cues = [single, grp, child]
+    target_idx = [0]
+    warmed: list[tuple[int, float, float]] = []
+
+    sync = create_standby_warm_sync(
+        cues_fn=lambda: cues,
+        go_target_index_fn=lambda: target_idx[0],
+        active_live_cues={},
+        live_players={},
+        effective_layer_fn=lambda c: c.layer,
+        waiting_layers_fn=set,
+        fading_layers_set=set(),
+        image_warm_fn=lambda c: warmed.append((c.cue_id, c.scale, c.crop["w"])),
+    )
+
+    sync()
+    assert warmed == [(30, 1.0, 1.0)]
+    single.crop = {"x": 0.25, "y": 0.25, "w": 0.5, "h": 0.5}
+    sync()
+    assert warmed == [(30, 1.0, 1.0), (30, 1.0, 0.5)]
+
+    target_idx[0] = 1
+    sync()
+    assert warmed[-1] == (32, 1.0, 1.0)
+    child.scale = 1.6
+    sync()
+    assert warmed[-1] == (32, 1.6, 1.0)

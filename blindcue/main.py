@@ -281,6 +281,21 @@ def resolve_standby_warm_target(
     return target_layer, cand
 
 
+def _crop_key(crop: object) -> tuple[float, float, float, float] | None:
+    """Return a hashable, I/O-free fingerprint of a cue's normalised crop dict."""
+    if not isinstance(crop, dict):
+        return None
+    try:
+        return (
+            round(float(crop.get("x", 0.0)), 4),
+            round(float(crop.get("y", 0.0)), 4),
+            round(float(crop.get("w", 1.0)), 4),
+            round(float(crop.get("h", 1.0)), 4),
+        )
+    except (TypeError, ValueError):
+        return None
+
+
 def _upcoming_image_cues(cues: list[Cue], go_target_index: int) -> list[Cue]:
     """Return upcoming IMAGE cues at *go_target_index* (direct or inside a group) for pre-warm."""
     if not cues or not (0 <= go_target_index < len(cues)):
@@ -325,6 +340,24 @@ def create_standby_warm_sync(
             idx = go_target_index_fn() if cues else -1
             waiting_set = waiting_layers_fn()
             cand = cues[idx] if (cues and 0 <= idx < len(cues)) else None
+            group_img_key: tuple = ()
+            if cand is not None and cand.media_type == MediaType.GROUP:
+                kids = ShowEngine.children_of(cues, cand.cue_id)
+                img_kids = (
+                    [k for k in kids if k.media_type == MediaType.IMAGE][:6]
+                    if cand.group_mode == GroupMode.SIMULTANEOUS.value
+                    else (kids[:1] if kids and kids[0].media_type == MediaType.IMAGE else [])
+                )
+                group_img_key = tuple(
+                    (
+                        k.cue_id,
+                        k.file_path,
+                        int(effective_layer_fn(k)),
+                        float(getattr(k, "scale", 1.0)),
+                        _crop_key(getattr(k, "crop", None)),
+                    )
+                    for k in img_kids
+                )
             cand_key = (
                 (
                     cand.cue_id,
@@ -335,6 +368,8 @@ def create_standby_warm_sync(
                     bool(getattr(cand, "text_spec", None)),
                     int(effective_layer_fn(cand)),
                     float(getattr(cand, "scale", 1.0)),
+                    _crop_key(getattr(cand, "crop", None)),
+                    group_img_key,
                 )
                 if cand is not None
                 else None
@@ -510,7 +545,8 @@ def _execute_fade_all(
     scheduler.cancel_all()
     scheduler.set_paused(False)
     for out in output_windows:
-        out.set_master_fades_paused(False)
+        if out is not None:
+            out.set_master_fades_paused(False)
     paused_layers_by_global.clear()
     main_win.set_global_paused(False, silent=True)
     for layer in list(active_live_cues):
@@ -1958,8 +1994,10 @@ def wire_live_controller(
             logger.error("[MAIN] Error executing Fade All: %s", exc)
 
     def _on_show_reset_requested() -> None:
-        """Release FFmpeg decoders and stage image caches when switching shows."""
+        """Stop any armed countdown and release FFmpeg decoders and stage caches when switching shows."""
         try:
+            if countdown_ctrl is not None and countdown_ctrl.is_active():
+                countdown_ctrl.emergency_stop()
             for lp in live_players.values():
                 if hasattr(lp, "release_media"):
                     lp.release_media()

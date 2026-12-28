@@ -467,6 +467,7 @@ class OutputWindow(QWidget):
             self._logo_item.setPixmap(pix)
 
         self._fit_layer0()
+        self._update_tappo_visibility()
         logger.info("[OUTPUT] Updated Layer 0 (Tappo) image to: %s", target_path)
         return True
 
@@ -722,8 +723,17 @@ class OutputWindow(QWidget):
             )
 
         self._stop_timer_entry(self._layer_fade_timers, target_layer)
+        self._stop_timer_entry(self._video_fade_timers, target_layer)
+        self._stop_deck_swap(target_layer)
+        self._video_layouts.pop(target_layer, None)
+        self._active_video_deck[target_layer] = 0
         if target_layer in self._video_containers and self._video_containers[target_layer].isVisible():
             self._video_containers[target_layer].hide()
+        if target_layer in self._video_items:
+            self._video_items[target_layer].setOpacity(1.0)
+        if target_layer in self._secondary_video_items:
+            self._secondary_video_items[target_layer].hide()
+            self._secondary_video_items[target_layer].setOpacity(1.0)
 
         item = self._layer_pixmaps.get(target_layer)
         if item is None:
@@ -740,6 +750,12 @@ class OutputWindow(QWidget):
         img_container.show()
 
         self._update_tappo_visibility()
+
+    def clear_media_caches(self) -> None:
+        """Drop decoded stage pixmaps and surface masks when switching to another show."""
+        self._image_pixmap_cache.clear()
+        self._surface_mask_cache.clear()
+        logger.debug("[OUTPUT] Cleared image and surface mask caches")
 
     def _load_cached_image_pixmap(self, file_path: str, max_edge: int) -> QPixmap:
         """Load *file_path* scaled to *max_edge* using the bounded 16-entry LRU cache."""
@@ -2040,12 +2056,18 @@ class OutputWindow(QWidget):
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
             self.showNormal()
         else:
+            wh = self.windowHandle()
+            if wh is not None and shiboken6.isValid(wh) and wh.transientParent() is not None:
+                wh.setTransientParent(None)
             self.setWindowFlags(
                 Qt.WindowType.FramelessWindowHint
                 | Qt.WindowType.WindowStaysOnTopHint
                 | Qt.WindowType.Window
             )
             self._bind_to_screen(target)
+            wh = self.windowHandle()
+            if wh is not None and shiboken6.isValid(wh) and wh.transientParent() is not None:
+                wh.setTransientParent(None)
             self.setWindowTitle("BlindCue – Live Output")
             self.setCursor(QCursor(Qt.CursorShape.BlankCursor))
             if target is not None:
