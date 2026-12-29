@@ -617,7 +617,7 @@ PYEOF
         log_error "Librerie OpenGL/EGL di sistema non trovate (libGL / libEGL): QtQuick/QML non può funzionare."
         exit 1
     fi
-    if ( cd "${APP_DIR}/blindcue" && QT_QPA_PLATFORM=offscreen "$VENV_PY" - << 'PYEOF'
+    if ( cd "${APP_DIR}/blindcue" && QT_QPA_PLATFORM=offscreen QSG_RHI_BACKEND=software "$VENV_PY" - << 'PYEOF'
 import sys
 sys.path.insert(0, ".")
 from PySide6.QtCore import QLibraryInfo
@@ -653,7 +653,9 @@ from PySide6.QtWidgets import QApplication
 app = QApplication(sys.argv)
 import PySide6.QtQml                  # noqa: F401
 import PySide6.QtQuick                # noqa: F401
+import pythonosc                      # noqa: F401
 import engine.audio_analyzer          # noqa: F401
+import engine.live_state              # noqa: F401
 import engine.player_live             # noqa: F401
 import engine.player_test             # noqa: F401
 import models.project_manager         # noqa: F401

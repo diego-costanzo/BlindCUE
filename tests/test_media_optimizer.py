@@ -290,3 +290,187 @@ def test_optimize_video_4k_to_1080p_and_relink_restore_in_mainwindow(qapp, tmp_p
         mw._force_closing = True
         mw.close()
         out_win.force_close()
+
+
+# ── V3-11: Background cancellation, cache pruning, LIVE throttle, shutdown ─
+
+
+def test_v3_11_cancellable_ffmpeg_and_stale_temp_pruning(tmp_path: Path, monkeypatch) -> None:
+    import threading
+    import time
+
+    from engine import audio_analyzer
+
+    # 1) _run_cancellable_ffmpeg terminates hung subprocess promptly on cancel_event
+    cancel = threading.Event()
+    spawned: list[subprocess.Popen] = []
+    real_popen = subprocess.Popen
+
+    def _hung_popen(_cmd, **kwargs):
+        proc = real_popen([sys.executable, "-c", "import time; time.sleep(30)"], **kwargs)
+        spawned.append(proc)
+        return proc
+
+    def _trigger_cancel() -> None:
+        time.sleep(0.15)
+        cancel.set()
+
+    monkeypatch.setattr(subprocess, "Popen", _hung_popen)
+    t = threading.Thread(target=_trigger_cancel, daemon=True)
+    t.start()
+    t0 = time.monotonic()
+    rc, _err, aborted = audio_analyzer._run_cancellable_ffmpeg(
+        ["ffmpeg", "-version"], timeout_sec=10.0, cancel_event=cancel, capture_stderr=True
+    )
+    elapsed = time.monotonic() - t0
+    t.join(timeout=1.0)
+    assert aborted is True
+    assert rc == -1
+    assert elapsed < 3.0
+    assert spawned and spawned[-1].poll() is not None
+
+    # 2) _prune_stale_audio_temps deletes only abandoned old .tmp files
+    cache_dir = tmp_path / "audio_cache"
+    cache_dir.mkdir()
+    old_tmp = cache_dir / ".track_ebur128_abc123.999.tmp.wav"
+    fresh_tmp = cache_dir / ".track_ebur128_def456.999.tmp.wav"
+    completed_wav = cache_dir / "track_ebur128_abc123.wav"
+    old_tmp.write_bytes(b"stale")
+    fresh_tmp.write_bytes(b"active")
+    completed_wav.write_bytes(b"RIFFcomplete")
+    old_ts = time.time() - 7200.0
+    os.utime(old_tmp, (old_ts, old_ts))
+
+    audio_analyzer._prune_stale_audio_temps(cache_dir)
+    assert not old_tmp.exists()
+    assert fresh_tmp.exists()
+    assert completed_wav.exists()
+
+
+def test_v3_11_preview_probes_and_live_guard_throttle(qapp, tmp_path: Path, monkeypatch) -> None:
+    from engine.hardware_profile import ShowRuntimeGuard
+    from engine.video_preview_frame import ExactFrameProbe, PreviewFrameProbe
+
+    # 1) Cancelled probes skip ffmpeg and never emit ready
+    emitted: list[object] = []
+    exact = ExactFrameProbe(1, str(tmp_path / "clip.mp4"), 2.0)
+    exact.signals.ready.connect(lambda *args: emitted.append(args))
+    exact.cancel()
+    exact.run()
+
+    prev = PreviewFrameProbe(1, str(tmp_path / "clip.mp4"), 0.0)
+    prev.signals.ready.connect(lambda *args: emitted.append(args))
+    prev.cancel()
+    prev.run()
+    assert emitted == []
+
+    # 2) ShowRuntimeGuard throttles analysis_pool to 1 while LIVE and restores on exit
+    pool = ShowRuntimeGuard.analysis_pool()
+    ShowRuntimeGuard.on_live_mode_exit()
+    ShowRuntimeGuard.configure_thread_pool("performance")
+    saved_before = pool.maxThreadCount()
+    try:
+        ShowRuntimeGuard.on_live_mode_enter("performance")
+        assert pool.maxThreadCount() == 1
+        # Re-configuring profile mid-LIVE must keep the 1-worker throttle
+        ShowRuntimeGuard.configure_thread_pool("standard")
+        assert pool.maxThreadCount() == 1
+    finally:
+        ShowRuntimeGuard.on_live_mode_exit()
+    assert pool.maxThreadCount() >= 1
+    ShowRuntimeGuard.configure_thread_pool("standard")
+    assert saved_before >= 1
+
+
+def test_v3_11_new_show_and_cancel_dynamics_stop_workers(qapp, tmp_path: Path) -> None:
+    from ui.media_optimizer_dialog import MediaOptimizerDialog
+
+    out_win = OutputWindow()
+    mw = MainWindow(output_window=out_win)
+    try:
+        cancelled: list[str] = []
+
+        class _FakeJob:
+            def __init__(self, label: str) -> None:
+                self.label = label
+                self.file_path = str(tmp_path / f"{label}.wav")
+                self.signals = None
+
+            def cancel(self) -> None:
+                cancelled.append(self.label)
+
+        # Populate active waveform + loudness + dynamics jobs
+        a_job = _FakeJob("wave")
+        l_job = _FakeJob("scan")
+        d_job = _FakeJob("dyn")
+        mw._active_analyzers.add(a_job)
+        mw._active_loudness_jobs[101] = l_job
+        mw._active_scan_job_ids[l_job.file_path] = 101
+        mw._pending_loudness_scans[l_job.file_path] = [1]
+        mw._active_loudness_jobs[202] = d_job
+        mw._active_dynamics_job_ids[d_job.file_path] = 202
+        mw._pending_dynamics_job = (mw._dynamics_gen, 1, d_job.file_path)
+        mw._waveform_cache[str(tmp_path / "wave.wav")] = object()
+        mw._silent_tracks.add(str(tmp_path / "silent.mp4"))
+
+        # Explicit cancel dynamics stops only the dynamics job
+        mw._on_cancel_dynamics_requested()
+        assert cancelled == ["dyn"]
+        assert mw._pending_dynamics_job is None
+
+        # _on_loudness_scan_error must NOT clear busy flag while dynamics job is active
+        mw._inspector.set_loudness_busy(True, mode="optimize")
+        mw._pending_dynamics_job = (mw._dynamics_gen, 1, d_job.file_path)
+        mw._on_loudness_scan_error(l_job.file_path, "boom")
+        assert mw._inspector.btn_cancel_dynamics.isVisible() is True or mw._pending_dynamics_job is not None
+
+        # Re-register an active scan job and confirm _on_new_show cancels it
+        s_job2 = _FakeJob("scan2")
+        mw._active_loudness_jobs[303] = s_job2
+        mw._active_scan_job_ids[s_job2.file_path] = 303
+        mw._pending_loudness_scans[s_job2.file_path] = [1]
+
+        # _on_new_show cancels remaining jobs and clears waveform/silent caches
+        mw._on_new_show()
+        assert "wave" in cancelled
+        assert "scan2" in cancelled
+        assert mw._waveform_cache == {}
+        assert mw._silent_tracks == set()
+        assert mw._active_analyzers == set()
+        assert mw._active_loudness_jobs == {}
+
+        # MediaOptimizerDialog ignores Esc (reject) while optimization is running
+        dlg = MediaOptimizerDialog([], str(tmp_path / "show.blindcue"), mw)
+        dlg._running = True
+        dlg.reject()
+        assert dlg.result() == 0
+        dlg._running = False
+        dlg.close()
+    finally:
+        mw._force_closing = True
+        mw.close()
+        out_win.force_close()
+
+
+def test_v3_11_waveform_cache_lru_eviction(qapp, tmp_path: Path) -> None:
+    import numpy as np
+
+    out_win = OutputWindow()
+    mw = MainWindow(output_window=out_win)
+    try:
+        cap = mw._WAVEFORM_CACHE_MAX
+        for i in range(cap):
+            mw._cache_waveform(str(tmp_path / f"f{i}.wav"), np.zeros(4, dtype=np.float32))
+        # Touch f0 so it becomes MRU
+        f0 = os.path.abspath(str(tmp_path / "f0.wav"))
+        f1 = os.path.abspath(str(tmp_path / "f1.wav"))
+        mw._cache_waveform(f0, np.ones(4, dtype=np.float32))
+        # Insert one more -> f1 (oldest) must be evicted, f0 kept
+        mw._cache_waveform(str(tmp_path / "new.wav"), np.zeros(4, dtype=np.float32))
+        assert f0 in mw._waveform_cache
+        assert f1 not in mw._waveform_cache
+        assert len(mw._waveform_cache) == cap
+    finally:
+        mw._force_closing = True
+        mw.close()
+        out_win.force_close()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shiboken6
 from engine.action_cues import describe_action
 
 from ui.main_window._common import *
@@ -207,6 +208,16 @@ class _CueTableMixin:
         enabled = bool(enabled)
         if self._live_mode == enabled:
             return
+        if enabled:
+            # Close any active inline editor and flush pending debounced edits
+            # before locking the UI into LIVE mode.
+            if self._cue_list.state() == QAbstractItemView.State.EditingState:
+                focus_w = QApplication.focusWidget()
+                if focus_w is not None:
+                    focus_w.clearFocus()
+            if self._undo.is_debounce_active():
+                self._apply_inspector_to_cue()
+                self._commit_undo_point()
         if enabled and self._go_target_index() == 0 and not self._show_running():
             self._played_ids.clear()  # a run from the top: nothing played yet
         if not enabled and self._cues:
@@ -217,6 +228,11 @@ class _CueTableMixin:
             self._act_live_mode.blockSignals(True)
             self._act_live_mode.setChecked(enabled)
             self._act_live_mode.blockSignals(False)
+        for attr in ("_act_new_show", "_act_open_show", "_recent_menu", "_act_media_optimizer"):
+            ctrl = getattr(self, attr, None)
+            if ctrl is not None:
+                ctrl.setEnabled(not enabled)
+        self._on_undo_history_changed(self._undo.can_undo, self._undo.can_redo)
         self._central_stack.setCurrentIndex(1 if enabled else 0)
         if enabled:
             prof = self._device_mgr.get_effective_profile() if self._device_mgr else "auto"
@@ -259,6 +275,7 @@ class _CueTableMixin:
         if mgr is not None:
             mgr.profile_changed.connect(self._update_hardware_status_bar)
             mgr.master_device_changed.connect(self._update_hardware_status_bar)
+            mgr.monitor_device_changed.connect(self._update_hardware_status_bar)
             mgr.target_screen_changed.connect(self._update_hardware_status_bar)
             mgr.audio_devices_changed.connect(self._update_hardware_status_bar)
             mgr.audio_notice.connect(self._on_audio_notice)
@@ -274,13 +291,30 @@ class _CueTableMixin:
     def _schedule_director_check(self) -> None:
         # Windows 11 minimises the windows of a monitor that goes away and
         # moves windows around for a while after a display change: look once
-        # it has settled, and once more a little later.
-        for delay in (1500, 4000):
-            QTimer.singleShot(delay, self._after_display_change)
+        # it has settled, and once more a little later. Reuse bounded instance
+        # timers so rapid HDMI flap events coalesce and cancel cleanly on close.
+        if getattr(self, "_force_closing", False):
+            return
+        timers = getattr(self, "_director_check_timers", None)
+        if timers is None:
+            timers = []
+            for delay in (1500, 4000):
+                t = QTimer(self)
+                t.setSingleShot(True)
+                t.setInterval(delay)
+                t.timeout.connect(self._after_display_change)
+                timers.append(t)
+            self._director_check_timers = timers
+        for t in timers:
+            t.start()
 
     def _after_display_change(self) -> None:
         """Outputs back on their screens first, then the director visible."""
+        if getattr(self, "_force_closing", False):
+            return
         for out in (self._output, getattr(self, "_output_b", None)):
+            if out is None or (isinstance(out, QObject) and not shiboken6.isValid(out)):
+                continue
             ensure = getattr(out, "ensure_on_target_screen", None)
             if ensure is not None:
                 ensure()
@@ -384,6 +418,9 @@ class _CueTableMixin:
         """Show the output-B layer rows only when dual routing is active."""
         is_dual = str(mode) == "dual"
         self._dual_output_active = is_dual
+        output_b = getattr(self, "_output_b", None)
+        if output_b is not None and not is_dual and hasattr(output_b, "set_calibration_guides_visible"):
+            output_b.set_calibration_guides_visible(False)
         for sp in self._for_each_status_panel():
             setter = getattr(sp, "set_dual_mode", None)
             if setter is not None:
@@ -395,6 +432,8 @@ class _CueTableMixin:
         # really do overlap, so the badges must be recalculated.
         if self._cues:
             self._refresh_rows_in_place(list(range(len(self._cues))))
+        if getattr(self, "_live_mirror_active", False):
+            self._mirror_active_cue_to_live()
 
     def open_device_settings_dialog(self) -> None:
         """Open the Device & Hardware configuration dialog."""

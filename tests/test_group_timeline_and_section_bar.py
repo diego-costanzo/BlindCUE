@@ -218,3 +218,75 @@ def test_section_bar_handles_non_finite_values_and_emits_signals(qapp) -> None:
         bar.close()
         bar.deleteLater()
         QCoreApplication.processEvents()
+
+
+def test_group_timeline_action_no_trim_image_trims_hold_time_and_dual_prefix(qapp) -> None:
+    """ACTION clips cannot be trimmed; IMAGE clips trim hold_time (never in/out); sub-groups filtered."""
+    from PySide6.QtCore import QPoint
+
+    group = Cue(name="GruppoMix", media_type=MediaType.GROUP, file_path="", cue_id=300)
+    sub_grp = Cue(name="Sub", media_type=MediaType.GROUP, file_path="", cue_id=301, parent_id=300)
+    act = Cue(name="FadeAll", media_type=MediaType.ACTION, file_path="", cue_id=302, pre_delay=1.0)
+    img = Cue(
+        name="SlideB",
+        media_type=MediaType.IMAGE,
+        file_path="",
+        cue_id=303,
+        layer=2,
+        output_target="B",
+        hold_time=4.0,
+        pre_delay=0.0,
+    )
+
+    dlg = GroupTimelineStudioDialog(group, [sub_grp, act, img])
+    try:
+        # Sub-group must be filtered out; Output B photo shows B·L2
+        assert [c.cue_id for c in dlg._clips] == [302, 303]
+        assert "B·L2" in dlg.list_items.item(1).text()
+
+        canvas = dlg.canvas
+        canvas.resize(1200, 260)
+        canvas.snap_enabled = False
+
+        # Hit-testing ACTION left/right edge must return BODY (never TRIM_IN/TRIM_OUT)
+        act_clip = dlg._clips[0]
+        ax1 = int(canvas.sec_to_x(act_clip.start_sec))
+        ax2 = int(canvas.sec_to_x(act_clip.start_sec + act_clip.duration_sec))
+        ay = canvas.layer_to_y(act_clip.layer) + 20
+        assert canvas._hit_test(QPoint(ax1, ay)) == (act_clip, "BODY")
+        assert canvas._hit_test(QPoint(ax2, ay)) == (act_clip, "BODY")
+
+        # Selecting IMAGE disables spin_in; hit-test left edge is not TRIM_IN, right edge IS TRIM_OUT
+        dlg.list_items.setCurrentRow(1)
+        assert dlg.spin_in.isEnabled() is False
+        img_clip = dlg._clips[1]
+        ix1 = int(canvas.sec_to_x(img_clip.start_sec))
+        ix2 = int(canvas.sec_to_x(img_clip.start_sec + img_clip.duration_sec))
+        iy = canvas.layer_to_y(img_clip.layer) + 20
+        assert canvas._hit_test(QPoint(ix1, iy))[1] != "TRIM_IN"
+        assert canvas._hit_test(QPoint(ix2, iy)) == (img_clip, "TRIM_OUT")
+
+        # Drag IMAGE right edge to 15.0s (past 10s default): updates duration_sec and hold_modified
+        canvas._active_clip = img_clip
+        canvas._interaction_mode = "TRIM_OUT"
+        ev = QMouseEvent(
+            QMouseEvent.Type.MouseMove,
+            QPointF(canvas.sec_to_x(15.0), float(iy)),
+            QPointF(canvas.sec_to_x(15.0), float(iy)),
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        canvas.mouseMoveEvent(ev)
+        assert img_clip.duration_sec == pytest.approx(15.0)
+        assert img_clip.hold_modified is True
+        assert img_clip.out_point is None
+
+        dlg._on_save_and_apply()
+        assert img.hold_time == pytest.approx(15.0)
+        assert img.in_point == pytest.approx(0.0)
+        assert img.out_point is None
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        QCoreApplication.processEvents()

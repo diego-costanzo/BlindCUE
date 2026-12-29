@@ -268,3 +268,163 @@ def test_exit_live_mode_realigns_editor_once(live_window, monkeypatch):
     assert live_window._cue_list.item(0, 2).data(ROLE_STATUS_TXT) == ""
     assert live_window._cue_list.item(1, 2).data(ROLE_STATUS_TXT) == "LIVE"
     assert live_window._cue_list.item(2, 2).data(ROLE_STATUS_TXT) == "STANDBY"
+
+
+def test_v3_10_c08_no_redundant_sync_live_view(live_window, monkeypatch):
+    """C-08: blackout/fade_all/panic/promote/finish never call _sync_live_view twice."""
+    sync_calls = 0
+    orig_sync = live_window._sync_live_view
+
+    def _spy_sync():
+        nonlocal sync_calls
+        sync_calls += 1
+        return orig_sync()
+
+    refresh_calls = 0
+    orig_refresh = live_window._refresh_cue_list
+
+    def _spy_refresh(*args, **kwargs):
+        nonlocal refresh_calls
+        refresh_calls += 1
+        return orig_refresh(*args, **kwargs)
+
+    monkeypatch.setattr(live_window, "_sync_live_view", _spy_sync)
+    monkeypatch.setattr(live_window, "_refresh_cue_list", _spy_refresh)
+
+    # Design mode: each calls _refresh_cue_list once -> _sync_live_view once
+    for fn in (
+        lambda: live_window.promote_cue_to_live(live_window._cues[0]),
+        lambda: live_window.finish_live_cue_status(live_window._cues[0]),
+        live_window._on_blackout,
+        live_window._on_fade_all,
+        live_window._on_panic,
+    ):
+        sync_calls = 0
+        fn()
+        assert sync_calls == 1
+
+    # LIVE mode: promote & finish take the O(1) fast path without rebuilding _cue_list
+    live_window.set_live_mode(True)
+    sync_calls = 0
+    refresh_calls = 0
+    live_window.promote_cue_to_live(live_window._cues[0])
+    live_window.finish_live_cue_status(live_window._cues[0])
+    assert refresh_calls == 0
+    assert sync_calls == 0
+
+    # set_known_duration ignores identical duration (no redundant rebuild)
+    live_window.set_known_duration("/tmp/same.wav", 42.0)  # nosec B108
+    sync_calls = 0
+    live_window.set_known_duration("/tmp/same.wav", 42.01)  # nosec B108
+    assert sync_calls == 0
+
+
+def test_v3_10_hidden_timers_stopped(qt_app):
+    """LiveShowPanel and CountdownDialog clock timers only run while visible."""
+    from ui.countdown_dialog import CountdownController, CountdownDialog
+    from ui.live_show_view import LiveShowPanel
+
+    panel = LiveShowPanel()
+    try:
+        assert panel._clock_timer.isActive() is False
+        panel.show()
+        _pump(0.02)
+        assert panel._clock_timer.isActive() is True
+        panel.hide()
+        _pump(0.02)
+        assert panel._clock_timer.isActive() is False
+    finally:
+        panel.close()
+        panel.deleteLater()
+        _pump(0.02)
+
+    ctrl = CountdownController()
+    dlg = CountdownDialog(ctrl, list)
+    try:
+        assert dlg._ui_clock_timer.isActive() is False
+        dlg.show()
+        _pump(0.02)
+        assert dlg._ui_clock_timer.isActive() is True
+        dlg.hide()
+        _pump(0.02)
+        assert dlg._ui_clock_timer.isActive() is False
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        ctrl.stop(clear_overlay=False)
+        ctrl.deleteLater()
+        _pump(0.02)
+
+
+def test_v3_10_live_sync_300_cues_blocks_signals(qt_app):
+    """sync_cues on 300 cues suppresses itemChanged storms and handles re-sync cleanly."""
+    from models.cue import Cue, MediaType
+    from ui.live_show_view import LiveShowPanel
+
+    panel = LiveShowPanel()
+    changed_events = 0
+    panel.live_table.itemChanged.connect(lambda _it: None)
+
+    def _count_changed(_it):
+        nonlocal changed_events
+        changed_events += 1
+
+    panel.live_table.itemChanged.connect(_count_changed)
+    cues = [
+        Cue.from_dict(
+            {
+                "cue_id": 9000 + i,
+                "name": f"Cue_{i + 1}",
+                "media_type": MediaType.AUDIO.value,
+                "layer": (i % 3) + 1,
+                "file_path": f"/nonexistent/c_{i}.wav",
+            }
+        )
+        for i in range(300)
+    ]
+    try:
+        t0 = time.monotonic()
+        panel.sync_cues(cues, standby_row=0, known_durations={})
+        t1 = time.monotonic()
+        panel.sync_cues(cues, standby_row=1, known_durations={})
+        assert panel.live_table.rowCount() == 300
+        assert changed_events == 0
+        # Generous bound for CI/offscreen while catching quadratic regressions
+        assert (t1 - t0) < 2.0
+    finally:
+        panel.close()
+        panel.deleteLater()
+        _pump(0.02)
+
+
+def test_v3_10_preview_monitor_reuses_soft_mask_slice_on_opacity_change(qt_app):
+    """Soft-masked image slice is cached across opacity fades and cleared on clear_media."""
+    from models.cue import MediaType
+    from PySide6.QtGui import QColor, QImage
+    from ui.preview_monitor import StudioPreviewMonitor
+
+    mon = StudioPreviewMonitor()
+    mon.resize(320, 180)
+    src = QImage(160, 90, QImage.Format.Format_ARGB32_Premultiplied)
+    src.fill(QColor(200, 80, 40, 255))
+    try:
+        mon._active_media_type = MediaType.IMAGE
+        mon._image_qimage = src
+        mon._mask_polygon = [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]
+        mon._mask_feather = 0.08
+        mon._opacity = 0.9
+
+        mon.grab()
+        assert mon._masked_slice_cache is not None
+        first_slice = mon._masked_slice_cache[1]
+
+        mon._opacity = 0.4
+        mon.grab()
+        assert mon._masked_slice_cache[1] is first_slice
+
+        mon.clear_media()
+        assert mon._masked_slice_cache is None
+    finally:
+        mon.hide()
+        mon.deleteLater()
+        _pump(0.02)

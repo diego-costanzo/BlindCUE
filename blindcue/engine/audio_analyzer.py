@@ -19,6 +19,7 @@ import selectors
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -37,6 +38,118 @@ logger = logging.getLogger(__name__)
 # for a visually accurate waveform.
 _DECODE_SAMPLE_RATE = 8000
 _DECODE_TIMEOUT_SEC = 60.0
+_STALE_TMP_AGE_SEC = 3600.0
+
+
+def _reap_subprocess(proc: subprocess.Popen, *, terminate_timeout: float = 0.5) -> None:
+    """Terminate/reap a child process first, then close its stdio pipes.
+
+    Terminating BEFORE closing pipes avoids blocking on CPython's
+    BufferedReader lock when a reader thread is waiting inside ``read()``.
+    """
+    if proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=terminate_timeout)
+        except (OSError, subprocess.SubprocessError):
+            try:
+                proc.kill()
+                proc.wait(timeout=1.0)
+            except (OSError, subprocess.SubprocessError):
+                logger.debug("[AUDIO] Could not reap ffmpeg child", exc_info=True)
+    for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+
+def _run_cancellable_ffmpeg(
+    cmd: list[str],
+    *,
+    timeout_sec: float,
+    cancel_event: threading.Event,
+    capture_stderr: bool = False,
+) -> tuple[int, str, bool]:
+    """Run an ffmpeg command via Popen with responsive cancel_event + timeout.
+
+    Returns ``(returncode, stderr_text, cancelled_or_timed_out)``.
+    """
+    if cancel_event.is_set():
+        return -1, "", True
+    proc: subprocess.Popen | None = None
+    stderr_chunks: list[bytes] = []
+    reader_thread: threading.Thread | None = None
+    deadline = time.monotonic() + max(0.1, float(timeout_sec))
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE if capture_stderr else subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            **child_process_kwargs(),
+        )
+        if capture_stderr and proc.stderr is not None:
+            stderr_pipe = proc.stderr
+
+            def _drain_stderr() -> None:
+                try:
+                    total = 0
+                    # Cap stderr capture at 4 MiB to protect RAM on verbose failures.
+                    while total < 4 * 1024 * 1024:
+                        chunk = stderr_pipe.read(65536)
+                        if not chunk:
+                            break
+                        stderr_chunks.append(chunk)
+                        total += len(chunk)
+                except (OSError, ValueError):
+                    pass
+
+            reader_thread = threading.Thread(target=_drain_stderr, daemon=True)
+            reader_thread.start()
+
+        while proc.poll() is None:
+            if cancel_event.is_set() or time.monotonic() >= deadline:
+                _reap_subprocess(proc)
+                if reader_thread is not None:
+                    reader_thread.join(timeout=0.5)
+                return -1, "", True
+            time.sleep(0.05)
+
+        if reader_thread is not None:
+            reader_thread.join(timeout=1.0)
+        stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace") if capture_stderr else ""
+        return int(proc.returncode or 0), stderr_text, False
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
+        logger.warning("[AUDIO] Cancellable ffmpeg failed: %s", exc)
+        return -1, "", False
+    finally:
+        if proc is not None:
+            _reap_subprocess(proc)
+        if reader_thread is not None and reader_thread.is_alive():
+            reader_thread.join(timeout=0.5)
+
+
+def _prune_stale_audio_temps(cache_dir: Path, *, max_age_sec: float = _STALE_TMP_AGE_SEC) -> None:
+    """Remove abandoned ``.*_ebur128_*.tmp*`` files left behind by crashed runs.
+
+    Completed normalized media files are intentionally preserved because saved
+    shows may still reference them directly.
+    """
+    now = time.time()
+    try:
+        entries = list(cache_dir.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if not (entry.name.startswith(".") and "_ebur128_" in entry.name and ".tmp" in entry.name):
+            continue
+        try:
+            if now - entry.stat().st_mtime >= max_age_sec:
+                entry.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _resolve_binary(name: str) -> str | None:
@@ -83,10 +196,15 @@ class WaveformAnalyzer(QRunnable):
         super().__init__()
         self.file_path = file_path
         self.target_width = max(1, target_width)
+        self.cancel_event = threading.Event()
         self.signals = _AnalyzerSignals()
         # Keep lifetime owned by Python (_active_analyzers) so C++ QThreadPool
         # never deletes the wrapper while MainWindow still inspects it.
         self.setAutoDelete(False)
+
+    def cancel(self) -> None:
+        """Request early termination of any in-flight ffprobe/ffmpeg process."""
+        self.cancel_event.set()
 
     # ── Helpers ───────────────────────────────────────────────────────
 
@@ -193,12 +311,15 @@ class WaveformAnalyzer(QRunnable):
 
                 try:
                     while True:
+                        if self.cancel_event.is_set():
+                            timed_out = True
+                            break
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
                             timed_out = True
                             break
                         if sel is not None:
-                            events = sel.select(timeout=min(0.5, remaining))
+                            events = sel.select(timeout=min(0.25, remaining))
                             if not events:
                                 if proc.poll() is not None:
                                     # Drain any final bytes after process exit
@@ -277,7 +398,10 @@ class WaveformAnalyzer(QRunnable):
                         proc.wait(timeout=5)
                     except subprocess.TimeoutExpired:
                         pass
-                    logger.warning("[WAVEFORM] ffmpeg timed out and was killed for %s", self.file_path)
+                    if self.cancel_event.is_set():
+                        logger.debug("[WAVEFORM] ffmpeg cancelled for %s", self.file_path)
+                    else:
+                        logger.warning("[WAVEFORM] ffmpeg timed out and was killed for %s", self.file_path)
                     return None
 
                 try:
@@ -299,12 +423,8 @@ class WaveformAnalyzer(QRunnable):
             logger.warning("[WAVEFORM] ffmpeg decode failed: %s", exc)
             return None
         finally:
-            if proc is not None and proc.poll() is None:
-                try:
-                    proc.kill()
-                    proc.wait(timeout=5)
-                except Exception:
-                    logger.debug("[WAVEFORM] Could not reap ffmpeg child", exc_info=True)
+            if proc is not None:
+                _reap_subprocess(proc)
 
     # ── QRunnable entry point ─────────────────────────────────────────
 
@@ -316,11 +436,15 @@ class WaveformAnalyzer(QRunnable):
         result is delivered through ``signals.finished`` on the GUI thread.
         """
         try:
+            if self.cancel_event.is_set():
+                return
             # Report the container duration as soon as it is known: the waveform
             # toolbar must enable split/zoom on first selection even when
             # QMediaPlayer does not (re-)emit durationChanged for the file, or
             # when the file carries no audio track at all.
             duration_sec = self._get_duration()
+            if self.cancel_event.is_set():
+                return
             if duration_sec is not None and duration_sec > 0:
                 try:
                     self.signals.duration_ready.emit(self.file_path, duration_sec)
@@ -328,6 +452,8 @@ class WaveformAnalyzer(QRunnable):
                     pass  # Window or signal source already closed/deleted
 
             samples = self._decode_pcm()
+            if self.cancel_event.is_set():
+                return
             if samples is None or len(samples) == 0:
                 try:
                     self.signals.error.emit(
@@ -358,12 +484,16 @@ class WaveformAnalyzer(QRunnable):
 
             logger.info("[WAVEFORM] Extracted %d bins from %s",
                         len(peaks), self.file_path)
+            if self.cancel_event.is_set():
+                return
             try:
                 self.signals.finished.emit(self.file_path, peaks)
             except RuntimeError:
                 pass  # Window or signal source already closed/deleted
 
         except Exception as exc:
+            if self.cancel_event.is_set():
+                return
             logger.exception("[WAVEFORM] Analysis failed for %s", self.file_path)
             try:
                 self.signals.error.emit(self.file_path, str(exc))
@@ -378,12 +508,15 @@ def scan_file_loudness(
     target_lufs: float = -16.0,
     peak_ceiling_db: float = -1.0,
     timeout_sec: float = 25.0,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[float, float, float] | None:
     """Scan file loudness using ffmpeg ebur128 (ITU-R BS.1770-4).
 
     Returns (integrated_lufs, true_peak_dbfs, auto_gain_db) or None if analysis fails.
     """
     if not os.path.isfile(file_path):
+        return None
+    if cancel_event is not None and cancel_event.is_set():
         return None
     if not (math.isfinite(target_lufs) and math.isfinite(peak_ceiling_db)):
         logger.warning("[LOUDNESS] Non-finite loudness parameters for %s", file_path)
@@ -400,14 +533,21 @@ def scan_file_loudness(
             "-filter_complex", "ebur128=peak=true",
             "-f", "null", "-",
         ]
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=timeout_sec,
-            check=False,
-            stdin=subprocess.DEVNULL,
-            **_no_window_kwargs(),
-        )
-        stderr = proc.stderr or ""
+        if cancel_event is not None:
+            _rc, stderr, aborted = _run_cancellable_ffmpeg(
+                cmd, timeout_sec=timeout_sec, cancel_event=cancel_event, capture_stderr=True
+            )
+            if aborted:
+                return None
+        else:
+            proc = subprocess.run(
+                cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=timeout_sec,
+                check=False,
+                stdin=subprocess.DEVNULL,
+                **_no_window_kwargs(),
+            )
+            stderr = proc.stderr or ""
 
         m_i = re.search(
             r"Integrated loudness:\s+I:\s+([-+]?(?:\d+(?:\.\d+)?|inf|nan))\s+LUFS",
@@ -457,13 +597,24 @@ class LoudnessScanner(QRunnable):
         super().__init__()
         self.file_path = file_path
         self.target_lufs = target_lufs
+        self.cancel_event = threading.Event()
         self.signals = _LoudnessSignals()
         self.setAutoDelete(False)
+
+    def cancel(self) -> None:
+        """Request early termination of the ffmpeg loudness scan."""
+        self.cancel_event.set()
 
     @Slot()
     def run(self) -> None:
         """Measure LUFS/peak on a worker thread and emit the gain suggestion."""
-        res = scan_file_loudness(self.file_path, self.target_lufs)
+        if self.cancel_event.is_set():
+            return
+        res = scan_file_loudness(
+            self.file_path, self.target_lufs, cancel_event=self.cancel_event
+        )
+        if self.cancel_event.is_set():
+            return
         if res is not None:
             lufs, peak, gain = res
             try:
@@ -483,6 +634,7 @@ def render_normalized_media(
     peak_ceiling_db: float = -1.5,
     lra_target: float = 11.0,
     timeout_sec: float = 120.0,
+    cancel_event: threading.Event | None = None,
 ) -> str | None:
     """Render a dynamic-range compressed / normalized media copy using ffmpeg loudnorm.
 
@@ -491,6 +643,8 @@ def render_normalized_media(
     Returns path to output file in cache directory, or None on failure.
     """
     if not os.path.isfile(file_path):
+        return None
+    if cancel_event is not None and cancel_event.is_set():
         return None
     if not (math.isfinite(target_lufs) and math.isfinite(peak_ceiling_db) and math.isfinite(lra_target)):
         logger.warning("[LOUDNORM] Non-finite loudness parameters for %s", file_path)
@@ -518,6 +672,8 @@ def render_normalized_media(
         except OSError as exc2:
             logger.error("[LOUDNORM] No writable cache directory: %s", exc2)
             return None
+
+    _prune_stale_audio_temps(cache_dir)
 
     stem = Path(file_path).stem
     ext = Path(file_path).suffix.lower()
@@ -567,8 +723,15 @@ def render_normalized_media(
         ]
 
     try:
-        subprocess.run(cmd, capture_output=True, check=True, timeout=timeout_sec,
-                       stdin=subprocess.DEVNULL, **_no_window_kwargs())
+        if cancel_event is not None:
+            rc, _stderr, aborted = _run_cancellable_ffmpeg(
+                cmd, timeout_sec=timeout_sec, cancel_event=cancel_event, capture_stderr=False
+            )
+            if aborted or rc != 0 or cancel_event.is_set():
+                return None
+        else:
+            subprocess.run(cmd, capture_output=True, check=True, timeout=timeout_sec,
+                           stdin=subprocess.DEVNULL, **_no_window_kwargs())
         if os.path.isfile(tmp_path) and os.path.getsize(tmp_path) > 0:
             os.replace(tmp_path, out_path)
             return out_path
@@ -596,13 +759,24 @@ class DynamicsOptimizer(QRunnable):
         super().__init__()
         self.file_path = file_path
         self.target_lufs = target_lufs
+        self.cancel_event = threading.Event()
         self.signals = _DynamicsSignals()
         self.setAutoDelete(False)
+
+    def cancel(self) -> None:
+        """Request early termination of the ffmpeg loudnorm render."""
+        self.cancel_event.set()
 
     @Slot()
     def run(self) -> None:
         """Render a loudness-normalised copy of the media on a worker thread."""
-        out_path = render_normalized_media(self.file_path, self.target_lufs)
+        if self.cancel_event.is_set():
+            return
+        out_path = render_normalized_media(
+            self.file_path, self.target_lufs, cancel_event=self.cancel_event
+        )
+        if self.cancel_event.is_set():
+            return
         if out_path is not None:
             try:
                 self.signals.finished.emit(self.file_path, out_path)

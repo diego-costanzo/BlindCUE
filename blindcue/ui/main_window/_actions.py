@@ -24,6 +24,8 @@ class _ActionsMixin:
     @Slot(str)
     def _on_add_action_cue(self, kind: str) -> None:
         """Append a new action cue of *kind* and open its settings."""
+        if self._live_mode:
+            return
         from i18n import tr
 
         spec = default_action_spec(kind)
@@ -54,6 +56,7 @@ class _ActionsMixin:
                 self._cues, runtime, output_target="A",
                 dual_active=self._dual_output_active,
             )
+        ShowEngine.demote_idle_live_groups(self._cues, self._live_phase_tags)
         if refresh:
             self._refresh_cue_list()
 

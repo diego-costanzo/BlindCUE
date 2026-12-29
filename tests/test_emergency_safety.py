@@ -125,3 +125,71 @@ def test_next_banner_is_translated_piece_by_piece(window):
         assert "al termine" not in text and "Note:" not in text
     finally:
         i18n.set_language("it")
+
+
+def test_i18n_skips_qpainter_drawtext_fast_paths_it_and_translates_standard_item(qt_app):
+    import i18n
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QPainter, QStandardItem
+
+    i18n.install("it")
+    assert not getattr(QPainter.drawText, "_bc_i18n", False)
+
+    # Italian default must not populate the LRU translation cache.
+    i18n._translate_cached.cache_clear()
+    assert i18n.tr("PRONTO") == "PRONTO"
+    assert i18n._translate_cached.cache_info().currsize == 0
+
+    # QStandardItem.setData(value, role) takes the value first; verify translation works.
+    try:
+        i18n.set_language("pl")
+        item = QStandardItem()
+        item.setData("PRONTO", Qt.ItemDataRole.DisplayRole)
+        assert item.text() == i18n.tr("PRONTO")
+        assert item.text() != "PRONTO"
+    finally:
+        i18n.set_language("it")
+
+
+def test_emergency_shortcuts_are_unique_and_registered(window):
+    from PySide6.QtGui import QAction, QShortcut
+
+    seen: list[str] = []
+    for act in window.findChildren(QAction):
+        for seq in act.shortcuts():
+            s = seq.toString()
+            if s:
+                seen.append(s)
+    for sc in window.findChildren(QShortcut):
+        s = sc.key().toString()
+        if s:
+            seen.append(s)
+
+    # No duplicate shortcut registrations on MainWindow (avoids Qt ambiguity).
+    dupes = sorted({k for k in seen if seen.count(k) > 1})
+    assert dupes == [], f"Duplicate shortcuts: {dupes}"
+
+    expected = {"Space", "Ctrl+Space", "Shift+Esc", "Ctrl+B", "F5", "F6", "Shift+F6", "F7", "Shift+F7", "F8", "F1", "Esc"}
+    missing = expected - set(seen)
+    assert not missing, f"Missing shortcuts: {missing}"
+
+
+def test_theme_switch_updates_statusbar_and_help_dialog(window):
+    from ui.help_dialog import HelpDialog
+    from ui.theme import THEMES
+
+    try:
+        for tid in ("carbon_mono", "warm_amber_studio"):
+            t = THEMES[tid]
+            window.apply_theme(tid, save_pref=False)
+            assert t.button_bg in window._btn_countdown.styleSheet()
+            assert t.text_muted in window._btn_remote_status.styleSheet()
+            dlg = HelpDialog(window)
+            try:
+                assert t.input_bg in dlg.browser.styleSheet()
+                assert t.accent_hover in dlg.browser.document().defaultStyleSheet()
+            finally:
+                dlg.close()
+                dlg.deleteLater()
+    finally:
+        window.apply_theme("obsidian_slate", save_pref=False)

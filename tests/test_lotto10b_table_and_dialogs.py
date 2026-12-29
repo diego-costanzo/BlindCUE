@@ -133,7 +133,13 @@ def test_device_settings_dialog_lifecycle_and_apply(qapp) -> None:
     assert "&lt;CPU&gt;" in dlg._lbl_sys_readout.text()
     dlg._on_apply()
     mgr.set_hardware_profile.assert_called_once()
-    mgr.set_output_mode.assert_called_once_with("single")
+    # V3-07: unchanged output mode is intentionally not re-applied (zero live flicker)
+    mgr.set_output_mode.assert_not_called()
+    idx_dual = dlg._combo_output_mode.findData("dual")
+    if idx_dual >= 0:
+        dlg._combo_output_mode.setCurrentIndex(idx_dual)
+        dlg._on_apply()
+        mgr.set_output_mode.assert_called_once_with("dual")
     mgr.audio_devices_changed.disconnect.assert_called()
     mgr.screens_changed.disconnect.assert_called()
 

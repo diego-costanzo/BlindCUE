@@ -921,3 +921,147 @@ def test_add_checklist_inserts_at_top_auto_shows_in_live_with_green_check(window
     assert "#16a34a" in banner.styleSheet()
     window.set_live_mode(False)
     banner.dismiss()
+
+
+def test_target_action_cue_ids_for_all_and_group_children():
+    from engine.action_cues import target_action_cue_ids
+
+    grp = Cue(name="G", media_type=MediaType.GROUP, file_path="", cue_id=500,
+              group_mode=GroupMode.SIMULTANEOUS.value)
+    sub = Cue(name="Sub", media_type=MediaType.GROUP, file_path="", cue_id=501, parent_id=500)
+    child_act = _action(502, kind=ACTION_OPACITY, duration=2.0)
+    child_act.parent_id = 501
+    other_act = _action(503, kind=ACTION_NOTE, text="x")
+    stopper = _action(504, kind=ACTION_STOP, target="cues", cue_ids=[500])
+    cues = [grp, sub, child_act, other_act, stopper]
+
+    assert target_action_cue_ids(
+        {"kind": ACTION_STOP, "target": "cues", "cue_ids": [500]},
+        cues,
+        [502, 503, 504],
+        exclude_cue_id=504,
+    ) == [502]
+    assert target_action_cue_ids(
+        {"kind": ACTION_FADE, "target": "all"},
+        cues,
+        [502, 503, 504],
+        exclude_cue_id=504,
+    ) == [502, 503]
+    assert target_action_cue_ids(
+        {"kind": ACTION_LEVEL, "target": "all"},
+        cues,
+        [502, 503],
+    ) == []
+
+
+def test_target_layers_release_reaches_waiting_loop_group_child():
+    grp = Cue(name="Loop", media_type=MediaType.GROUP, file_path="", cue_id=510,
+              group_mode=GroupMode.LOOP.value)
+    kid = _media(511, MediaType.IMAGE, layer=1, parent_id=510)
+    standalone = _media(512, MediaType.AUDIO, layer=2)
+    cues = [grp, kid, standalone]
+
+    assert target_layers(
+        {"kind": ACTION_RELEASE, "target": "all"},
+        cues,
+        live={},
+        waiting={1: kid, 2: standalone},
+    ) == [1]
+    assert target_layers(
+        {"kind": ACTION_RELEASE, "target": "cues", "cue_ids": [510]},
+        cues,
+        live={},
+        waiting={1: kid, 2: standalone},
+    ) == [1]
+
+
+def test_nested_group_operations_preserve_contiguity_and_clean_state(window):
+    outer = Cue(name="Outer", media_type=MediaType.GROUP, file_path="", cue_id=520,
+                group_mode=GroupMode.LOOP.value)
+    inner = Cue(name="Inner", media_type=MediaType.GROUP, file_path="", cue_id=521,
+                parent_id=520, group_mode=GroupMode.LOOP.value)
+    k1 = _media(522, layer=1, parent_id=521)
+    k2 = _media(523, layer=2, parent_id=520)
+    note = _action(524, kind=ACTION_NOTE, text="Note in show")
+    window._cues = [outer, inner, k1, k2, note]
+    window._released_groups.update({520, 521})
+    window._refresh_cue_list()
+
+    # Move k2 UP past nested sub-group 'inner': must jump over [inner, k1] cleanly without splitting it.
+    window._cue_list.setCurrentRow(3)
+    window._on_move_up()
+    assert [c.cue_id for c in window._cues] == [520, 523, 521, 522, 524]
+    assert k2.parent_id == 520
+
+    # Move k2 DOWN past nested sub-group 'inner': jumps back below [inner, k1].
+    window._cue_list.setCurrentRow(1)
+    window._on_move_down()
+    assert [c.cue_id for c in window._cues] == [520, 521, 522, 523, 524]
+    assert k2.parent_id == 520
+
+    # Extract k1 from 'inner': promotes to outer (parent_id=520) and lands after inner's block.
+    window._on_remove_child_from_group(522)
+    assert k1.parent_id == 520
+    assert [c.cue_id for c in window._cues] == [520, 521, 522, 523, 524]
+
+    # Put k1 back inside inner, then ungroup inner: k1 promotes to outer and 521 leaves _released_groups.
+    k1.parent_id = 521
+    window._cue_list.setCurrentRow(1)
+    window._ungroup_selected()
+    assert k1.parent_id == 520
+    assert 521 not in window._released_groups
+    assert [c.cue_id for c in window._cues] == [520, 522, 523, 524]
+
+    # Deleting an ACTION note dismisses the open banner.
+    window.show_operator_note(note)
+    assert window._note_banner.is_shown()
+    window._cue_list.setCurrentRow(3)
+    window._on_delete_cue()
+    assert not window._note_banner.is_shown()
+
+    # Switching outer group mode away from LOOP discards 520 from _released_groups.
+    window._cue_list.setCurrentRow(0)
+    window._set_group_mode(GroupMode.SEQUENCE.value)
+    assert 520 not in window._released_groups
+
+
+def test_blackout_fade_all_panic_clear_released_groups(window):
+    grp = Cue(name="Loop", media_type=MediaType.GROUP, file_path="", cue_id=530,
+              group_mode=GroupMode.LOOP.value)
+    window._cues = [grp, _media(531, parent_id=530)]
+    window._refresh_cue_list()
+
+    for fn in (window._on_blackout, window._on_fade_all, window._on_panic):
+        window._released_groups.add(530)
+        fn()
+        assert 530 not in window._released_groups
+
+
+def test_fade_out_stops_running_master_opacity_fade_both_backends(qt_app, tmp_path):
+    from PySide6.QtGui import QColor, QImage
+    from ui.output_qml.qml_output_window import QmlOutputWindow
+    from ui.output_window import OutputWindow
+
+    img_path = tmp_path / "fade_check.png"
+    img = QImage(16, 16, QImage.Format.Format_RGBA8888)
+    img.fill(QColor(200, 100, 50, 255))
+    assert img.save(str(img_path))
+
+    for cls in (OutputWindow, QmlOutputWindow):
+        out = cls()
+        try:
+            out.show_image(layer=1, file_path=str(img_path), opacity=1.0)
+            out.fade_layer_master(1, 0.2, 0.0)
+            # Start a slow brighten ramp on master opacity (0.2 -> 1.0 over 5 s)
+            out.fade_layer_master(1, 1.0, 5.0, "linear")
+            assert 1 in out._master_fade_timers
+            assert 1 in out._master_fade_clocks
+
+            # fade_out_layer must stop the competing master opacity timer immediately
+            out.fade_out_layer(1, duration_sec=0.3)
+            assert 1 not in out._master_fade_timers
+            assert 1 not in out._master_fade_clocks
+        finally:
+            out.force_close()
+            out.deleteLater()
+            _pump(0.02)

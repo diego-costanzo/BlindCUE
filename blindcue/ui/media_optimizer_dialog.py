@@ -312,6 +312,11 @@ class MediaOptimizerDialog(QDialog):
             self.lbl_progress.setText("✓ Tutte le cue sono state ricollegate ai file originali.")
             self._rescan_candidates()
 
+    def reject(self) -> None:
+        if self._running:
+            return
+        super().reject()
+
     def closeEvent(self, event) -> None:
         if self._running:
             event.ignore()

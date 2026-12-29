@@ -6,6 +6,7 @@ import math
 import os
 from typing import ClassVar
 
+from i18n import tr
 from models.cue import Cue
 from PySide6.QtCore import QItemSelectionModel, QPointF, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap, QPolygonF
@@ -60,6 +61,11 @@ ROLE_LIVE_WARN = Qt.ItemDataRole.UserRole + 31       # ends in a few seconds, ne
 ROLE_PLAYED = Qt.ItemDataRole.UserRole + 32          # started in this run of the show (✓, dimmed)
 
 
+_PROGRESS_TRACK_CLR = QColor(255, 255, 255, 40)
+_PROGRESS_OK_CLR = QColor("#4ade80")
+_PROGRESS_WARN_CLR = QColor("#fbbf24")
+
+
 def paint_live_progress(painter: QPainter, rect: QRect, fraction: float, warn: bool) -> None:
     """Thin played-part bar along the bottom of a cue cell."""
     if not math.isfinite(fraction) or fraction < 0:
@@ -67,9 +73,9 @@ def paint_live_progress(painter: QPainter, rect: QRect, fraction: float, warn: b
     bar = QRect(rect.left() + 2, rect.bottom() - 3, max(0, rect.width() - 4), 3)
     painter.save()
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor(255, 255, 255, 40))
+    painter.setBrush(_PROGRESS_TRACK_CLR)
     painter.drawRect(bar)
-    painter.setBrush(QColor("#fbbf24" if warn else "#4ade80"))
+    painter.setBrush(_PROGRESS_WARN_CLR if warn else _PROGRESS_OK_CLR)
     painter.drawRect(QRect(bar.left(), bar.top(), int(bar.width() * min(1.0, fraction)), bar.height()))
     painter.restore()
 
@@ -132,24 +138,71 @@ def get_group_mode_pill(group_mode: str, is_mono: bool = False):
     return pills.get(group_mode)
 
 
+_MONO_WHITE = QColor("#ffffff")
+_MONO_SILVER = QColor("#d4d4d8")
+_MONO_RAIL_AUTO = QColor("#a1a1aa")
+_MONO_DIM_BAR = QColor("#525363")
+_MONO_TAG_WASH_SEL = QColor(255, 255, 255, 10)
+_MONO_TAG_WASH = QColor(255, 255, 255, 16)
+_MONO_LIVE_WASH = QColor(255, 255, 255, 38)
+_MONO_SB_WASH = QColor(255, 255, 255, 20)
+_MONO_DIV_PEN = QPen(QColor("#525363"), 1.5)
+_LIVE_WASH = QColor(9, 41, 25, 150)
+_LIVE_BAR_CLR = QColor("#10b981")
+_SB_WASH = QColor(38, 26, 8, 160)
+_SB_BAR_CLR = QColor("#f59e0b")
+_LINK_AUTO_CLR = QColor("#38bdf8")
+_LINK_SIM_CLR = QColor("#f59e0b")
+_LINK_AUTO_PEN = QPen(_LINK_AUTO_CLR, 2.0)
+_LINK_SIM_PEN = QPen(_LINK_SIM_CLR, 2.0)
+_LINK_MONO_AUTO_PEN = QPen(_MONO_WHITE, 2.0)
+_LINK_MONO_SIM_PEN = QPen(_MONO_RAIL_AUTO, 2.0)
+_DECOR_COLOR_CACHE: dict[tuple[str, int], QColor] = {}
+
+
+def _cached_color(spec: str, alpha: int = 255) -> QColor:
+    key = (spec, alpha)
+    clr = _DECOR_COLOR_CACHE.get(key)
+    if clr is None:
+        clr = QColor(spec)
+        if alpha != 255 and clr.isValid():
+            clr.setAlpha(alpha)
+        _DECOR_COLOR_CACHE[key] = clr
+    return clr
+
+
 def get_link_rail_color(mode: str, is_mono: bool = False) -> QColor | None:
     """Colour of the rail linking a group cue to its children (``None`` = default)."""
     if is_mono:
         if mode == "AUTO_FOLLOW":
-            return QColor("#ffffff")
+            return _MONO_WHITE
         if mode == "SIMULTANEOUS":
-            return QColor("#a1a1aa")
+            return _MONO_RAIL_AUTO
         return None
     if mode == "AUTO_FOLLOW":
-        return QColor("#38bdf8")
+        return _LINK_AUTO_CLR
     if mode == "SIMULTANEOUS":
-        return QColor("#f59e0b")
+        return _LINK_SIM_CLR
+    return None
+
+
+def _get_link_rail_pen(mode: str, is_mono: bool = False) -> QPen | None:
+    if is_mono:
+        if mode == "AUTO_FOLLOW":
+            return _LINK_MONO_AUTO_PEN
+        if mode == "SIMULTANEOUS":
+            return _LINK_MONO_SIM_PEN
+        return None
+    if mode == "AUTO_FOLLOW":
+        return _LINK_AUTO_PEN
+    if mode == "SIMULTANEOUS":
+        return _LINK_SIM_PEN
     return None
 
 
 _LINK_RAIL_COLORS = {
-    "SIMULTANEOUS": QColor("#f59e0b"),
-    "AUTO_FOLLOW": QColor("#38bdf8"),
+    "SIMULTANEOUS": _LINK_SIM_CLR,
+    "AUTO_FOLLOW": _LINK_AUTO_CLR,
 }
 
 
@@ -173,51 +226,44 @@ def paint_cue_row_decorations(
         # High-legibility monochrome decoration:
         # Subtle neutral graphite lift for color-tagged cues, without chromatic noise
         if cue_color:
-            painter.fillRect(rect, QColor(255, 255, 255, 10 if is_selected else 16))
+            painter.fillRect(rect, _MONO_TAG_WASH_SEL if is_selected else _MONO_TAG_WASH)
             if col == 0 and not is_live and not is_standby:
-                painter.fillRect(rect.left(), rect.top() + 1, 4, rect.height() - 2, QColor("#525363"))
+                painter.fillRect(rect.left(), rect.top() + 1, 4, rect.height() - 2, _MONO_DIM_BAR)
 
         if is_live:
             # Pure luminous white lift for LIVE in monochrome
-            painter.fillRect(rect, QColor(255, 255, 255, 38))
+            painter.fillRect(rect, _MONO_LIVE_WASH)
             if col == 0:
-                painter.fillRect(rect.left(), rect.top() + 1, 5, rect.height() - 2, QColor("#ffffff"))
+                painter.fillRect(rect.left(), rect.top() + 1, 5, rect.height() - 2, _MONO_WHITE)
         elif is_standby:
             # Crisp neutral silver lift for STANDBY
-            painter.fillRect(rect, QColor(255, 255, 255, 20))
+            painter.fillRect(rect, _MONO_SB_WASH)
             if col == 0:
-                painter.fillRect(rect.left(), rect.top() + 1, 5, rect.height() - 2, QColor("#d4d4d8"))
+                painter.fillRect(rect.left(), rect.top() + 1, 5, rect.height() - 2, _MONO_SILVER)
 
         if index.row() > 0 and cue_color != prev_color and (cue_color or prev_color):
-            painter.setPen(QPen(QColor("#525363"), 1.5))
+            painter.setPen(_MONO_DIV_PEN)
             painter.drawLine(rect.left(), rect.top() + 1, rect.right(), rect.top() + 1)
     else:
         if cue_color:
-            wash = QColor(cue_color)
+            wash = _cached_color(cue_color, 20 if is_selected else 30)
             if wash.isValid():
-                wash.setAlpha(20 if is_selected else 30)
                 painter.fillRect(rect, wash)
                 if col == 0 and not is_live and not is_standby:
-                    ribbon = QColor(cue_color)
-                    painter.fillRect(rect.left(), rect.top() + 1, 4, rect.height() - 2, ribbon)
+                    painter.fillRect(rect.left(), rect.top() + 1, 4, rect.height() - 2, _cached_color(cue_color))
 
         if is_live:
-            live_wash = QColor("#092919")
-            live_wash.setAlpha(150)
-            painter.fillRect(rect, live_wash)
+            painter.fillRect(rect, _LIVE_WASH)
             if col == 0:
-                painter.fillRect(rect.left(), rect.top() + 1, 5, rect.height() - 2, QColor("#10b981"))
+                painter.fillRect(rect.left(), rect.top() + 1, 5, rect.height() - 2, _LIVE_BAR_CLR)
         elif is_standby:
-            sb_wash = QColor("#261a08")
-            sb_wash.setAlpha(160)
-            painter.fillRect(rect, sb_wash)
+            painter.fillRect(rect, _SB_WASH)
             if col == 0:
-                painter.fillRect(rect.left(), rect.top() + 1, 5, rect.height() - 2, QColor("#f59e0b"))
+                painter.fillRect(rect.left(), rect.top() + 1, 5, rect.height() - 2, _SB_BAR_CLR)
 
         if index.row() > 0 and cue_color != prev_color and (cue_color or prev_color):
-            div_clr = QColor(cue_color or prev_color)
+            div_clr = _cached_color(cue_color or prev_color, 155)
             if div_clr.isValid():
-                div_clr.setAlpha(155)
                 painter.setPen(QPen(div_clr, 1.5))
                 painter.drawLine(rect.left(), rect.top() + 1, rect.right(), rect.top() + 1)
 
@@ -229,8 +275,9 @@ def paint_cue_row_decorations(
         mid_y = float(rect.center().y())
 
         in_clr = get_link_rail_color(incoming, is_mono)
-        if in_clr is not None:
-            painter.setPen(QPen(in_clr, 2.0))
+        in_pen = _get_link_rail_pen(incoming, is_mono)
+        if in_clr is not None and in_pen is not None:
+            painter.setPen(in_pen)
             painter.drawLine(QPointF(rail_x, float(rect.top())), QPointF(rail_x, mid_y))
             painter.drawLine(QPointF(rail_x, mid_y), QPointF(rail_x + 6.0, mid_y))
             painter.setPen(Qt.PenStyle.NoPen)
@@ -243,8 +290,9 @@ def paint_cue_row_decorations(
             painter.drawPolygon(arrow)
 
         out_clr = get_link_rail_color(outgoing, is_mono)
-        if out_clr is not None:
-            painter.setPen(QPen(out_clr, 2.0))
+        out_pen = _get_link_rail_pen(outgoing, is_mono)
+        if out_clr is not None and out_pen is not None:
+            painter.setPen(out_pen)
             painter.drawLine(QPointF(rail_x, mid_y), QPointF(rail_x, float(rect.bottom()) + 0.5))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(out_clr)
@@ -470,6 +518,7 @@ class CueTableDelegate(QStyledItemDelegate):
                 gm_info = get_group_mode_pill(group_mode, is_mono)
                 if gm_info:
                     gm_txt, gm_bg, gm_fg, gm_border_spec = gm_info
+                    gm_txt = tr(gm_txt)
                     gm_border = gm_border_spec or gm_fg
                     if conflict_reason:
                         gm_txt = f"⚠️ {gm_txt}"
@@ -488,7 +537,7 @@ class CueTableDelegate(QStyledItemDelegate):
                     right_x -= gm_w + 4
 
                 if bool(index.data(ROLE_TIMELINE_COMPOSED)):
-                    tc_txt = "🎬 MULTI-TRACK"
+                    tc_txt = tr("🎬 MULTI-TRACK")
                     painter.setFont(tag_font)
                     fm_tc = painter.fontMetrics()
                     tc_w = fm_tc.horizontalAdvance(tc_txt) + 10
@@ -563,7 +612,7 @@ class CueTableDelegate(QStyledItemDelegate):
                     painter.setBrush(f_bg)
                     painter.drawRoundedRect(f_rect, 3, 3)
                     painter.setPen(f_fg)
-                    painter.drawText(f_rect, Qt.AlignmentFlag.AlignCenter, "⤵ AUTO")
+                    painter.drawText(f_rect, Qt.AlignmentFlag.AlignCenter, tr("⤵ AUTO"))
                     right_x -= fw + 4
                 elif follow_mode == "SIMULTANEOUS":
                     fw = 42
@@ -576,7 +625,7 @@ class CueTableDelegate(QStyledItemDelegate):
                     painter.setBrush(f_bg)
                     painter.drawRoundedRect(f_rect, 3, 3)
                     painter.setPen(f_fg)
-                    painter.drawText(f_rect, Qt.AlignmentFlag.AlignCenter, "⇉ SIM")
+                    painter.drawText(f_rect, Qt.AlignmentFlag.AlignCenter, tr("⇉ SIM"))
                     right_x -= fw + 4
 
             min_name_end = left_x + 52

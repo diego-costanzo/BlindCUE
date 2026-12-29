@@ -85,10 +85,15 @@ def target_layers(
         return []
     cue_list = list(cues)
     waiting = waiting or {}
-    can_wait = kind in (ACTION_STOP, ACTION_FADE)
+    can_wait = kind in (ACTION_STOP, ACTION_FADE, ACTION_RELEASE)
     target = spec["target"]
 
-    def supports_cue(cue: Cue) -> bool:
+    def supports_cue(cue: Cue, *, is_waiting: bool = False) -> bool:
+        if kind == ACTION_RELEASE and is_waiting:
+            # A cue still in Pre-Delay has no running player loop yet, but if it
+            # belongs to a "Loop Scena" group the operator can already release
+            # that group during the Pre-Delay transition between children.
+            return ShowEngine.group_mode_of(cue_list, cue) == GroupMode.LOOP.value
         if cue.media_type in media:
             return True
         # An IMAGE cue cannot loop on its own, but it can live inside a
@@ -104,7 +109,7 @@ def target_layers(
         if cue is not None and supports_cue(cue) and accept(cue):
             return True
         pending = waiting.get(layer) if can_wait else None
-        return pending is not None and supports_cue(pending) and accept(pending)
+        return pending is not None and supports_cue(pending, is_waiting=True) and accept(pending)
 
     layers = set(live) | (set(waiting) if can_wait else set())
     if target == ACTION_TARGET_LAYER:
@@ -116,6 +121,36 @@ def target_layers(
         ids = expand_cue_ids(cue_list, spec["cue_ids"])
         return sorted(l for l in layers if acts_on(l, lambda c: c.cue_id in ids))
     return sorted(l for l in layers if acts_on(l, lambda _c: True))
+
+
+def target_action_cue_ids(
+    spec: Mapping[str, object],
+    cues: Iterable[Cue],
+    waiting_action_ids: Iterable[int],
+    *,
+    exclude_cue_id: int | None = None,
+) -> list[int]:
+    """Pending action cue ids (in PRE/POST) that a STOP/FADE action must cancel.
+
+    ``target="all"`` cancels every other waiting action cue; ``target="cues"``
+    cancels waiting action cues explicitly chosen or nested inside a chosen
+    group (e.g. a delayed fade/note inside a SIMULTANEOUS scene being stopped).
+    """
+    spec = sanitize_action_spec(dict(spec))
+    if spec["kind"] not in (ACTION_STOP, ACTION_FADE):
+        return []
+    pending = {int(cid) for cid in waiting_action_ids}
+    if exclude_cue_id is not None:
+        pending.discard(int(exclude_cue_id))
+    if not pending:
+        return []
+    target = spec["target"]
+    if target == ACTION_TARGET_ALL:
+        return sorted(pending)
+    if target == ACTION_TARGET_CUES:
+        chosen = expand_cue_ids(cues, spec["cue_ids"])
+        return sorted(pending & chosen)
+    return []
 
 
 # What a stop/fade does on one layer.

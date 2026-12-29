@@ -1507,3 +1507,334 @@ def test_v304_simultaneous_chain_ending_on_group_sets_standby_and_live_rows(live
     table = mw._live_show_panel.live_table
     assert bool(table.item(2, 0).data(ROLE_IS_LIVE)) is True
     assert bool(table.item(3, 0).data(ROLE_IS_LIVE)) is True
+
+
+def test_v306_undo_cancels_pending_action_and_pre_cue_no_ghost_execution(live_harness, tmp_path):
+    """Undo removing a waiting ACTION or PRE cue cancels its wait and never runs a ghost cue."""
+    mw = live_harness["main_win"]
+    lp1 = live_harness["live_players"][1]
+    ctrl = live_harness["controller"]
+    scheduler = live_harness["scheduler"]
+
+    live_cue = Cue(
+        cue_id=400,
+        name="Bed Live",
+        file_path=_make_dummy_media(tmp_path, "bed_live.wav"),
+        media_type=MediaType.AUDIO,
+        layer=1,
+    )
+    mw._cues = [live_cue]
+    mw._refresh_cue_list(keep_selection=False, select_row=0)
+    mw._reset_undo_history()
+
+    # Start live_cue on L1
+    mw.cue_fired.emit(live_cue)
+    assert ctrl["active_live_cues"][1] is live_cue
+    assert live_cue.status == CueStatus.LIVE
+
+    # Add an ACTION_STOP (all) with short PRE and a replacement cue with short PRE, committing undo
+    stop_act = Cue(
+        cue_id=401,
+        name="Delayed Stop All",
+        file_path="",
+        media_type=MediaType.ACTION,
+        pre_delay=0.08,
+        action_spec={"kind": ACTION_STOP, "target": "all"},
+    )
+    pre_cue = Cue(
+        cue_id=402,
+        name="Delayed Replacement",
+        file_path=_make_dummy_media(tmp_path, "repl.wav"),
+        media_type=MediaType.AUDIO,
+        layer=1,
+        pre_delay=0.08,
+    )
+    mw._cues.extend([stop_act, pre_cue])
+    mw._refresh_cue_list(keep_selection=False)
+    mw._commit_undo_point()
+
+    mw.cue_fired.emit(stop_act)
+    mw.cue_fired.emit(pre_cue)
+    assert scheduler.pending_for_layer(1000 + 401, "PRE") is not None
+    assert scheduler.pending_for_layer(1, "PRE") is not None
+
+    # Undo removes stop_act and pre_cue while both are counting down PRE
+    mw._on_undo()
+    assert [c.cue_id for c in mw._cues] == [400]
+    assert scheduler.pending_for_layer(1000 + 401, "PRE") is None
+    assert scheduler.pending_for_layer(1, "PRE") is None
+
+    # Wait past their original 0.08s PRE: neither ghost action nor ghost media may fire!
+    _pump_events(0.16)
+    assert ctrl["active_live_cues"].get(1) is live_cue
+    assert lp1.playing is True
+    assert lp1.fade_out_calls == []
+    assert mw._cues[0].status == CueStatus.LIVE
+
+
+def test_v306_stop_silence_retires_active_cue_and_prevents_zombie_revival(live_harness, tmp_path):
+    """STOP_SILENCE retires the silenced cue from active_live_cues so cancelling PRE cannot revive it."""
+    mw = live_harness["main_win"]
+    lp1 = live_harness["live_players"][1]
+    ctrl = live_harness["controller"]
+    scheduler = live_harness["scheduler"]
+
+    cue_old = Cue(
+        cue_id=410,
+        name="Old Bed",
+        file_path=_make_dummy_media(tmp_path, "old_bed.wav"),
+        media_type=MediaType.AUDIO,
+        layer=1,
+    )
+    cue_new = Cue(
+        cue_id=411,
+        name="New Bed",
+        file_path=_make_dummy_media(tmp_path, "new_bed.wav"),
+        media_type=MediaType.AUDIO,
+        layer=1,
+        pre_delay=5.0,
+    )
+    stop_old = Cue(
+        cue_id=412,
+        name="Stop Old",
+        file_path="",
+        media_type=MediaType.ACTION,
+        action_spec={"kind": ACTION_STOP, "target": ACTION_TARGET_CUES, "cue_ids": [410]},
+    )
+    cancel_new = Cue(
+        cue_id=413,
+        name="Cancel New",
+        file_path="",
+        media_type=MediaType.ACTION,
+        action_spec={"kind": ACTION_STOP, "target": ACTION_TARGET_CUES, "cue_ids": [411]},
+    )
+    mw._cues = [cue_old, cue_new, stop_old, cancel_new]
+    mw._refresh_cue_list()
+
+    mw.cue_fired.emit(cue_old)
+    mw.cue_fired.emit(cue_new)
+    mw.cue_fired.emit(stop_old)
+
+    assert 1 not in ctrl["active_live_cues"]
+    assert 1 in ctrl["fading_layers"]
+    assert scheduler.pending_for_layer(1, "PRE") is not None
+
+    # Late position ticks from the silenced player must be ignored
+    lp1.signals.position_changed.emit(3.5)
+    assert ctrl["live_positions"][1] == 0.0
+
+    # Cancelling cue_new's PRE must leave Layer 1 idle rather than reviving cue_old
+    mw.cue_fired.emit(cancel_new)
+    assert scheduler.pending_for_layer(1, "PRE") is None
+    assert 1 not in ctrl["active_live_cues"]
+    assert cue_old.status == CueStatus.LOADED
+
+
+def test_v306_stop_group_cancels_waiting_child_action_and_demotes_group(live_harness, tmp_path):
+    """ACTION_STOP targeting a SIMULTANEOUS group stops media AND cancels delayed child actions."""
+    mw = live_harness["main_win"]
+    ctrl = live_harness["controller"]
+    scheduler = live_harness["scheduler"]
+
+    grp = Cue(
+        cue_id=420,
+        name="Scene With Delayed Action",
+        file_path="",
+        media_type=MediaType.GROUP,
+        group_mode=GroupMode.SIMULTANEOUS.value,
+    )
+    music = Cue(
+        cue_id=421,
+        name="Music",
+        file_path=_make_dummy_media(tmp_path, "scene_m.wav"),
+        media_type=MediaType.AUDIO,
+        layer=2,
+        parent_id=420,
+    )
+    child_act = Cue(
+        cue_id=422,
+        name="Delayed Opacity",
+        file_path="",
+        media_type=MediaType.ACTION,
+        parent_id=420,
+        pre_delay=0.08,
+        action_spec={"kind": ACTION_OPACITY, "target": ACTION_TARGET_LAYER, "layer": 1, "level": 0.2},
+    )
+    stop_grp = Cue(
+        cue_id=423,
+        name="Stop Scene",
+        file_path="",
+        media_type=MediaType.ACTION,
+        action_spec={"kind": ACTION_STOP, "target": ACTION_TARGET_CUES, "cue_ids": [420]},
+    )
+    mw._cues = [grp, music, child_act, stop_grp]
+    mw._refresh_cue_list()
+
+    mw._fire_cue_chain(0)
+    assert grp.status == CueStatus.LIVE
+    assert music.status == CueStatus.LIVE
+    assert scheduler.pending_for_layer(1000 + 422, "PRE") is not None
+
+    # Stop the group: music stops, delayed child action is cancelled, group badge returns LOADED
+    mw.cue_fired.emit(stop_grp)
+    assert scheduler.pending_for_layer(1000 + 422, "PRE") is None
+    assert music.status == CueStatus.LOADED
+    assert grp.status == CueStatus.LOADED
+    assert 2 not in ctrl["active_live_cues"]
+
+
+def test_v306_release_loop_during_child_pre_delay(live_harness, tmp_path):
+    """ACTION_RELEASE fired during a Loop Scena child's PRE releases the loop group."""
+    mw = live_harness["main_win"]
+    lp1 = live_harness["live_players"][1]
+    ctrl = live_harness["controller"]
+    scheduler = live_harness["scheduler"]
+
+    grp = Cue(
+        cue_id=430,
+        name="Loop Pre",
+        file_path="",
+        media_type=MediaType.GROUP,
+        group_mode=GroupMode.LOOP.value,
+    )
+    c1 = Cue(
+        cue_id=431,
+        name="Step 1",
+        file_path=_make_dummy_media(tmp_path, "s1.wav"),
+        media_type=MediaType.AUDIO,
+        layer=1,
+        parent_id=430,
+    )
+    c2 = Cue(
+        cue_id=432,
+        name="Step 2",
+        file_path=_make_dummy_media(tmp_path, "s2.wav"),
+        media_type=MediaType.AUDIO,
+        layer=1,
+        parent_id=430,
+        pre_delay=0.08,
+    )
+    rel = Cue(
+        cue_id=433,
+        name="Release",
+        file_path="",
+        media_type=MediaType.ACTION,
+        action_spec={"kind": ACTION_RELEASE, "target": ACTION_TARGET_CUES, "cue_ids": [430]},
+    )
+    mw._cues = [grp, c1, c2, rel]
+    mw._refresh_cue_list()
+
+    mw._fire_cue_chain(0)
+    assert ctrl["active_live_cues"][1] is c1
+
+    # c1 ends -> auto-follows into c2 which enters PRE (active_live_cues[1] is now empty)
+    lp1.signals.eof_reached.emit()
+    assert 1 not in ctrl["active_live_cues"]
+    assert scheduler.pending_for_layer(1, "PRE") is not None
+
+    # Fire ACTION_RELEASE while c2 is in PRE -> group 430 is released!
+    mw.cue_fired.emit(rel)
+    assert 430 in mw._released_groups
+
+    # Wait for c2 to launch, then end: must NOT wrap back to c1
+    assert _wait_until(lambda: ctrl["active_live_cues"].get(1) is c2, timeout_sec=1.0)
+    lp1.signals.eof_reached.emit()
+    assert 1 not in ctrl["active_live_cues"]
+
+
+def test_v306_delete_waiting_pre_cue_preserves_underlying_live_cue(live_harness, tmp_path):
+    """Deleting a non-LIVE cue waiting in PRE cancels only its PRE, keeping the LIVE cue on air."""
+    mw = live_harness["main_win"]
+    lp1 = live_harness["live_players"][1]
+    ctrl = live_harness["controller"]
+    scheduler = live_harness["scheduler"]
+
+    live_c = Cue(
+        cue_id=440,
+        name="Live Track",
+        file_path=_make_dummy_media(tmp_path, "live_t.wav"),
+        media_type=MediaType.AUDIO,
+        layer=1,
+    )
+    pre_c = Cue(
+        cue_id=441,
+        name="Pending Track",
+        file_path=_make_dummy_media(tmp_path, "pend_t.wav"),
+        media_type=MediaType.AUDIO,
+        layer=1,
+        pre_delay=5.0,
+    )
+    mw._cues = [live_c, pre_c]
+    mw._refresh_cue_list()
+
+    mw.cue_fired.emit(live_c)
+    mw.cue_fired.emit(pre_c)
+    assert ctrl["active_live_cues"][1] is live_c
+    assert scheduler.pending_for_layer(1, "PRE") is not None
+
+    # Delete pre_c: only PRE is cancelled; live_c remains LIVE and playing
+    mw._cue_list.setCurrentRow(1)
+    mw._on_delete_cue()
+    assert scheduler.pending_for_layer(1, "PRE") is None
+    assert ctrl["active_live_cues"][1] is live_c
+    assert live_c.status == CueStatus.LIVE
+    assert lp1.playing is True
+    assert lp1.fade_out_calls == []
+
+
+def test_v307_leaving_dual_mode_cleans_pending_b_groups_countdown_and_guides(live_harness, tmp_path):
+    """Leaving DUAL clears PRE-delayed B children, demotes idle LIVE group, clears B countdown/guides, and re-syncs warm deck."""
+    from PySide6.QtGui import QColor, QImage
+
+    mw = live_harness["main_win"]
+    out_b = live_harness["output_win_b"]
+    device_mgr = live_harness["device_mgr"]
+    scheduler = live_harness["scheduler"]
+
+    device_mgr._mode = "dual"
+    mw._on_output_mode_changed("dual")
+
+    grp = Cue(
+        cue_id=450,
+        name="B-Only Group",
+        file_path="",
+        media_type=MediaType.GROUP,
+        group_mode=GroupMode.SIMULTANEOUS.value,
+        layer=1,
+        exclusive=True,
+    )
+    child_b = Cue(
+        cue_id=451,
+        name="B Pending Child",
+        file_path=_make_dummy_media(tmp_path, "b_pre.wav"),
+        media_type=MediaType.AUDIO,
+        layer=1,
+        output_target="B",
+        parent_id=450,
+        pre_delay=5.0,
+    )
+    mw._cues = [grp, child_b]
+    mw._refresh_cue_list()
+
+    # Fire group -> child_b waits in PRE on runtime layer 4 (Output B)
+    mw._fire_cue_chain(0)
+    assert grp.status == CueStatus.LIVE
+    assert scheduler.pending_for_layer(4, "PRE") is not None
+
+    # Put a countdown overlay + calibration guides on Output B
+    cd_img = QImage(64, 64, QImage.Format.Format_ARGB32_Premultiplied)
+    cd_img.fill(QColor(255, 0, 0, 255))
+    out_b.show_countdown_overlay(cd_img)
+    out_b.set_calibration_guides_visible(True)
+    assert out_b._countdown_item.isVisible() is True
+    assert out_b.is_calibration_guides_visible() is True
+
+    # Leave DUAL mode (e.g. projector B disconnected)
+    device_mgr._mode = "single"
+    device_mgr.output_mode_changed.emit("single")
+
+    assert scheduler.pending_for_layer(4, "PRE") is None
+    assert grp.status == CueStatus.LOADED, "Group with only PRE children on B must not stay LIVE"
+    assert mw._exclusive_blocker() is None
+    assert out_b._countdown_item.isVisible() is False
+    assert out_b.is_calibration_guides_visible() is False

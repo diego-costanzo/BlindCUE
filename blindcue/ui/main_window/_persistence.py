@@ -52,7 +52,7 @@ class _PersistenceMixin:
             self._autosave_retry_pending = True
             return
         try:
-            if not self._live_mode:
+            if not self._live_mode and not getattr(self._undo, "restoring", False):
                 self._apply_inspector_to_cue()
             settings: dict[str, Any] = {"layer0_image": self._layer0_image} if self._layer0_image else {}
             settings["surfaces"] = [s.to_dict() for s in self._surfaces]
@@ -123,10 +123,18 @@ class _PersistenceMixin:
                     logger.warning("[RECOVERY] Error recovering cue: %s", exc)
             raw_idx = recovery.get("current_cue_index", -1)
             try:
-                self._current_index = int(raw_idx)
+                idx_val = int(raw_idx)
             except (TypeError, ValueError):
+                idx_val = -1
+            if not self._cues:
                 self._current_index = -1
+            elif 0 <= idx_val < len(self._cues):
+                self._current_index = idx_val
+            else:
+                self._current_index = 0
             self._live_resume_id = None
+            self._live_design_dirty = False
+            self._last_selection_sig = None
             self._played_ids.clear()
             self._released_groups.clear()  # cue ids repeat between shows
             self._checklist_ticks = {}
@@ -191,6 +199,11 @@ class _PersistenceMixin:
 
     @Slot()
     def _on_new_show(self) -> None:
+        if self._live_mode:
+            self._status_label.setText(
+                "Esci dalla modalità LIVE (F5) prima di creare un nuovo show"
+            )
+            return
         if not self._confirm_save_if_modified(
             "Nuovo Show",
             "Ci sono modifiche non salvate nel progetto corrente.\nVuoi salvarle prima di creare un nuovo show?",
@@ -199,14 +212,26 @@ class _PersistenceMixin:
 
         if any(c.status == CueStatus.LIVE for c in self._cues) or bool(self._live_phase_tags):
             self._on_panic()
+        cancel_bg = getattr(self, "_cancel_background_workers", None)
+        if callable(cancel_bg):
+            cancel_bg()
+        if hasattr(self, "_waveform_cache"):
+            self._waveform_cache.clear()
+        if hasattr(self, "_silent_tracks"):
+            self._silent_tracks.clear()
         self.show_reset_requested.emit()
 
         self._cues.clear()
         self._current_index = -1
         self._live_resume_id = None
+        self._live_design_dirty = False
+        self._last_selection_sig = None
         self._played_ids.clear()
         self._released_groups.clear()  # cue ids repeat between shows
         self._checklist_ticks = {}
+        self._suspended_checklist_id = None
+        if getattr(self, "_note_banner", None) is not None and self._note_banner.is_shown():
+            self._note_banner.dismiss()
         self._current_project_path = None
         self._project_bundled = False
         self._surfaces = [create_default_surface()]
@@ -225,6 +250,11 @@ class _PersistenceMixin:
 
     @Slot()
     def _on_open_show(self) -> None:
+        if self._live_mode:
+            self._status_label.setText(
+                "Esci dalla modalità LIVE (F5) prima di aprire un altro show"
+            )
+            return
         if not self._confirm_save_if_modified(
             "Apri Show",
             "Ci sono modifiche non salvate.\nVuoi salvare prima di aprire un altro show?",
@@ -304,6 +334,11 @@ class _PersistenceMixin:
 
     def _open_recent_project(self, file_path: str) -> None:
         """Open a project chosen from the recent list, guarding a missing file."""
+        if self._live_mode:
+            self._status_label.setText(
+                "Esci dalla modalità LIVE (F5) prima di aprire un altro show"
+            )
+            return
         if not os.path.isfile(file_path):
             self._forget_recent_project(file_path)
             QMessageBox.warning(
@@ -338,13 +373,30 @@ class _PersistenceMixin:
             self._ensure_text_cues_rendered(cues)
             if any(c.status == CueStatus.LIVE for c in self._cues) or bool(self._live_phase_tags):
                 self._on_panic()
+            cancel_bg = getattr(self, "_cancel_background_workers", None)
+            if callable(cancel_bg):
+                cancel_bg()
+            if hasattr(self, "_waveform_cache"):
+                self._waveform_cache.clear()
+            if hasattr(self, "_silent_tracks"):
+                self._silent_tracks.clear()
             self.show_reset_requested.emit()
             self._cues = cues
-            self._current_index = current_idx
+            if not cues:
+                self._current_index = -1
+            elif 0 <= current_idx < len(cues):
+                self._current_index = current_idx
+            else:
+                self._current_index = 0
             self._live_resume_id = None
+            self._live_design_dirty = False
+            self._last_selection_sig = None
             self._played_ids.clear()
             self._released_groups.clear()  # cue ids repeat between shows
             self._checklist_ticks = {}
+            self._suspended_checklist_id = None
+            if getattr(self, "_note_banner", None) is not None and self._note_banner.is_shown():
+                self._note_banner.dismiss()
             self._current_project_path = file_path
             # A show saved as a portable bundle must stay one on the next Ctrl+S.
             self._project_bundled = self._project_manager.uses_media_archive(file_path, cues)
@@ -654,9 +706,16 @@ class _PersistenceMixin:
                 event.ignore()
                 return
 
-        cancel_analyzers = getattr(self, "_cancel_active_analyzers", None)
-        if callable(cancel_analyzers):
-            cancel_analyzers()
+        cancel_bg = getattr(self, "_cancel_background_workers", None)
+        if callable(cancel_bg):
+            cancel_bg()
+        else:
+            cancel_analyzers = getattr(self, "_cancel_active_analyzers", None)
+            if callable(cancel_analyzers):
+                cancel_analyzers()
+        analysis_pool = getattr(self, "_thread_pool", None)
+        if analysis_pool is not None and hasattr(analysis_pool, "waitForDone"):
+            analysis_pool.waitForDone(1500)
         app = QApplication.instance()
         if app is not None:
             app.removeEventFilter(self)
@@ -671,11 +730,17 @@ class _PersistenceMixin:
         # for any in-flight background write to finish, so a late worker cannot
         # overwrite the clean-exit marker and trigger a spurious crash-recovery
         # prompt on the next launch.
+        for t in getattr(self, "_director_check_timers", ()) or ():
+            try:
+                t.stop()
+            except RuntimeError:
+                pass
         autosave_timer = getattr(self, "_autosave_timer", None)
         if autosave_timer is not None:
             autosave_timer.stop()
         if hasattr(self, "_flush_pending_go_autosave"):
             self._flush_pending_go_autosave()
+        self._autosave_retry_pending = False
         autosave_pool = getattr(self, "_autosave_pool", None)
         if autosave_pool is not None:
             autosave_pool.waitForDone(5000)

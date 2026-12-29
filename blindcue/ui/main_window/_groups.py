@@ -47,9 +47,18 @@ class _GroupsMixin:
             # Never split another existing group's contiguous block when inserting the new group
             insert_pos = min(insert_pos, len(remaining_cues))
             if 0 < insert_pos < len(remaining_cues) and remaining_cues[insert_pos].parent_id is not None:
-                split_pid = remaining_cues[insert_pos].parent_id
-                while insert_pos < len(remaining_cues) and remaining_cues[insert_pos].parent_id == split_pid:
-                    insert_pos += 1
+                root_idx = insert_pos
+                seen_pids: set[int] = set()
+                while 0 <= root_idx < len(remaining_cues) and remaining_cues[root_idx].parent_id is not None:
+                    pid = remaining_cues[root_idx].parent_id
+                    if pid in seen_pids:
+                        break
+                    seen_pids.add(pid)
+                    p_idx = next((i for i, c in enumerate(remaining_cues) if c.cue_id == pid), -1)
+                    if p_idx < 0:
+                        break
+                    root_idx = p_idx
+                insert_pos = block_end(remaining_cues, root_idx) + 1
             # Set parent_id on all sel_cues
             for c in sel_cues:
                 c.parent_id = group_cue.cue_id
@@ -97,10 +106,12 @@ class _GroupsMixin:
         if self._undo.is_debounce_active():
             self._commit_undo_point()
 
-        # Detach children
+        # Detach children (promote to enclosing group if this was a nested sub-group)
+        outer_parent_id = target_group.parent_id
         for c in self._cues:
             if c.parent_id == target_group.cue_id:
-                c.parent_id = None
+                c.parent_id = outer_parent_id
+        self._released_groups.discard(target_group.cue_id)
 
         # Remove group cue
         if target_group in self._cues:
@@ -179,16 +190,12 @@ class _GroupsMixin:
         parent_group = next((c for c in self._cues if c.cue_id == child.parent_id), None)
         if self._undo.is_debounce_active():
             self._commit_undo_point()
-        child.parent_id = None
+        outer_parent_id = parent_group.parent_id if parent_group is not None else None
+        child.parent_id = outer_parent_id
         if parent_group is not None:
-            siblings = [c for c in self._cues if c.parent_id == parent_group.cue_id and c != child]
             self._cues.remove(child)
-            if siblings:
-                last_sibling_idx = self._cues.index(siblings[-1])
-                self._cues.insert(last_sibling_idx + 1, child)
-            else:
-                p_idx = self._cues.index(parent_group)
-                self._cues.insert(p_idx + 1, child)
+            p_idx = self._cues.index(parent_group)
+            self._cues.insert(block_end(self._cues, p_idx) + 1, child)
         target_row = self._cues.index(child)
         self._refresh_cue_list(keep_selection=False, select_row=target_row)
         if not getattr(self, "_undo_batch", False):
@@ -253,6 +260,8 @@ class _GroupsMixin:
 
         for c in sel_cues:
             c.group_mode = mode
+            if mode != GroupMode.LOOP.value:
+                self._released_groups.discard(c.cue_id)
 
         self._refresh_rows_in_place(list(range(len(self._cues))))
         _anchor_row, cue = self._anchor_row_and_cue()
@@ -279,7 +288,10 @@ class _GroupsMixin:
         if not group_cue or group_cue.media_type != MediaType.GROUP:
             return
 
-        child_cues = [c for c in self._cues if c.parent_id == group_cue.cue_id]
+        child_cues = [
+            c for c in self._cues
+            if c.parent_id == group_cue.cue_id and c.media_type != MediaType.GROUP
+        ]
         if not child_cues:
             QMessageBox.information(
                 self,
@@ -298,6 +310,9 @@ class _GroupsMixin:
             self._mark_modified(True)
             self._refresh_cue_list(keep_selection=True)
             self._update_inspector(group_cue)
+            for c in child_cues:
+                if c.status == CueStatus.LIVE and c.media_type.has_file:
+                    self.live_automation_updated.emit(c)
             self._auto_save()
             self._status_label.setText(
                 f"Studio Timeline: Gruppo '{group_cue.name}' sincronizzato con successo ({len(child_cues)} file allineati sui layer)"

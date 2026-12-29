@@ -13,6 +13,8 @@ from ui.main_window._common import (  # noqa: F401
 
 class _CueManipMixin:
     def _on_add_media(self, media_type: MediaType) -> None:
+        if self._live_mode:
+            return
         ext_map = {
             MediaType.VIDEO: "Video (*.mp4 *.mkv *.avi *.mov *.webm)",
             MediaType.AUDIO: "Audio (*.mp3 *.wav *.flac *.ogg *.aac *.m4a)",
@@ -80,6 +82,8 @@ class _CueManipMixin:
     # ── Text cues (captions) ──────────────────────────────────────────
     def _on_add_text_cue(self) -> None:
         """Create a caption cue on Layer 3 with soft fades."""
+        if self._live_mode:
+            return
         from engine.text_render import render_text_png, text_cue_name
 
         from ui.text_cue_dialog import TextCueDialog
@@ -102,6 +106,8 @@ class _CueManipMixin:
 
     def _on_edit_text_cue(self) -> None:
         """Re-open the caption editor for the selected text cue."""
+        if self._live_mode:
+            return
         from engine.text_render import render_text_png, text_cue_name
 
         from ui.text_cue_dialog import TextCueDialog
@@ -137,6 +143,8 @@ class _CueManipMixin:
     @Slot(dict)
     def _on_inspector_text_spec_edited(self, spec: dict) -> None:
         """Apply live caption edits from the contextual Inspector 'Testo' tab."""
+        if self._live_mode:
+            return
         from engine.text_render import normalize_spec, render_text_png, text_cue_name
 
         sel_cues = self._selected_cues()
@@ -170,6 +178,8 @@ class _CueManipMixin:
 
     @Slot(str)
     def _on_file_dropped(self, file_path: str) -> None:
+        if self._live_mode:
+            return
         self._add_cue_from_file(file_path)
 
     def _on_files_dropped_on_list(self, paths: list[str], row: int) -> None:
@@ -210,6 +220,20 @@ class _CueManipMixin:
         moving_cue = self._cues[row]
         new_row: int | None = None
 
+        def _ancestor_with_parent(idx: int, wanted_parent: int | None) -> int:
+            cur = idx
+            seen: set[int] = set()
+            while 0 <= cur < len(self._cues) and self._cues[cur].parent_id != wanted_parent:
+                pid = self._cues[cur].parent_id
+                if pid is None or pid in seen:
+                    break
+                seen.add(pid)
+                p_idx = next((i for i, c in enumerate(self._cues) if c.cue_id == pid), -1)
+                if p_idx < 0:
+                    break
+                cur = p_idx
+            return cur
+
         if moving_cue.media_type == MediaType.GROUP:
             # Move the entire group block [row .. blk_end] as one contiguous unit so
             # its children never detach and neighboring groups are never split.
@@ -220,12 +244,10 @@ class _CueManipMixin:
                     return
                 prev_idx = row - 1
                 prev_cue = self._cues[prev_idx]
-                if prev_cue.parent_id is not None:
-                    p_idx = next(
-                        (i for i, c in enumerate(self._cues) if c.cue_id == prev_cue.parent_id),
-                        prev_idx,
-                    )
-                    prev_idx = p_idx
+                if moving_cue.parent_id is not None and prev_cue.cue_id == moving_cue.parent_id:
+                    moving_cue.parent_id = prev_cue.parent_id
+                elif prev_cue.parent_id != moving_cue.parent_id:
+                    prev_idx = _ancestor_with_parent(prev_idx, moving_cue.parent_id)
                 if self._undo.is_debounce_active():
                     self._commit_undo_point()
                 del self._cues[row:blk_end + 1]
@@ -235,6 +257,9 @@ class _CueManipMixin:
                 after_idx = blk_end + 1
                 if after_idx >= len(self._cues):
                     return
+                if moving_cue.parent_id is not None and self._cues[after_idx].parent_id != moving_cue.parent_id:
+                    parent_c = next((c for c in self._cues if c.cue_id == moving_cue.parent_id), None)
+                    moving_cue.parent_id = parent_c.parent_id if parent_c is not None else None
                 next_end = block_end(self._cues, after_idx)
                 if self._undo.is_debounce_active():
                     self._commit_undo_point()
@@ -254,10 +279,7 @@ class _CueManipMixin:
             if moving_cue.parent_id is None:
                 # Root cue: jump over an adjacent group block instead of splitting it.
                 if delta < 0 and target_cue.parent_id is not None:
-                    dest = next(
-                        (i for i, c in enumerate(self._cues) if c.cue_id == target_cue.parent_id),
-                        target_row,
-                    )
+                    dest = _ancestor_with_parent(target_row, None)
                     self._cues.pop(row)
                     self._cues.insert(dest, moving_cue)
                     new_row = dest
@@ -272,14 +294,21 @@ class _CueManipMixin:
             else:
                 # Child cue inside a group
                 if delta < 0 and moving_cue.parent_id == target_cue.cue_id:
-                    moving_cue.parent_id = None
+                    moving_cue.parent_id = target_cue.parent_id
                     self._cues[row], self._cues[target_row] = self._cues[target_row], self._cues[row]
                     new_row = target_row
                     self._status_label.setText(
                         f"Estratta cue '{moving_cue.name}' dal gruppo (spostata sopra la scena)"
                     )
+                elif delta < 0 and target_cue.parent_id != moving_cue.parent_id:
+                    # Jump over a sibling nested sub-group block cleanly.
+                    dest = _ancestor_with_parent(target_row, moving_cue.parent_id)
+                    self._cues.pop(row)
+                    self._cues.insert(dest, moving_cue)
+                    new_row = dest
                 elif delta > 0 and target_cue.parent_id != moving_cue.parent_id:
-                    moving_cue.parent_id = None
+                    parent_c = next((c for c in self._cues if c.cue_id == moving_cue.parent_id), None)
+                    moving_cue.parent_id = parent_c.parent_id if parent_c is not None else None
                     if target_cue.media_type == MediaType.GROUP:
                         dest_end = block_end(self._cues, target_row)
                         self._cues.pop(row)
@@ -291,6 +320,12 @@ class _CueManipMixin:
                     self._status_label.setText(
                         f"Estratta cue '{moving_cue.name}' dal gruppo (spostata sotto la scena)"
                     )
+                elif delta > 0 and target_cue.media_type == MediaType.GROUP:
+                    # Jump below a sibling nested sub-group block instead of splitting it.
+                    dest_end = block_end(self._cues, target_row)
+                    self._cues.pop(row)
+                    self._cues.insert(dest_end, moving_cue)
+                    new_row = dest_end
                 else:
                     self._cues[row], self._cues[target_row] = self._cues[target_row], self._cues[row]
                     new_row = target_row
@@ -333,7 +368,9 @@ class _CueManipMixin:
         self._undo.update_current_index(anchor_row)
 
         removed = [self._cues.pop(r) for r in sorted(sel_rows, reverse=True)]
+        remaining_ids = {c.cue_id for c in self._cues}
         cleared_slots: set[int] = set()
+        cancelled_wait_slots: set[int] = set()
         for rem in removed:
             had_phase = rem.cue_id in self._live_phase_tags
             if had_phase:
@@ -342,16 +379,37 @@ class _CueManipMixin:
             if rem.media_type == MediaType.ACTION:
                 # No layer of its own: only its pending Pre-Delay / Auto-GO wait goes.
                 self.action_cancel_requested.emit(rem.cue_id)
+                if getattr(self, "_suspended_checklist_id", None) == rem.cue_id:
+                    self._suspended_checklist_id = None
+                banner = getattr(self, "_note_banner", None)
+                if banner is not None and banner.cue_id() == rem.cue_id:
+                    banner.dismiss()
             elif rem.media_type != MediaType.GROUP and (rem.status == CueStatus.LIVE or had_phase):
                 slot = self._runtime_slot(rem)
-                if slot not in cleared_slots:
+                other_live_on_slot = (
+                    rem.status != CueStatus.LIVE
+                    and any(
+                        c.status == CueStatus.LIVE
+                        and c.media_type != MediaType.GROUP
+                        and self._runtime_slot(c) == slot
+                        for c in self._cues
+                    )
+                )
+                if other_live_on_slot:
+                    if slot not in cancelled_wait_slots:
+                        cancelled_wait_slots.add(slot)
+                        self.waiting_cancel_requested.emit(slot)
+                elif slot not in cleared_slots:
                     cleared_slots.add(slot)
                     self._reset_live_label(slot)
                     self.layer_clear_requested.emit(slot)
             if rem.media_type == MediaType.GROUP:
+                self._released_groups.discard(rem.cue_id)
+                promoted_parent = rem.parent_id if rem.parent_id in remaining_ids else None
                 for c in self._cues:
                     if c.parent_id == rem.cue_id:
-                        c.parent_id = None
+                        c.parent_id = promoted_parent
+        ShowEngine.demote_idle_live_groups(self._cues, self._live_phase_tags)
         first_row = sel_rows[0]
         self._refresh_cue_list(keep_selection=False)
         if self._cues:

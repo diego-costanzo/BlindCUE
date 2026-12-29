@@ -493,6 +493,12 @@ class SurfaceCanvasWidget(QWidget):
     def paintEvent(self, event) -> None:
         """Paint the output canvas and the editable projection surfaces."""
         painter = QPainter(self)
+        try:
+            self._paint_surface_canvas(painter)
+        finally:
+            painter.end()
+
+    def _paint_surface_canvas(self, painter: QPainter) -> None:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
         theme = get_active_theme()
@@ -1278,11 +1284,11 @@ class SurfaceMappingDialog(QDialog):
         return max(0.0, min(1.0, val / 100.0))
 
     def _set_unit_mode(self, mode: str) -> None:
+        self.btn_unit_px.setChecked(mode == "px")
+        self.btn_unit_pct.setChecked(mode == "percent")
         if self._unit_mode == mode:
             return
         self._unit_mode = mode
-        self.btn_unit_px.setChecked(mode == "px")
-        self.btn_unit_pct.setChecked(mode == "percent")
         self.canvas.set_unit_mode(mode)
         self._configure_spinboxes_for_unit()
         self._load_active_surface_to_controls()
@@ -1464,6 +1470,8 @@ class SurfaceMappingDialog(QDialog):
 
         self.canvas.set_surfaces(self._surfaces, self._active_id)
         self.canvas.set_active_corner(self._active_corner)
+        if self.btn_live_guides.isChecked():
+            self._output.set_calibration_guides_visible(True, active_surface_id=self._active_id)
         self._sync_to_output()
         self._updating_ui = False
 
@@ -1505,6 +1513,8 @@ class SurfaceMappingDialog(QDialog):
 
     def _set_surface_mode(self, mode: str) -> None:
         s = self._get_active_surface()
+        self.btn_mode_rect.setChecked(mode == SurfaceMode.RECTANGLE.value)
+        self.btn_mode_quad.setChecked(mode == SurfaceMode.QUAD.value)
         if s.mode == mode:
             return
         s.mode = mode
@@ -1617,15 +1627,15 @@ class SurfaceMappingDialog(QDialog):
         if self._unit_mode == "px":
             sw_px = max(1.0, float(self._output_res[0]) * s.w)
             sh_px = max(1.0, float(self._output_res[1]) * s.h)
-            s.hole_x = max(0.0, min(1.0, self.spin_hx.value() / sw_px))
-            s.hole_y = max(0.0, min(1.0, self.spin_hy.value() / sh_px))
             s.hole_w = max(0.01, min(1.0, self.spin_hw.value() / sw_px))
             s.hole_h = max(0.01, min(1.0, self.spin_hh.value() / sh_px))
+            s.hole_x = max(0.0, min(1.0 - s.hole_w, self.spin_hx.value() / sw_px))
+            s.hole_y = max(0.0, min(1.0 - s.hole_h, self.spin_hy.value() / sh_px))
         else:
-            s.hole_x = max(0.0, min(1.0, self.spin_hx.value() / 100.0))
-            s.hole_y = max(0.0, min(1.0, self.spin_hy.value() / 100.0))
             s.hole_w = max(0.01, min(1.0, self.spin_hw.value() / 100.0))
             s.hole_h = max(0.01, min(1.0, self.spin_hh.value() / 100.0))
+            s.hole_x = max(0.0, min(1.0 - s.hole_w, self.spin_hx.value() / 100.0))
+            s.hole_y = max(0.0, min(1.0 - s.hole_h, self.spin_hy.value() / 100.0))
         self.canvas.update()
         self._sync_to_output()
 

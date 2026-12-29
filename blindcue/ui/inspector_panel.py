@@ -1408,10 +1408,9 @@ class CueInspectorPanel(QGroupBox):
             card.setStyleSheet(
                 f"QFrame#inspCard {{ background-color: {card_bg}; border: 1px solid {card_border}; border-radius: 6px; }}"
             )
-        active_t = get_active_theme()
         for title_lbl in self.findChildren(QLabel, "inspCardTitle"):
             title_lbl.setStyleSheet(
-                f"color: {active_t.accent}; font-size: 10px; font-weight: bold; letter-spacing: 0.4px; border: none; background: transparent;"
+                f"color: {theme.accent}; font-size: 10px; font-weight: bold; letter-spacing: 0.4px; border: none; background: transparent;"
             )
 
         # 2. Timing Pipeline Banner
@@ -1531,9 +1530,9 @@ class CueInspectorPanel(QGroupBox):
                 )
             else:
                 self.btn_scan_loudness.setStyleSheet(
-                    f"QPushButton {{ background-color: {active_t.button_bg}; color: {active_t.accent}; border: 1px solid {active_t.button_border}; "
+                    f"QPushButton {{ background-color: {theme.button_bg}; color: {theme.accent}; border: 1px solid {theme.button_border}; "
                     f"border-radius: 4px; font-size: 10px; font-weight: bold; padding: 3px 8px; }} "
-                    f"QPushButton:hover {{ background-color: {active_t.button_hover_bg}; border-color: {active_t.accent}; color: #ffffff; }}"
+                    f"QPushButton:hover {{ background-color: {theme.button_hover_bg}; border-color: {theme.accent}; color: #ffffff; }}"
                 )
 
         if hasattr(self, "chk_normalize_cue") and self.chk_normalize_cue is not None:
@@ -1561,7 +1560,7 @@ class CueInspectorPanel(QGroupBox):
                     QCheckBox {{
                         font-weight: bold;
                         font-size: 11px;
-                        color: {active_t.accent};
+                        color: {theme.accent};
                         spacing: 6px;
                         background: transparent;
                     }}
@@ -1569,11 +1568,11 @@ class CueInspectorPanel(QGroupBox):
                         width: 16px;
                         height: 16px;
                         border-radius: 3px;
-                        border: 1px solid {active_t.accent};
-                        background-color: {active_t.input_bg};
+                        border: 1px solid {theme.accent};
+                        background-color: {theme.input_bg};
                     }}
-                    QCheckBox::indicator:checked {{ background-color: {active_t.accent_muted}; }}
-                    QCheckBox::indicator:hover {{ border-color: {active_t.accent_hover}; }}
+                    QCheckBox::indicator:checked {{ background-color: {theme.accent_muted}; }}
+                    QCheckBox::indicator:hover {{ border-color: {theme.accent_hover}; }}
                 """)
 
     @staticmethod

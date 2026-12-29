@@ -16,12 +16,10 @@ class _MenuMixin:
         mb = self.menuBar()
 
         file_menu = mb.addMenu("&File")
-        file_menu.addAction(
-            QAction("&New Show", self, shortcut=QKeySequence.StandardKey.New, triggered=self._on_new_show)
-        )
-        file_menu.addAction(
-            QAction("&Open Show…", self, shortcut=QKeySequence.StandardKey.Open, triggered=self._on_open_show)
-        )
+        self._act_new_show = QAction("&New Show", self, shortcut=QKeySequence.StandardKey.New, triggered=self._on_new_show)
+        file_menu.addAction(self._act_new_show)
+        self._act_open_show = QAction("&Open Show…", self, shortcut=QKeySequence.StandardKey.Open, triggered=self._on_open_show)
+        file_menu.addAction(self._act_open_show)
         # Recent projects: the list is rebuilt on open so it always reflects
         # what was saved/loaded during this session and in previous ones.
         self._recent_menu = file_menu.addMenu("Apri &recenti")
@@ -34,9 +32,8 @@ class _MenuMixin:
             QAction("Save Show &As…", self, shortcut=QKeySequence("Ctrl+Shift+S"), triggered=self._on_save_as_show)
         )
         file_menu.addSeparator()
-        file_menu.addAction(
-            QAction("⚡ &Ottimizza Media dello Show (Full HD / 2K)…", self, triggered=self._on_open_media_optimizer)
-        )
+        self._act_media_optimizer = QAction("⚡ &Ottimizza Media dello Show (Full HD / 2K)…", self, triggered=self._on_open_media_optimizer)
+        file_menu.addAction(self._act_media_optimizer)
         file_menu.addSeparator()
         file_menu.addAction(
             QAction("&Quit", self, shortcut=QKeySequence.StandardKey.Quit, triggered=self._on_quit)
@@ -634,7 +631,7 @@ class _MenuMixin:
         self._btn_remote_status = QPushButton("📡 Remoto: OFF")
         self._btn_remote_status.setFixedHeight(22)
         self._btn_remote_status.setMinimumWidth(168)
-        self._btn_remote_status.setStyleSheet("color: #64748b;")
+        self._btn_remote_status.setStyleSheet(f"color: {get_active_theme().text_muted};")
         self._btn_remote_status.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_remote_status.setToolTip(
             "Controllo Remoto LAN per Smartphone/Tablet (Web) e OSC.\n"
@@ -648,17 +645,13 @@ class _MenuMixin:
         self._btn_countdown = QPushButton("⏱ Timer")
         self._btn_countdown.setFixedHeight(22)
         self._btn_countdown.setMinimumWidth(112)
-        self._btn_countdown.setStyleSheet(
-            "QPushButton { background-color: #16202e; color: #94a3b8; border: 1px solid #2d3e56; "
-            "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 0 8px; }"
-            "QPushButton:hover { border-color: #38bdf8; color: #e2e8f0; }"
-        )
         self._btn_countdown.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_countdown.setToolTip(
             "Timer & Conto alla Rovescia Live (Orologio di sistema / Conferenze).\n"
             "Overlay trasparente su Uscita A o B con evento automatico allo ZERO."
         )
         self._btn_countdown.clicked.connect(self.open_countdown_dialog)
+        self.set_countdown_status_pill("IDLE", "")
         sb.addWidget(self._btn_countdown)
 
         self._status_label = QLabel("Ready — No show loaded")
@@ -705,6 +698,8 @@ class _MenuMixin:
 
     def set_countdown_status_pill(self, state: str, text: str) -> None:
         """Reflect armed/live countdown status directly on the status-bar button."""
+        self._countdown_status_state = str(state or "IDLE")
+        self._countdown_status_text = str(text or "")
         btn = getattr(self, "_btn_countdown", None)
         if btn is None:
             return
@@ -728,9 +723,10 @@ class _MenuMixin:
                 "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 0 8px; }"
             )
         else:
+            t = get_active_theme()
             btn.setText("⏱ Timer")
             btn.setStyleSheet(
-                "QPushButton { background-color: #16202e; color: #94a3b8; border: 1px solid #2d3e56; "
+                f"QPushButton {{ background-color: {t.button_bg}; color: {t.text_muted}; border: 1px solid {t.button_border}; "
                 "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 0 8px; }"
-                "QPushButton:hover { border-color: #38bdf8; color: #e2e8f0; }"
+                f"QPushButton:hover {{ border-color: {t.accent}; color: {t.text}; }}"
             )

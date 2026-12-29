@@ -155,6 +155,10 @@ def test_undo_restore_snapshot_rerenders_missing_text_cue_without_double_render(
             self._current_index = -1
             self._last_selection_sig = None
             self._live_mirror_active = False
+            self._live_phase_tags: dict[int, str] = {}
+            self._live_fractions: dict[int, tuple[float, bool]] = {}
+            self._live_resume_id: int | None = None
+            self._released_groups: set[int] = set()
 
         def _current_row_or_index(self) -> int:
             return self._current_index

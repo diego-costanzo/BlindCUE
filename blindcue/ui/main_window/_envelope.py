@@ -16,7 +16,7 @@ from ui.main_window._common import (  # noqa: F401
 class _EnvelopeMixin:
     @Slot(float)
     def _on_waveform_fade_in_changed(self, new_fi: float) -> None:
-        if not math.isfinite(new_fi):
+        if self._live_mode or not math.isfinite(new_fi):
             return
         sel_cues = self._selected_cues()
         if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
@@ -35,7 +35,7 @@ class _EnvelopeMixin:
 
     @Slot(float)
     def _on_waveform_fade_out_changed(self, new_fo: float) -> None:
-        if not math.isfinite(new_fo):
+        if self._live_mode or not math.isfinite(new_fo):
             return
         sel_cues = self._selected_cues()
         if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
@@ -54,6 +54,8 @@ class _EnvelopeMixin:
 
     @Slot(str)
     def _on_waveform_fade_curve_changed(self, curve: str) -> None:
+        if self._live_mode:
+            return
         sel_cues = self._selected_cues()
         if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
             return
@@ -75,6 +77,8 @@ class _EnvelopeMixin:
 
     @Slot(str, list)
     def _on_envelope_points_changed(self, mode: str, points: list) -> None:
+        if self._live_mode:
+            return
         sel_cues = self._selected_cues()
         if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
             return
@@ -103,6 +107,8 @@ class _EnvelopeMixin:
 
     @Slot(str)
     def _on_reset_envelope_points(self, mode: str) -> None:
+        if self._live_mode:
+            return
         sel_cues = self._selected_cues()
         if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
             return
@@ -123,6 +129,8 @@ class _EnvelopeMixin:
 
     @Slot(float)
     def _on_image_horizon_changed(self, horizon_sec: float) -> None:
+        if self._live_mode:
+            return
         cue = self._selected_cue()
         if cue is None or cue.media_type != MediaType.IMAGE or not math.isfinite(horizon_sec):
             return
@@ -134,6 +142,8 @@ class _EnvelopeMixin:
 
     @Slot()
     def _on_split_section(self) -> None:
+        if self._live_mode:
+            return
         cue = self._selected_cue()
         dur = self._active_test_duration
         if cue is None or cue.media_type not in (MediaType.VIDEO, MediaType.AUDIO) or dur <= 0:
@@ -167,6 +177,8 @@ class _EnvelopeMixin:
 
     @Slot(list)
     def _on_sections_resized(self, sections_list: list) -> None:
+        if self._live_mode:
+            return
         cue = self._selected_cue()
         if cue is None or cue.media_type not in (MediaType.VIDEO, MediaType.AUDIO):
             return
@@ -182,6 +194,8 @@ class _EnvelopeMixin:
 
     @Slot(int, int, bool)
     def _on_section_mode_changed(self, idx: int, loops: int, skip: bool) -> None:
+        if self._live_mode:
+            return
         cue = self._selected_cue()
         if cue is None or not (0 <= idx < len(cue.sections)):
             return
@@ -196,6 +210,8 @@ class _EnvelopeMixin:
 
     @Slot(int)
     def _on_remove_section(self, idx: int) -> None:
+        if self._live_mode:
+            return
         cue = self._selected_cue()
         if cue is None or not cue.sections:
             return
@@ -213,6 +229,8 @@ class _EnvelopeMixin:
 
     @Slot()
     def _on_reset_sections(self) -> None:
+        if self._live_mode:
+            return
         cue = self._selected_cue()
         if cue is None or not cue.sections:
             return

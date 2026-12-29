@@ -405,3 +405,81 @@ def test_dual_projector_live_ui_i18n_entries_present():
     for key in required:
         assert en.T.get(key), f"Missing EN translation for {key!r}"
         assert pl.T.get(key), f"Missing PL translation for {key!r}"
+
+
+@pytest.mark.parametrize("backend", ["raster", "qml"])
+def test_v307_span_title_and_toggle_fullscreen_restores_geo_and_keeps_transient_clear(
+    qapp, monkeypatch, backend
+):
+    """Parity check: enter_span_mode updates title; fullscreen toggle restores geometry & pin while fullscreen does not attach transientParent."""
+    from PySide6.QtCore import QRect
+    from ui.output_common import TITLE_LIVE_OUTPUT
+
+    monkeypatch.setenv(BLINDCUE_OUTPUT_BACKEND, backend)
+    director = QMainWindow()
+    director.resize(1280, 800)
+    director.show()
+    _pump(0.02)
+
+    win = create_output_window()
+    try:
+        primary = qapp.primaryScreen()
+        assert primary is not None
+        win.set_director_window(director)
+        win.configure_screen(primary, is_external=False)
+        win.setGeometry(80, 90, 520, 292)
+        _pump(0.02)
+        saved_geo = QRect(win.geometry())
+
+        # Enter fullscreen via F11 -> transientParent stays None even if pin is toggled while fullscreen
+        win.toggle_fullscreen()
+        _pump(0.02)
+        assert win.isFullScreen() is True
+        assert win.set_simulated_always_on_top(True) is True
+        assert win.windowHandle().transientParent() is None
+
+        # Leave fullscreen -> restores custom geometry AND binds transientParent because pin is ON
+        win.toggle_fullscreen()
+        _pump(0.02)
+        assert win.isFullScreen() is False
+        assert win.geometry() == saved_geo
+        assert win.windowHandle().transientParent() is director.windowHandle()
+
+        # Transition to span mode -> updates title to live output and detaches transientParent
+        assert win.enter_span_mode([primary]) is True
+        _pump(0.02)
+        assert win.windowTitle() == TITLE_LIVE_OUTPUT
+        assert win.is_simulated_monitor() is False
+        assert win.windowHandle().transientParent() is None
+    finally:
+        win.force_close()
+        director.close()
+        win.deleteLater()
+        director.deleteLater()
+        _pump(0.02)
+
+
+def test_v307_calibration_guides_propagate_to_output_b_in_dual_mode(qapp):
+    """Shift+F7 toggles calibration guides on both outputs in DUAL and clears B when leaving DUAL."""
+    out_a = OutputWindow()
+    out_b = OutputWindow()
+    mw = MainWindow(out_a, secondary_output_window=out_b)
+    try:
+        mw._on_output_mode_changed("dual")
+        mw._toggle_calibration_guides(True)
+        assert out_a.is_calibration_guides_visible() is True
+        assert out_b.is_calibration_guides_visible() is True
+
+        # Leaving DUAL immediately clears guides on hidden Output B
+        mw._on_output_mode_changed("single")
+        assert out_b.is_calibration_guides_visible() is False
+        assert out_a.is_calibration_guides_visible() is True
+    finally:
+        mw._force_closing = True
+        out_a.force_close()
+        out_b.force_close()
+        mw.close()
+        mw.deleteLater()
+        out_a.deleteLater()
+        out_b.deleteLater()
+        _pump(0.02)

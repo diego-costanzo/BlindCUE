@@ -6,6 +6,7 @@ import math
 from collections.abc import Sequence
 
 import numpy as np
+from i18n import tr
 from PySide6.QtCore import QPoint, QPointF, QRect, Qt, Signal
 from PySide6.QtGui import (
     QColor,
@@ -146,10 +147,36 @@ class WaveformWidget(QWidget):
         self._peaks_cache: QPixmap | None = None
         self._peaks_cache_key: tuple | None = None
         self._peaks_version: int = 0
+        self._paint_fonts: dict[tuple[str, int, int], QFont] = {}
+        self._paint_colors: dict[str, QColor] = {}
+        self._paint_pens: dict[tuple[str, float], QPen] = {}
 
         self.setMinimumHeight(88)
         self.setMouseTracking(True)
         self.setStyleSheet(f"background-color: {CLR_PANEL};")
+
+    def _pfont(self, family: str, size: int, weight: int = int(QFont.Weight.Normal)) -> QFont:
+        key = (family, size, weight)
+        font = self._paint_fonts.get(key)
+        if font is None:
+            font = QFont(family, size, QFont.Weight(weight))
+            self._paint_fonts[key] = font
+        return font
+
+    def _pcolor(self, spec: str) -> QColor:
+        clr = self._paint_colors.get(spec)
+        if clr is None:
+            clr = QColor(spec)
+            self._paint_colors[spec] = clr
+        return clr
+
+    def _ppen(self, spec: str, width: float = 1.0) -> QPen:
+        key = (spec, width)
+        pen = self._paint_pens.get(key)
+        if pen is None:
+            pen = QPen(self._pcolor(spec), width)
+            self._paint_pens[key] = pen
+        return pen
 
     def _invalidate_peaks_cache(self) -> None:
         """Drop the cached static waveform pixmap so the next paint rebuilds it."""
@@ -872,13 +899,13 @@ class WaveformWidget(QWidget):
             px_raw = self._sec_to_x(ph_sec)
             if -6 <= px_raw <= w + 6:
                 px = max(1, min(w - 2, round(px_raw))) if self._zoom <= 1.001 else round(px_raw)
-                painter.setPen(QPen(QColor("#0a0f16"), 4))
+                painter.setPen(self._ppen("#0a0f16", 4.0))
                 painter.drawLine(px, 0, px, h)
-                painter.setPen(QPen(QColor(_CLR_PLAYHEAD), 2))
+                painter.setPen(self._ppen(_CLR_PLAYHEAD, 2.0))
                 painter.drawLine(px, 0, px, h)
 
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(_CLR_PLAYHEAD))
+                painter.setBrush(self._pcolor(_CLR_PLAYHEAD))
                 top_cap = QPolygon([
                     QPoint(px - 6, 0),
                     QPoint(px + 6, 0),
@@ -890,12 +917,12 @@ class WaveformWidget(QWidget):
                 painter.drawPolygon(
                     QPolygon([QPoint(px, h - 7), QPoint(px - 5, h), QPoint(px + 5, h)])
                 )
-                painter.setPen(QPen(QColor(_CLR_PLAYHEAD_GLOW), 1))
+                painter.setPen(self._ppen(_CLR_PLAYHEAD_GLOW, 1.0))
                 painter.drawLine(px, 1, px, 7)
             else:
                 # Off-viewport chevron indicator when zoomed elsewhere
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(_CLR_PLAYHEAD))
+                painter.setBrush(self._pcolor(_CLR_PLAYHEAD))
                 if px_raw < -6:
                     painter.drawPolygon(QPolygon([QPoint(2, h // 2), QPoint(9, h // 2 - 5), QPoint(9, h // 2 + 5)]))
                 else:
@@ -933,7 +960,7 @@ class WaveformWidget(QWidget):
     def _paint_section_dividers(self, painter: QPainter, w: int, h: int) -> None:
         eff_end = self._effective_end_sec()
         is_mono = get_active_theme().is_monochrome
-        painter.setFont(QFont("sans-serif", 8, QFont.Weight.Bold))
+        painter.setFont(self._pfont("sans-serif", 8, int(QFont.Weight.Bold)))
         badge_y = h - 29 if self._zoom > 1.02 else h - 18
         for i, sec in enumerate(self._sections):
             accent, _, _ = SECTION_PALETTE[i % len(SECTION_PALETTE)]
@@ -972,7 +999,7 @@ class WaveformWidget(QWidget):
         painter.drawText(
             QRect(0, mid_y + 4, w, 16),
             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
-            "Video senza audio",
+            tr("Video senza audio"),
         )
 
     def _paint_image_opacity_backdrop(self, painter: QPainter, w: int, h: int) -> None:
@@ -1081,14 +1108,14 @@ class WaveformWidget(QWidget):
         t_first = math.ceil(self._view_start_sec / tick_step) * tick_step
         t_end = self._view_start_sec + span
 
-        painter.setFont(QFont("monospace", 7))
+        painter.setFont(self._pfont("monospace", 7))
         t = t_first
         while t <= t_end + 1e-6:
             tx = round(self._sec_to_x(t))
             if 12 <= tx <= w - 38:
-                painter.setPen(QPen(QColor("#243244"), 1))
+                painter.setPen(self._ppen("#243244", 1.0))
                 painter.drawLine(tx, _ENV_TOP_Y, tx, h)
-                painter.setPen(QColor("#64748b"))
+                painter.setPen(self._pcolor("#64748b"))
                 lbl = f"{t:.2f}s" if tick_step < 1.0 else _format_playhead_time(t)[:-3]
                 painter.drawText(tx + 2, h - 3, lbl)
             t += tick_step
@@ -1186,7 +1213,8 @@ class WaveformWidget(QWidget):
 
         in_x = self._sec_to_x(self._in_sec)
         out_x = self._sec_to_x(eff_end)
-        env_clr = QColor(_CLR_ENV_OP if self._envelope_mode == "opacity" else _CLR_ENV_VOL)
+        env_hex = _CLR_ENV_OP if self._envelope_mode == "opacity" else _CLR_ENV_VOL
+        env_clr = self._pcolor(env_hex)
 
         path = QPainterPath()
         if not pts:
@@ -1205,7 +1233,7 @@ class WaveformWidget(QWidget):
 
         line_width = 2.4 if self._hover_kind == "ENVELOPE_LINE" else 1.8
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.strokePath(path, QPen(env_clr, line_width))
+        painter.strokePath(path, self._ppen(env_hex, line_width))
 
         # Paint clickable keyframe nodes
         for idx, (pt_t, pt_v) in enumerate(pts):
@@ -1216,40 +1244,39 @@ class WaveformWidget(QWidget):
                 or (self._dragging_kind == "POINT" and self._dragging_idx == idx)
             )
             r = 5.5 if is_hot else 4.2
-            painter.setPen(QPen(QColor("#0a0f16"), 1.5))
-            painter.setBrush(QColor("#ffffff") if is_hot else env_clr)
+            painter.setPen(self._ppen("#0a0f16", 1.5))
+            painter.setBrush(self._pcolor("#ffffff") if is_hot else env_clr)
             painter.drawEllipse(QPointF(px, py), r, r)
             if is_hot:
                 tag = f"{round(pt_v * 100)}% @ {pt_t:.2f}s"
                 tx = max(4, min(w - 92, int(px) + 8))
                 ty = max(14, int(py) - 6)
-                painter.setPen(QColor("#ffffff"))
-                painter.setFont(QFont("sans-serif", 8, QFont.Weight.Bold))
+                painter.setPen(self._pcolor("#ffffff"))
+                painter.setFont(self._pfont("sans-serif", 8, int(QFont.Weight.Bold)))
                 painter.drawText(tx, ty, tag)
 
     def _paint_in_out_markers(self, painter: QPainter, w: int, h: int, in_x: int, out_x: int) -> None:
-        pill_font = QFont("sans-serif", 8, QFont.Weight.Bold)
-        painter.setFont(pill_font)
+        painter.setFont(self._pfont("sans-serif", 8, int(QFont.Weight.Bold)))
         fm = painter.fontMetrics()
 
         if -16 <= in_x <= w + 16:
-            painter.setPen(QPen(QColor(CLR_LIVE), 2))
+            painter.setPen(self._ppen(CLR_LIVE, 2.0))
             painter.drawLine(in_x, 0, in_x, h)
-            painter.setBrush(QColor(CLR_LIVE))
+            painter.setBrush(self._pcolor(CLR_LIVE))
             painter.drawPolygon([QPoint(in_x, 0), QPoint(in_x - 6, 8), QPoint(in_x + 6, 8)])
             painter.drawPolygon([QPoint(in_x, h), QPoint(in_x - 6, h - 8), QPoint(in_x + 6, h - 8)])
 
             in_txt = f"IN: {self._in_sec:.2f}s" if self._in_sec > 0 else "IN: 0.00s"
             in_pill_w = fm.horizontalAdvance(in_txt) + 10
             in_pill_x = max(0, in_x - in_pill_w - 2) if in_x + in_pill_w + 4 > w else in_x + 2
-            painter.fillRect(in_pill_x, 2, in_pill_w, 16, QColor("#003314"))
-            painter.setPen(QColor(CLR_LIVE))
+            painter.fillRect(in_pill_x, 2, in_pill_w, 16, self._pcolor("#003314"))
+            painter.setPen(self._pcolor(CLR_LIVE))
             painter.drawText(in_pill_x + 5, 14, in_txt)
 
         if -16 <= out_x <= w + 16:
-            painter.setPen(QPen(QColor("#ff5252"), 2))
+            painter.setPen(self._ppen("#ff5252", 2.0))
             painter.drawLine(out_x, 0, out_x, h)
-            painter.setBrush(QColor("#ff5252"))
+            painter.setBrush(self._pcolor("#ff5252"))
             painter.drawPolygon([QPoint(out_x, 0), QPoint(out_x - 6, 8), QPoint(out_x + 6, 8)])
             painter.drawPolygon([QPoint(out_x, h), QPoint(out_x - 6, h - 8), QPoint(out_x + 6, h - 8)])
 
@@ -1258,11 +1285,11 @@ class WaveformWidget(QWidget):
             elif self._duration_sec > 0:
                 out_txt = f"OUT: {self._duration_sec:.2f}s"
             else:
-                out_txt = "OUT: Fine"
+                out_txt = tr("OUT: Fine")
             out_pill_w = fm.horizontalAdvance(out_txt) + 10
             out_pill_x = max(0, out_x - out_pill_w - 2) if out_x + out_pill_w + 4 > w else out_x + 2
-            painter.fillRect(out_pill_x, 2, out_pill_w, 16, QColor("#3a0d0d"))
-            painter.setPen(QColor("#ff5252"))
+            painter.fillRect(out_pill_x, 2, out_pill_w, 16, self._pcolor("#3a0d0d"))
+            painter.setPen(self._pcolor("#ff5252"))
             painter.drawText(out_pill_x + 5, 14, out_txt)
 
 

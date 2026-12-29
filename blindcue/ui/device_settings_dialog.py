@@ -91,11 +91,6 @@ class DeviceSettingsDialog(QDialog):
 
         # ── 1. Hardware Profile Card ──────────────────────────────────
         group_hw = QGroupBox("⚡ Profilo Hardware · Modalità Adattiva")
-        group_hw.setStyleSheet(
-            "QGroupBox { font-weight: bold; color: #e0e0e0; border: 1px solid #333946; "
-            "border-radius: 6px; margin-top: 8px; padding-top: 14px; background: #181a20; }"
-            "QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }"
-        )
         l_hw = QVBoxLayout(group_hw)
         l_hw.setSpacing(8)
 
@@ -134,11 +129,6 @@ class DeviceSettingsDialog(QDialog):
 
         # ── 2. Audio Routing Card ─────────────────────────────────────
         group_audio = QGroupBox("🔊 Routing Uscite Audio di Regia")
-        group_audio.setStyleSheet(
-            "QGroupBox { font-weight: bold; color: #e0e0e0; border: 1px solid #333946; "
-            "border-radius: 6px; margin-top: 8px; padding-top: 14px; background: #181a20; }"
-            "QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }"
-        )
         l_audio = QVBoxLayout(group_audio)
         l_audio.setSpacing(10)
 
@@ -180,11 +170,6 @@ class DeviceSettingsDialog(QDialog):
 
         # ── 3. Video Output Card ──────────────────────────────────────
         group_video = QGroupBox("🖥️ Uscita Video Live (Proiettore / Display Esterno)")
-        group_video.setStyleSheet(
-            "QGroupBox { font-weight: bold; color: #e0e0e0; border: 1px solid #333946; "
-            "border-radius: 6px; margin-top: 8px; padding-top: 14px; background: #181a20; }"
-            "QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }"
-        )
         l_video = QVBoxLayout(group_video)
         l_video.setSpacing(8)
 
@@ -427,6 +412,7 @@ class DeviceSettingsDialog(QDialog):
 
         # 3. Apply output routing (guard against stale QScreen removed during hot-unplug)
         mode = self._combo_output_mode.currentData() or OutputMode.SINGLE.value
+        prev_mode = self.device_mgr.get_output_mode()
         if mode == OutputMode.SINGLE.value:
             screen = self._combo_screen.currentData()
             available_screens = [
@@ -437,7 +423,9 @@ class DeviceSettingsDialog(QDialog):
             elif screen is not None:
                 logger.warning("[DEVICE-DLG] Selected screen was disconnected before Apply; refreshing list")
                 self._populate_screens()
-        if not self.device_mgr.set_output_mode(mode):
+        # Avoid re-applying an unchanged output mode so changing only headphones
+        # or hardware profile mid-show never flickers active projector windows.
+        if mode != prev_mode and not self.device_mgr.set_output_mode(mode):
             QMessageBox.warning(
                 self,
                 "Uscita video non applicata",

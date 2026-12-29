@@ -33,6 +33,9 @@ class _WaveformWorkerMixin:
         path = os.path.abspath(cue.file_path)
         cached = self._waveform_cache.get(path)
         if isinstance(cached, np.ndarray):
+            # Promote to most-recently-used position so active cues stay warm.
+            self._waveform_cache.pop(path, None)
+            self._waveform_cache[path] = cached
             self._waveform.set_silent_track(False)
             self._waveform.set_peaks(cached)
             return
@@ -68,11 +71,17 @@ class _WaveformWorkerMixin:
             logger.error("Waveform request failed: %s", exc)
 
     def _cancel_active_analyzers(self) -> None:
-        """Disconnect pending analyzer signals so closed windows never receive callbacks."""
+        """Cancel and disconnect pending analyzer jobs so closed/reset windows never receive callbacks."""
         analyzers = list(getattr(self, "_active_analyzers", ()))
         if hasattr(self, "_active_analyzers"):
             self._active_analyzers.clear()
         for a in analyzers:
+            cancel_fn = getattr(a, "cancel", None)
+            if callable(cancel_fn):
+                try:
+                    cancel_fn()
+                except Exception:
+                    logger.debug("[WAVEFORM] Could not cancel analyzer", exc_info=True)
             sigs = getattr(a, "signals", None)
             if sigs is None or (isinstance(sigs, QObject) and not shiboken6.isValid(sigs)):
                 continue
@@ -85,6 +94,13 @@ class _WaveformWorkerMixin:
                     sig.disconnect(slot)
                 except (RuntimeError, TypeError):
                     pass
+
+    def _cancel_background_workers(self) -> None:
+        """Cancel all in-flight waveform, loudness and dynamics background jobs."""
+        self._cancel_active_analyzers()
+        cancel_loudness = getattr(self, "_cancel_active_loudness_jobs", None)
+        if callable(cancel_loudness):
+            cancel_loudness()
 
     def _discard_analyzer_for_path(self, path: str) -> None:
         abs_path = os.path.abspath(path)
@@ -145,8 +161,10 @@ class _WaveformWorkerMixin:
                 self._waveform.set_peaks(peaks)
 
     def _cache_waveform(self, path: str, peaks: np.ndarray) -> None:
-        """Keep the decoded peaks so re-selecting a cue does not re-decode it."""
-        self._waveform_cache[os.path.abspath(path)] = peaks
+        """Keep the decoded peaks (LRU) so re-selecting a cue does not re-decode it."""
+        abs_path = os.path.abspath(path)
+        self._waveform_cache.pop(abs_path, None)
+        self._waveform_cache[abs_path] = peaks
         while len(self._waveform_cache) > self._WAVEFORM_CACHE_MAX:
             self._waveform_cache.pop(next(iter(self._waveform_cache)))
 

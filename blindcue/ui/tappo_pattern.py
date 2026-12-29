@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
+from i18n import tr
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QColor,
@@ -21,6 +22,29 @@ from PySide6.QtGui import (
 from ui.theme import CLR_LIVE, CLR_PREVIZ, DEFAULT_LOGO_PATH
 
 BLACK_TAPPO_TOKEN = "__black__"
+
+_LOGO_PIXMAP_CACHE: tuple[str, int, int, QPixmap] | None = None
+
+
+def _load_logo_pixmap(logo_path: str | Path) -> QPixmap:
+    """Cache the base BlindCue logo pixmap across resize redraws."""
+    global _LOGO_PIXMAP_CACHE
+    p_str = str(logo_path)
+    try:
+        st = Path(p_str).stat()
+        mtime_ns, size = st.st_mtime_ns, st.st_size
+    except OSError:
+        mtime_ns, size = 0, 0
+    if (
+        _LOGO_PIXMAP_CACHE is not None
+        and _LOGO_PIXMAP_CACHE[:3] == (p_str, mtime_ns, size)
+        and not _LOGO_PIXMAP_CACHE[3].isNull()
+    ):
+        return _LOGO_PIXMAP_CACHE[3]
+    pix = QPixmap(p_str)
+    if not pix.isNull():
+        _LOGO_PIXMAP_CACHE = (p_str, mtime_ns, size, pix)
+    return pix
 
 
 def is_black_tappo_path(file_path: str | Path | None) -> bool:
@@ -174,7 +198,7 @@ def _draw_default_tappo(
     p.drawLine(QPointF(cx + r_outer - c_tick, cy), QPointF(cx + r_outer + c_tick, cy))
 
     # 6. Seamless BlindCue Base Logo centered inside inner calibration ring
-    logo_pix = QPixmap(str(logo_path))
+    logo_pix = _load_logo_pixmap(logo_path)
     if not logo_pix.isNull():
         medallion_d = r_inner * 1.62
         mr = QRectF(cx - medallion_d * 0.5, cy - medallion_d * 0.5, medallion_d, medallion_d)
@@ -226,9 +250,9 @@ def _draw_default_tappo(
             p.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
 
         tag_h = max(16.0, font_sz * 1.9)
-        top_txt = "▲ ALTO / TOP ▲"
+        top_txt = tr("▲ ALTO / TOP ▲")
         top_w = float(fm.horizontalAdvance(top_txt) + 14)
-        bot_txt = "▼ BASSO ▼"
+        bot_txt = tr("▼ BASSO ▼")
         bot_w = float(fm.horizontalAdvance(bot_txt) + 14)
         _draw_tag(QRectF(cx - top_w * 0.5, edge_pad, top_w, tag_h), top_txt, "#38bdf8")
         _draw_tag(QRectF(cx - bot_w * 0.5, h - edge_pad - tag_h, bot_w, tag_h), bot_txt, "#94a3b8")

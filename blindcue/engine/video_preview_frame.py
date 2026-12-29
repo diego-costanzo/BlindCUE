@@ -184,6 +184,7 @@ def extract_first_visible_frame(
     max_scan_sec: float = _DEFAULT_MAX_SCAN_SEC,
     fps: int = _DEFAULT_FPS,
     timeout_sec: float = _DEFAULT_TIMEOUT_SEC,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[QImage, float] | None:
     """Return ``(frame, offset_sec)`` for the first visible frame after *start_sec*.
 
@@ -191,6 +192,8 @@ def extract_first_visible_frame(
     when ``ffmpeg`` is unavailable, the file cannot be read, or the whole scan
     window remains black.
     """
+    if cancel_event is not None and cancel_event.is_set():
+        return None
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         return None
@@ -243,6 +246,7 @@ def extract_first_visible_frame(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
             **child_process_kwargs(),
         )
         timer.start()
@@ -250,9 +254,14 @@ def extract_first_visible_frame(
             return None
         idx = 0
         max_frames = int(safe_scan * safe_fps) + 1
-        while idx < max_frames and not timed_out and time.monotonic() < deadline:
+        while (
+            idx < max_frames
+            and not timed_out
+            and not (cancel_event is not None and cancel_event.is_set())
+            and time.monotonic() < deadline
+        ):
             frame = _read_next_ppm(proc.stdout)
-            if frame is None or timed_out:
+            if frame is None or timed_out or (cancel_event is not None and cancel_event.is_set()):
                 break
             w, h, data = frame
             offset = idx / float(safe_fps)
@@ -273,6 +282,8 @@ def extract_first_visible_frame(
         if proc is not None:
             _reap_process(proc)
 
+    if cancel_event is not None and cancel_event.is_set():
+        return None
     if best_fallback is not None:
         _, w, h, data, offset = best_fallback
         return _rgb24_to_qimage(w, h, data), offset
@@ -290,7 +301,10 @@ def _run_single_frame_ffmpeg(
     *,
     input_seek: bool,
     timeout_sec: float = 2.0,
+    cancel_event: threading.Event | None = None,
 ) -> QImage | None:
+    if cancel_event is not None and cancel_event.is_set():
+        return None
     safe_sec = _safe_nonneg_float(at_sec, 0.0)
     safe_timeout = _safe_pos_float(timeout_sec, 0.05, 2.0)
     seek_args = ["-ss", f"{safe_sec:.3f}"]
@@ -357,13 +371,14 @@ def _run_single_frame_ffmpeg(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
             **child_process_kwargs(),
         )
         timer.start()
         if proc.stdout is None:
             return None
         frame = _read_next_ppm(proc.stdout)
-        if timed_out or frame is None:
+        if timed_out or (cancel_event is not None and cancel_event.is_set()) or frame is None:
             return None
         w, h, data = frame
         return _rgb24_to_qimage(w, h, data)
@@ -385,6 +400,7 @@ def extract_frame_at(
     at_sec: float,
     *,
     timeout_sec: float = 2.0,
+    cancel_event: threading.Event | None = None,
 ) -> QImage | None:
     """Decode a single exact preview frame at *at_sec* via ``ffmpeg``.
 
@@ -393,6 +409,8 @@ def extract_frame_at(
     the exact requested frame. Remembers files where fast input seek fails so
     subsequent IN/OUT drags skip the wasted first pass.
     """
+    if cancel_event is not None and cancel_event.is_set():
+        return None
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         return None
@@ -402,32 +420,48 @@ def extract_frame_at(
     abs_path = file_path
     with _NO_FAST_SEEK_LOCK:
         skip_fast_seek = abs_path in _NO_FAST_SEEK_PATHS
+    extra_kw = {"cancel_event": cancel_event} if cancel_event is not None else {}
     if safe_sec > 0.0 and not skip_fast_seek:
         remaining = deadline - time.monotonic()
-        if remaining <= 0.0:
+        if remaining <= 0.0 or (cancel_event is not None and cancel_event.is_set()):
             return None
         img = _run_single_frame_ffmpeg(
-            ffmpeg, file_path, safe_sec, input_seek=True, timeout_sec=remaining
+            ffmpeg,
+            file_path,
+            safe_sec,
+            input_seek=True,
+            timeout_sec=remaining,
+            **extra_kw,
         )
         if img is not None:
             return img
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= deadline or (cancel_event is not None and cancel_event.is_set()):
             return None
         with _NO_FAST_SEEK_LOCK:
             if len(_NO_FAST_SEEK_PATHS) < 64:
                 _NO_FAST_SEEK_PATHS.add(abs_path)
     if safe_sec > 0.0:
         remaining = deadline - time.monotonic()
-        if remaining <= 0.0:
+        if remaining <= 0.0 or (cancel_event is not None and cancel_event.is_set()):
             return None
         return _run_single_frame_ffmpeg(
-            ffmpeg, file_path, safe_sec, input_seek=False, timeout_sec=remaining
+            ffmpeg,
+            file_path,
+            safe_sec,
+            input_seek=False,
+            timeout_sec=remaining,
+            **extra_kw,
         )
     remaining = deadline - time.monotonic()
-    if remaining <= 0.0:
+    if remaining <= 0.0 or (cancel_event is not None and cancel_event.is_set()):
         return None
     return _run_single_frame_ffmpeg(
-        ffmpeg, file_path, 0.0, input_seek=True, timeout_sec=remaining
+        ffmpeg,
+        file_path,
+        0.0,
+        input_seek=True,
+        timeout_sec=remaining,
+        **extra_kw,
     )
 
 
@@ -437,14 +471,28 @@ class ExactFrameProbe(QRunnable):
     def __init__(self, gen: int, abs_path: str, at_sec: float) -> None:
         super().__init__()
         self.setAutoDelete(True)
+        self.cancel_event = threading.Event()
         self.signals = _ProbeSignals()
         self._gen = gen
         self._abs_path = abs_path
         self._at_sec = at_sec
 
+    def cancel(self) -> None:
+        """Mark probe as cancelled so work and signal emission are skipped."""
+        self.cancel_event.set()
+
     def run(self) -> None:
-        img = extract_frame_at(self._abs_path, self._at_sec)
-        self.signals.ready.emit(self._gen, self._abs_path, self._at_sec, img, 0.0)
+        if self.cancel_event.is_set():
+            return
+        img = extract_frame_at(
+            self._abs_path, self._at_sec, cancel_event=self.cancel_event
+        )
+        if self.cancel_event.is_set():
+            return
+        try:
+            self.signals.ready.emit(self._gen, self._abs_path, self._at_sec, img, 0.0)
+        except RuntimeError:
+            pass
 
 
 class PreviewFrameProbe(QRunnable):
@@ -453,15 +501,29 @@ class PreviewFrameProbe(QRunnable):
     def __init__(self, gen: int, abs_path: str, start_sec: float) -> None:
         super().__init__()
         self.setAutoDelete(True)
+        self.cancel_event = threading.Event()
         self.signals = _ProbeSignals()
         self._gen = gen
         self._abs_path = abs_path
         self._start_sec = start_sec
 
+    def cancel(self) -> None:
+        """Mark probe as cancelled so work and signal emission are skipped."""
+        self.cancel_event.set()
+
     def run(self) -> None:
-        result = extract_first_visible_frame(self._abs_path, self._start_sec)
-        if result is None:
-            self.signals.ready.emit(self._gen, self._abs_path, self._start_sec, None, 0.0)
-        else:
-            img, offset = result
-            self.signals.ready.emit(self._gen, self._abs_path, self._start_sec, img, offset)
+        if self.cancel_event.is_set():
+            return
+        result = extract_first_visible_frame(
+            self._abs_path, self._start_sec, cancel_event=self.cancel_event
+        )
+        if self.cancel_event.is_set():
+            return
+        try:
+            if result is None:
+                self.signals.ready.emit(self._gen, self._abs_path, self._start_sec, None, 0.0)
+            else:
+                img, offset = result
+                self.signals.ready.emit(self._gen, self._abs_path, self._start_sec, img, offset)
+        except RuntimeError:
+            pass

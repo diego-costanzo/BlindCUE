@@ -61,6 +61,9 @@ class _FakeSettings:
     def setValue(self, key: str, value: object) -> None:
         _FakeSettings.store[key] = value
 
+    def remove(self, key: str) -> None:
+        _FakeSettings.store.pop(key, None)
+
 
 class _FakeScreen:
     """Minimal QScreen stand-in: only ``name()`` is read by the manager."""
@@ -459,3 +462,114 @@ def test_audio_routing_requires_a_second_output_device(monkeypatch):
         staticmethod(lambda: [object(), object()]),
     )
     assert mgr.has_multiple_audio_outputs() is True
+
+
+# ── Regressioni V3-07: HDMI flap, swap B→A in SINGLE, re-entrancy ────
+
+def test_v307_hdmi_unplug_replug_preserves_saved_ab_assignment(monkeypatch):
+    """Unplugging projector A temporarily must not overwrite saved QSettings A/B."""
+    p1, p2 = _FakeScreen("HDMI-1"), _FakeScreen("HDMI-2")
+    _patch_screens(monkeypatch, [p1, p2])
+    mgr = DeviceManager()
+    assert mgr.set_output_screen("A", p1) is True
+    assert mgr.set_output_screen("B", p2) is True
+    assert _FakeSettings.store.get("output/screen_a") == "HDMI-1"
+    assert _FakeSettings.store.get("output/screen_b") == "HDMI-2"
+
+    # Cable to projector A disconnects -> fallback to HDMI-2 temporarily
+    _patch_screens(monkeypatch, [p2])
+    mgr._on_screens_changed()
+    assert mgr.get_output_screen("A") is p2
+    assert mgr.get_output_screen("B") is None
+    assert _FakeSettings.store.get("output/screen_a") == "HDMI-1"
+
+    # Cable to projector A reconnects -> original A/B assignment is restored
+    _patch_screens(monkeypatch, [p1, p2])
+    mgr._on_screens_changed()
+    assert mgr.get_output_screen("A") is p1
+    assert mgr.get_output_screen("B") is p2
+
+
+def test_v307_swap_b_to_a_updates_window_in_single_mode_and_set_target_avoids_duplicate(monkeypatch):
+    """Swapping B onto A's screen in SINGLE updates window A; set_target_screen never leaves A == B."""
+    p1, p2 = _FakeScreen("P1"), _FakeScreen("P2")
+    _patch_screens(monkeypatch, [p1, p2])
+    mgr = DeviceManager()
+    win_a = _FakeOutputWindow()
+    win_b = _FakeOutputWindow()
+    mgr.register_output_window(win_a)
+    mgr.register_secondary_output_window(win_b)
+
+    target_events: list[str] = []
+    mgr.target_screen_changed.connect(target_events.append)
+
+    # In SINGLE mode, assigning B to P1 swaps A -> P2 and B -> P1 and moves window A
+    assert mgr.set_output_screen("B", p1) is True
+    assert mgr.get_output_screen("A") is p2
+    assert mgr.get_output_screen("B") is p1
+    assert win_a.target_screen is p2
+    assert target_events[-1] == "P2"
+
+    # set_target_screen(p1) swaps B back to P2 so A and B never collide
+    mgr.set_target_screen(p1)
+    assert mgr.get_output_screen("A") is p1
+    assert mgr.get_output_screen("B") is p2
+    assert win_a.target_screen is p1
+
+
+def test_v307_dual_apply_reentrancy_defers_hotplug_and_never_configures_b_after_loss(monkeypatch):
+    """If screenRemoved fires while window A is mapping in DUAL, window B is NOT configured and fallback runs cleanly."""
+    p1, p2 = _FakeScreen("P1"), _FakeScreen("P2")
+    _patch_screens(monkeypatch, [p1, p2])
+    mgr = DeviceManager()
+    win_a = _FakeOutputWindow()
+    win_b = _FakeOutputWindow()
+    mgr.register_output_window(win_a)
+    mgr.register_secondary_output_window(win_b)
+
+    def _reentrant_configure(screen: object, is_external: bool = True) -> None:
+        win_a.configured.append((screen, is_external))
+        # Simulate HDMI unplug of P2 arriving mid-configure_screen (via processEvents)
+        if len(win_a.configured) == 1:
+            _patch_screens(monkeypatch, [p1])
+            mgr._on_screens_changed()
+
+    win_a.configure_screen = _reentrant_configure
+    ok = mgr.set_output_mode(OutputMode.DUAL.value)
+
+    assert ok is False
+    assert win_b.configured == [], "Window B must not be mapped onto a disconnected screen"
+    assert mgr.get_output_mode() == OutputMode.SINGLE.value
+    assert win_b.hidden is True
+
+
+def test_v307_device_settings_dialog_skips_redundant_mode_reapply(monkeypatch):
+    """Clicking Apply in DeviceSettingsDialog without changing output mode must not flicker active dual outputs."""
+    from ui.device_settings_dialog import DeviceSettingsDialog
+
+    p1, p2 = _FakeScreen("P1"), _FakeScreen("P2")
+    _patch_screens(monkeypatch, [p1, p2])
+    mgr = DeviceManager()
+    win_a = _FakeOutputWindow()
+    win_b = _FakeOutputWindow()
+    mgr.register_output_window(win_a)
+    mgr.register_secondary_output_window(win_b)
+    assert mgr.set_output_mode(OutputMode.DUAL.value) is True
+
+    # Patch geometry on fake screens for dialog combo rendering
+    from PySide6.QtCore import QRect
+
+    p1.geometry = lambda: QRect(1920, 0, 1920, 1080)
+    p2.geometry = lambda: QRect(3840, 0, 1920, 1080)
+    monkeypatch.setattr(DeviceManager, "get_available_screens", staticmethod(lambda: [p1, p2]))
+
+    mode_calls: list[str] = []
+    orig_set_mode = mgr.set_output_mode
+    monkeypatch.setattr(mgr, "set_output_mode", lambda m: (mode_calls.append(m), orig_set_mode(m))[1])
+
+    dlg = DeviceSettingsDialog(mgr)
+    try:
+        dlg._on_apply()
+        assert mode_calls == [], "Unchanged DUAL mode must not be re-applied on Apply"
+    finally:
+        dlg.close()

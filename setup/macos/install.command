@@ -245,7 +245,19 @@ else
     log_warn "Icona non trovata (${ICON_SRC}): il bundle usera' l'icona generica."
 fi
 
-cat > "${CONTENTS}/Info.plist" << 'EOF'
+APP_VERSION="$(python3 -c '
+import re, sys
+from pathlib import Path
+vp = Path(sys.argv[1])
+if vp.is_file():
+    m = re.search(r"^APP_VERSION\s*=\s*\"([^\"]+)\"", vp.read_text(encoding="utf-8"), re.M)
+    if m:
+        print(m.group(1))
+        raise SystemExit(0)
+print("0.2.1")
+' "${APP_DIR}/blindcue/version.py" 2>/dev/null || echo "0.2.1")"
+
+cat > "${CONTENTS}/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -254,8 +266,8 @@ cat > "${CONTENTS}/Info.plist" << 'EOF'
     <key>CFBundleDisplayName</key><string>BlindCue</string>
     <key>CFBundleExecutable</key><string>BlindCue</string>
     <key>CFBundleIdentifier</key><string>org.blindcue.app</string>
-    <key>CFBundleVersion</key><string>1.0</string>
-    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>CFBundleVersion</key><string>${APP_VERSION}</string>
+    <key>CFBundleShortVersionString</key><string>${APP_VERSION}</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>blindcue</string>
     <key>LSMinimumSystemVersion</key><string>11.0</string>
@@ -342,14 +354,17 @@ else
 fi
 
 log_info "Smoke test: import di tutti i moduli BlindCue ..."
-if ( cd "${APP_DIR}/blindcue" && QT_QPA_PLATFORM=offscreen "$VENV_PY" - << 'PYEOF'
+if ( cd "${APP_DIR}/blindcue" && QT_QPA_PLATFORM=offscreen QSG_RHI_BACKEND=software "$VENV_PY" - << 'PYEOF'
 import sys
 sys.path.insert(0, ".")
 from PySide6.QtWidgets import QApplication
 app = QApplication(sys.argv)
 import PySide6.QtQml                  # noqa: F401
 import PySide6.QtQuick                # noqa: F401
+import qrcode                         # noqa: F401
+import pythonosc                      # noqa: F401
 import engine.audio_analyzer          # noqa: F401
+import engine.live_state              # noqa: F401
 import engine.player_live             # noqa: F401
 import engine.player_test             # noqa: F401
 import models.project_manager         # noqa: F401

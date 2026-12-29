@@ -96,9 +96,11 @@ from engine.action_cues import (
     action_duration,
     level_trim_after,
     stop_plan,
+    target_action_cue_ids,
     target_layers,
 )
 from engine.envelope import evaluate_cue_level
+from engine.hardware_profile import ShowRuntimeGuard
 from engine.live_state import ALL_RUNTIME_LAYERS, LiveRuntimeState
 from engine.player_live import LivePlayer
 from engine.player_test import TestPlayer
@@ -119,7 +121,6 @@ from models.cue import (
     ACTION_OPACITY,
     ACTION_RELEASE,
     ACTION_STOP,
-    ACTION_TARGET_ALL,
     Cue,
     CueStatus,
     GroupMode,
@@ -133,7 +134,6 @@ from PySide6.QtCore import (
     QObject,
     QStandardPaths,
     Qt,
-    QThreadPool,
     QTimer,
     Slot,
 )
@@ -503,6 +503,8 @@ def _dispatch_countdown_start(
                 main_win.set_live_section_index(sel.cue_id, -1)
         if hasattr(main_win, "_live_phase_tags"):
             main_win._live_phase_tags.clear()
+        if hasattr(main_win, "_released_groups"):
+            main_win._released_groups.clear()
         ShowEngine.demote_all_live(getattr(main_win, "_cues", []))
         if hasattr(main_win, "_for_each_status_panel"):
             for sp in main_win._for_each_status_panel():
@@ -880,7 +882,10 @@ def main() -> int:
     # projector left it covering the director screen.
     QTimer.singleShot(150, main_win._check_crash_recovery)
 
-    exit_code = app.exec()
+    try:
+        exit_code = app.exec()
+    finally:
+        instance_guard.release()
     # Destroy top-level widget/window trees in strict parent->child order before
     # PySide::destroyQCoreApplication() tears down surviving wrappers in
     # hash-table order at interpreter exit (avoids re-entrant double-delete).
@@ -1078,12 +1083,17 @@ def wire_live_controller(
             apply_fade_out_at_end=(cue.hold_time > 0),
         )
 
+    def _find_current_cue(cue_id: int) -> Cue | None:
+        """Return the current Cue object in MainWindow for *cue_id*, or None if removed."""
+        for item in main_win._cues:
+            if item.cue_id == cue_id:
+                return item
+        return None
+
     def _resolve_current_cue(cue: Cue) -> Cue:
         """Reconcile *cue* with the current list in MainWindow (handles Undo object replacement)."""
-        for item in main_win._cues:
-            if item.cue_id == cue.cue_id:
-                return item
-        return cue
+        found = _find_current_cue(cue.cue_id)
+        return found if found is not None else cue
 
     def _pending_pre_window(layer: int) -> ScheduledWindow | None:
         """Return the valid Pre-Delay wait window on *layer*, if any."""
@@ -1560,12 +1570,34 @@ def wire_live_controller(
         try:
             main_win.set_cue_phase_badge(win.cue.cue_id, "")
             if _is_action_slot(win.layer):
+                current = _find_current_cue(win.cue.cue_id)
+                if current is None:
+                    logger.info(
+                        "[ACTION] Ignoring %s completion for removed action cue #%d",
+                        win.phase, win.cue.cue_id,
+                    )
+                    return
                 if win.phase == "PRE":
-                    _run_action_now(_resolve_current_cue(win.cue), win.generation)
+                    _run_action_now(current, win.generation)
                 elif win.phase == "POST":
-                    main_win.trigger_auto_follow_from(_resolve_current_cue(win.cue))
+                    main_win.trigger_auto_follow_from(current)
             elif win.phase == "PRE":
-                _launch_cue_now(_resolve_current_cue(win.cue), win.layer, win.generation)
+                current = _find_current_cue(win.cue.cue_id)
+                if current is None:
+                    logger.info(
+                        "[MAIN] Ignoring PRE completion on L%d for removed cue #%d",
+                        win.layer, win.cue.cue_id,
+                    )
+                    if hasattr(main_win, "_clear_waiting_clock"):
+                        main_win._clear_waiting_clock(win.layer)
+                    playing = active_live_cues.get(win.layer)
+                    if playing is not None:
+                        live_state.active_cue_gen[win.layer] = layer_fire_gen.get(win.layer, 0)
+                        main_win._update_live_layer_label(playing, preserve_timing=True)
+                    else:
+                        main_win._reset_live_label(win.layer)
+                    return
+                _launch_cue_now(current, win.layer, win.generation)
             elif win.phase == "POST":
                 _finalize_cue_exit(_resolve_current_cue(win.cue), win.layer, expected_gen=win.generation)
         except Exception:
@@ -1595,10 +1627,13 @@ def wire_live_controller(
         return waiting
 
     def _silence_layer(layer: int, seconds: float) -> None:
-        """Fade sound and picture of *layer* to nothing without stopping it.
+        """Fade sound and picture of *layer* to nothing without cancelling its pending PRE.
 
-        The cue waiting there resets both when it starts; meanwhile the end of
-        the silenced media must not start a Post-Delay or an Auto-GO.
+        The silenced cue is retired from ``active_live_cues`` (without bumping
+        ``layer_fire_gen`` so the waiting PRE stays valid): it must not start a
+        Post-Delay / Auto-GO, overwrite the waiting PRE progress bar, be
+        revived if the pending PRE is later cancelled, or be hit by subsequent
+        LEVEL/OPACITY/RELEASE actions.
         """
         fading_layers.add(layer)
         paused_layers_by_global.discard(layer)
@@ -1607,7 +1642,9 @@ def wire_live_controller(
             # Already in its Post-Delay: that wait would still end in an Auto-GO.
             main_win.set_cue_phase_badge(post.cue.cue_id, "")
             scheduler.cancel_layer(layer, "POST")
-        live_image_envelopes.pop(layer, None)  # a timed picture must not reach its end
+        removed = live_state.clear_active_layer(layer, bump_gen=False, clear_fading=False)
+        if removed is not None:
+            main_win.set_live_section_index(removed.cue_id, -1)
         if not live_state.has_running_image_envelopes():
             live_img_timer.stop()
         lp = live_players.get(layer)
@@ -1644,6 +1681,8 @@ def wire_live_controller(
         live_state.bump_generation(slot)
 
     main_win.action_cancel_requested.connect(_cancel_action_wait)
+    if hasattr(main_win, "waiting_cancel_requested"):
+        main_win.waiting_cancel_requested.connect(_cancel_waiting_start)
 
     def _fire_action_cue(cue: Cue) -> None:
         """GO on an action cue: never touches a layer's own timing or generation."""
@@ -1666,14 +1705,17 @@ def wire_live_controller(
         kind = spec.get("kind")
         layers: list[int] = []
         try:
+            resolved_live = {
+                l_idx: _resolve_current_cue(c) for l_idx, c in active_live_cues.items()
+            }
             waiting = _waiting_cues()
             dual = _dual_output_active()
-            layers = target_layers(spec, main_win._cues, active_live_cues, waiting, dual_active=dual)
+            layers = target_layers(spec, main_win._cues, resolved_live, waiting, dual_active=dual)
             seconds = float(spec.get("duration", 0.0))
             curve = str(spec.get("curve", "linear"))
             if kind in (ACTION_STOP, ACTION_FADE):
                 fade = 0.05 if kind == ACTION_STOP else max(0.05, seconds)
-                plan = stop_plan(spec, main_win._cues, active_live_cues, waiting, dual_active=dual)
+                plan = stop_plan(spec, main_win._cues, resolved_live, waiting, dual_active=dual)
                 any_stopped = False
                 for l_idx, how in plan.items():
                     if how == STOP_SILENCE:
@@ -1690,32 +1732,45 @@ def wire_live_controller(
                                 l_idx, pre.cue, "PRE", pre.elapsed_sec, pre.total_sec)
                     elif how == STOP_CANCEL_START:
                         _cancel_waiting_start(l_idx)
+                        any_stopped = True
                     else:
                         main_win.mark_layer_stopped(l_idx, refresh=False)
                         any_stopped = True
                         _on_layer_clear_requested(l_idx, fade_override=fade)
+                pending_action_ids = [
+                    key - _ACTION_SLOT_BASE
+                    for key in scheduler.pending_layers()
+                    if _is_action_slot(key)
+                ]
+                cancel_action_ids = target_action_cue_ids(
+                    spec, main_win._cues, pending_action_ids, exclude_cue_id=cue.cue_id
+                )
+                for act_cid in cancel_action_ids:
+                    _cancel_action_wait(act_cid, except_slot=_action_slot(cue))
+                    layers.append(_ACTION_SLOT_BASE + act_cid)
+                    any_stopped = True
                 if any_stopped:
+                    ShowEngine.demote_idle_live_groups(main_win._cues, main_win._live_phase_tags)
                     main_win._refresh_cue_list()
-                if spec.get("target") == ACTION_TARGET_ALL:
-                    # "Everything" also covers other action cues still waiting.
-                    for key in scheduler.pending_layers():
-                        if _is_action_slot(key):
-                            _cancel_action_wait(key - _ACTION_SLOT_BASE, except_slot=_action_slot(cue))
             elif kind == ACTION_RELEASE:
                 released = []
                 for l_idx in layers:
                     # A looping file or section, and/or a "Loop Scena" group
                     # that would start its first child again: both end after this pass.
+                    live_c = resolved_live.get(l_idx)
+                    wait_c = waiting.get(l_idx)
                     lp = live_players.get(l_idx)
-                    by_player = lp.release_loop() if lp is not None else False
-                    by_group = main_win.release_loop_scene_of(active_live_cues.get(l_idx))
+                    by_player = lp.release_loop() if (lp is not None and live_c is not None) else False
+                    by_group = main_win.release_loop_scene_of(live_c)
+                    if not by_group and wait_c is not None:
+                        by_group = main_win.release_loop_scene_of(wait_c)
                     if by_player or by_group:
                         released.append(l_idx)
                 layers = released
             elif kind == ACTION_LEVEL:
                 for l_idx in layers:
                     lp = live_players.get(l_idx)
-                    active_c = active_live_cues.get(l_idx)
+                    active_c = resolved_live.get(l_idx)
                     if lp is not None and active_c is not None:
                         trim = level_trim_after(spec, lp.level_trim(), active_c.volume)
                         lp.ramp_level(trim, seconds, curve)
@@ -1861,6 +1916,8 @@ def wire_live_controller(
                 )
 
     def _on_live_position(layer: int, pos_sec: float) -> None:
+        if layer in fading_layers:
+            return
         live_positions[layer] = pos_sec
         if scheduler.pending_for_layer(layer, "POST") is not None:
             return
@@ -2113,9 +2170,14 @@ def wire_live_controller(
         except Exception as exc:  # noqa: BLE001 - failsafe Fade All
             logger.error("[MAIN] Error executing Fade All: %s", exc)
 
+    preview_cleanup: dict[str, object] = {"cancel": None}
+
     def _on_show_reset_requested() -> None:
         """Stop any armed countdown and release FFmpeg decoders and stage caches when switching shows."""
         try:
+            cancel_probes = preview_cleanup.get("cancel")
+            if callable(cancel_probes):
+                cancel_probes(True)
             if countdown_ctrl is not None and countdown_ctrl.is_active():
                 countdown_ctrl.emergency_stop()
             for lp in live_players.values():
@@ -2314,15 +2376,36 @@ def wire_live_controller(
         test_player.signals.error_occurred.connect(_on_test_error)
 
         visible_frame_cache: OrderedDict[tuple[str, float, float], tuple[object, float] | None] = OrderedDict()
-        active_preview_probes: dict[int, object] = {}
+        active_preview_probes: dict[tuple[str, int], object] = {}
         cut_seek_gen = 0
         cut_seek_target: float | None = None
         cut_seek_pending_seq = -1
 
+        def _cancel_preview_probes(clear_cache: bool = False) -> None:
+            nonlocal preview_probe_gen, cut_seek_gen, cut_seek_target
+            preview_probe_gen += 1
+            cut_seek_gen += 1
+            cut_seek_target = None
+            cut_seek_throttle_timer.stop()
+            cut_seek_fallback_timer.stop()
+            probes = list(active_preview_probes.values())
+            active_preview_probes.clear()
+            for p in probes:
+                cancel_fn = getattr(p, "cancel", None)
+                if callable(cancel_fn):
+                    try:
+                        cancel_fn()
+                    except Exception:
+                        logger.debug("[PREVIEW] Could not cancel frame probe", exc_info=True)
+            if clear_cache:
+                visible_frame_cache.clear()
+
+        preview_cleanup["cancel"] = _cancel_preview_probes
+
         class _CutFrameReceiver(QObject):
             @Slot(int, str, float, object, float)
             def on_ready(self, gen: int, abs_path: str, _at_sec: float, img, _offset: float) -> None:
-                active_preview_probes.pop(-gen, None)
+                active_preview_probes.pop(("exact", gen), None)
                 if gen != cut_seek_gen or img is None or test_player.is_playing():
                     return
                 sel = main_win._selected_cue()
@@ -2373,12 +2456,12 @@ def wire_live_controller(
             abs_p = os.path.abspath(sel.file_path)
             gen = cut_seek_gen
             probe = ExactFrameProbe(gen, abs_p, target_s)
-            active_preview_probes[-gen] = probe.signals
+            active_preview_probes[("exact", gen)] = probe
             probe.signals.ready.connect(
                 cut_frame_receiver.on_ready,
                 Qt.ConnectionType.QueuedConnection,
             )
-            QThreadPool.globalInstance().start(probe)
+            ShowRuntimeGuard.analysis_pool().start(probe)
 
         cut_seek_throttle_timer.timeout.connect(_dispatch_cut_seek)
         cut_seek_fallback_timer.timeout.connect(_on_cut_seek_fallback_timeout)
@@ -2394,7 +2477,7 @@ def wire_live_controller(
         class _PreviewProbeReceiver(QObject):
             @Slot(int, str, float, object, float)
             def on_ready(self, gen: int, abs_path: str, start_sec: float, img, offset_sec: float) -> None:
-                active_preview_probes.pop(gen, None)
+                active_preview_probes.pop(("preview", gen), None)
                 key = _cache_key_for_video(abs_path, start_sec)
                 visible_frame_cache[key] = (img, offset_sec) if img is not None else None
                 visible_frame_cache.move_to_end(key)
@@ -2435,12 +2518,12 @@ def wire_live_controller(
                 return
             gen = preview_probe_gen
             probe = PreviewFrameProbe(gen, abs_p, start_sec)
-            active_preview_probes[gen] = probe.signals
+            active_preview_probes[("preview", gen)] = probe
             probe.signals.ready.connect(
                 preview_probe_receiver.on_ready,
                 Qt.ConnectionType.QueuedConnection,
             )
-            QThreadPool.globalInstance().start(probe)
+            ShowRuntimeGuard.analysis_pool().start(probe)
 
         main_win._preview_monitor.black_initial_frame_detected.connect(_on_black_initial_frame)
 
@@ -2613,15 +2696,21 @@ def wire_live_controller(
 
         The second projector window is hidden as soon as dual mode is disabled:
         keeping a cue live there would leave audio running with no visible
-        layer to control it.
+        layer to control it. Also re-syncs the standby Warm Deck when entering
+        or leaving dual mode because B-targeted cues change runtime layer (1-3 ↔ 4-6).
         """
         if str(mode) == "dual":
+            for lp in live_players.values():
+                lp.invalidate_warm_cue()
+            _sync_standby_warm_deck()
             return
         stopped: list[str] = []
+        had_pending_b = False
         for layer in (4, 5, 6):
             for ph in ("PRE", "POST"):
                 pw = scheduler.pending_for_layer(layer, ph)
                 if pw is not None:
+                    had_pending_b = True
                     main_win.set_cue_phase_badge(pw.cue.cue_id, "")
             scheduler.cancel_layer(layer)
             cue = live_state.clear_active_layer(layer, bump_gen=True)
@@ -2640,8 +2729,23 @@ def wire_live_controller(
                     "[MAIN] Output B disabled – stopped live layer %d ('%s')",
                     layer, resolved.name,
                 )
+        if output_win_b is not None:
+            output_win_b.clear_all_layers()
+            output_win_b.clear_countdown_overlay()
+            if hasattr(output_win_b, "set_calibration_guides_visible"):
+                output_win_b.set_calibration_guides_visible(False)
+        if had_pending_b:
+            demoted = ShowEngine.demote_idle_live_groups(
+                main_win._cues, main_win._live_phase_tags
+            )
+            if demoted:
+                main_win._refresh_cue_list(keep_selection=True)
+                main_win._sync_live_view()
         if not live_state.has_running_image_envelopes():
             live_img_timer.stop()
+        for lp in live_players.values():
+            lp.invalidate_warm_cue()
+        _sync_standby_warm_deck()
         if stopped:
             main_win._status_label.setText(
                 "Uscita B disattivata: interrotti " + ", ".join(stopped)
@@ -2671,6 +2775,19 @@ def wire_live_controller(
         video_budget_timer.stop()
         if signal_timer is not None:
             signal_timer.stop()
+        cancel_probes = preview_cleanup.get("cancel")
+        if callable(cancel_probes):
+            cancel_probes(True)
+        cancel_bg = getattr(main_win, "_cancel_background_workers", None)
+        if callable(cancel_bg):
+            try:
+                cancel_bg()
+            except Exception:
+                logger.debug("[MAIN] _cancel_background_workers failed during shutdown", exc_info=True)
+        try:
+            ShowRuntimeGuard.analysis_pool().waitForDone(1500)
+        except Exception:
+            logger.debug("[MAIN] analysis_pool.waitForDone failed during shutdown", exc_info=True)
         main_win._force_closing = True
         for lp in live_players.values():
             try:

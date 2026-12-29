@@ -68,6 +68,9 @@ class _DummyLayer0Host(_Layer0Mixin):
         self._mark_modified = MagicMock()
         self._auto_save = MagicMock()
 
+    def _for_each_status_panel(self):
+        return [self._live_status]
+
 
 def test_layer0_mixin_set_choose_and_reset(tmp_path: Path) -> None:
     logo = str(tmp_path / "logo.png")

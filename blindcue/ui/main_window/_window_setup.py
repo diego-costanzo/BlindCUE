@@ -117,6 +117,18 @@ class _WindowSetupMixin:
                     fill_color="#10b981",
                 )
 
+        if hasattr(self, "set_countdown_status_pill"):
+            self.set_countdown_status_pill(
+                getattr(self, "_countdown_status_state", "IDLE"),
+                getattr(self, "_countdown_status_text", ""),
+            )
+        if (
+            hasattr(self, "_btn_remote_status")
+            and self._btn_remote_status is not None
+            and "OFF" in self._btn_remote_status.text()
+        ):
+            self._btn_remote_status.setStyleSheet(f"color: {t.text_muted};")
+
     def _update_go_button_style(self) -> None:
         """Update Main GO button stylesheet to honor the active visual theme."""
         if not hasattr(self, "_btn_go") or self._btn_go is None:

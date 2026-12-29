@@ -460,26 +460,28 @@ class _CountdownPreviewBox(QWidget):
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        r = QRectF(self.rect())
-        tile = 14
-        c1, c2 = QColor("#1e293b"), QColor("#141c28")
-        y = 0.0
-        row = 0
-        while y < r.height():
-            x = 0.0
-            col = row % 2
-            while x < r.width():
-                p.fillRect(QRectF(x, y, tile, tile), c1 if col % 2 == 0 else c2)
-                x += tile
-                col += 1
-            y += tile
-            row += 1
-        if self._img is not None and not self._img.isNull():
-            p.drawImage(r, self._img)
-        p.setPen(QPen(QColor("#334155"), 1.0))
-        p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5))
-        p.end()
+        try:
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            r = QRectF(self.rect())
+            tile = 14
+            c1, c2 = QColor("#1e293b"), QColor("#141c28")
+            y = 0.0
+            row = 0
+            while y < r.height():
+                x = 0.0
+                col = row % 2
+                while x < r.width():
+                    p.fillRect(QRectF(x, y, tile, tile), c1 if col % 2 == 0 else c2)
+                    x += tile
+                    col += 1
+                y += tile
+                row += 1
+            if self._img is not None and not self._img.isNull():
+                p.drawImage(r, self._img)
+            p.setPen(QPen(QColor("#334155"), 1.0))
+            p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5))
+        finally:
+            p.end()
 
 
 class CountdownDialog(QDialog):
@@ -505,6 +507,7 @@ class CountdownDialog(QDialog):
         self._accent = cfg.accent_color
         self._banner_pos_x = cfg.banner_pos_x
         self._banner_pos_y = cfg.banner_pos_y
+        self._preview_buffer: QImage | None = None
 
         root = QVBoxLayout(self)
         root.setSpacing(8)
@@ -912,11 +915,10 @@ class CountdownDialog(QDialog):
         body.addLayout(right_col, 5)
         root.addLayout(body, 1)
 
-        # Clock refresh timer (UI only)
+        # Clock refresh timer (UI only; started in showEvent while dialog is visible)
         self._ui_clock_timer = QTimer(self)
         self._ui_clock_timer.setInterval(500)
         self._ui_clock_timer.timeout.connect(self._refresh_sys_clock)
-        self._ui_clock_timer.start()
 
         self._ctrl.status_changed.connect(self._on_status_changed)
         self._wire_preview_signals()
@@ -1098,6 +1100,8 @@ class CountdownDialog(QDialog):
     def _on_banner_dragged(self, nx: float, ny: float) -> None:
         if not self.edit_banner_text.text().strip():
             return
+        if nx == self._banner_pos_x and ny == self._banner_pos_y:
+            return
         self._banner_pos_x = nx
         self._banner_pos_y = ny
         self._on_ui_changed()
@@ -1123,7 +1127,10 @@ class CountdownDialog(QDialog):
         cfg = self.current_config()
         sample_rem = 7.92 if self.chk_preview_climax.isChecked() else 42.0
         sample_tot = 60.0
-        img = render_countdown_image(sample_rem, sample_tot, cfg)
+        img = render_countdown_image(
+            sample_rem, sample_tot, cfg, target_image=self._preview_buffer
+        )
+        self._preview_buffer = img
         self.preview_box.set_image(img)
 
     def _on_arm_start(self) -> None:
@@ -1195,4 +1202,16 @@ class CountdownDialog(QDialog):
         self.refresh_cue_catalog()
         self._refresh_sys_clock()
         self._refresh_preview()
+        if hasattr(self, "_ui_clock_timer") and not self._ui_clock_timer.isActive():
+            self._ui_clock_timer.start()
         super().showEvent(event)
+
+    def hideEvent(self, event) -> None:
+        if hasattr(self, "_ui_clock_timer") and self._ui_clock_timer.isActive():
+            self._ui_clock_timer.stop()
+        super().hideEvent(event)
+
+    def closeEvent(self, event) -> None:
+        if hasattr(self, "_ui_clock_timer") and self._ui_clock_timer.isActive():
+            self._ui_clock_timer.stop()
+        super().closeEvent(event)

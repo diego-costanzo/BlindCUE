@@ -8,6 +8,7 @@ import time
 
 from engine.envelope import scurve_dissolve
 from engine.video_preview_frame import is_image_mostly_black
+from i18n import tr
 from models.cue import MediaType
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import (
@@ -74,7 +75,7 @@ class StudioPreviewMonitor(QWidget):
         self._layer0_path: str = str(DEFAULT_LOGO_PATH)
         self._layer0_is_default: bool = True
         self._layer0_pattern_cache: tuple[int, int, float, QPixmap] | None = None
-        self._image_pixmap: QPixmap | None = None
+        self._layer0_custom_cache: tuple[int, int, float, QPixmap] | None = None
         self._image_qimage: QImage | None = None
         self._video_frame_image: QImage | None = None
         self._video_frame_seq: int = 0
@@ -101,6 +102,9 @@ class StudioPreviewMonitor(QWidget):
         self._mask_polygon: list[list[float]] = []
         # Soft edge of the mask, normalised to the frame (0 = hard cut).
         self._mask_feather: float = 0.0
+        self._masked_slice_cache: tuple[tuple, QImage] | None = None
+        self._vu_colors: dict[str, QColor] | None = None
+        self._vu_fonts: tuple[QFont, QFont, QFont] | None = None
         self._last_video_res: tuple[int, int] = (0, 0)
 
         # Drag state (position & 8 crop handles)
@@ -239,6 +243,12 @@ class StudioPreviewMonitor(QWidget):
         self._loop_ghost_alpha = 0.0
         self.update()
 
+    def hideEvent(self, event) -> None:
+        """Stop the loop-dissolve timer when the preview widget is hidden."""
+        if self._loop_ghost_timer.isActive():
+            self._clear_loop_ghost()
+        super().hideEvent(event)
+
     def get_video_sink(self) -> QVideoSink:
         """Sink where QMediaPlayer pushes decoded frames for this monitor."""
         return self._video_sink
@@ -286,6 +296,7 @@ class StudioPreviewMonitor(QWidget):
     def set_layer0_image(self, file_path: str | None) -> None:
         """Set the Layer 0 background shown behind every previewed cue."""
         self._layer0_pattern_cache = None
+        self._layer0_custom_cache = None
         self._layer0_is_default = is_default_tappo_path(file_path)
         if self._layer0_is_default:
             self._layer0_path = str(file_path or DEFAULT_LOGO_PATH)
@@ -381,12 +392,11 @@ class StudioPreviewMonitor(QWidget):
         self._rotation = _safe_float(rotation, 0.0)
         self._mask_polygon = list(mask_polygon or [])
         self._mask_feather = max(0.0, _safe_float(mask_feather, 0.0))
+        self._masked_slice_cache = None
         if os.path.isfile(file_path):
             qimg = load_scaled_qimage(file_path, PREVIEW_IMAGE_MAX_EDGE)
             self._image_qimage = qimg if not qimg.isNull() else None
-            self._image_pixmap = QPixmap.fromImage(qimg) if self._image_qimage is not None else None
         else:
-            self._image_pixmap = None
             self._image_qimage = None
         self._media_missing = self._image_qimage is None
         if self._media_missing:
@@ -413,7 +423,6 @@ class StudioPreviewMonitor(QWidget):
         self._awaiting_initial_frame = False
         self._fallback_frame_offset = None
         self._clear_loop_ghost()
-        self._image_pixmap = None
         self._image_qimage = None
         self._video_frame_image = None
         self._rendered_media_rect = None
@@ -426,6 +435,7 @@ class StudioPreviewMonitor(QWidget):
         self._rotation = 0.0
         self._mask_polygon = []
         self._mask_feather = 0.0
+        self._masked_slice_cache = None
         self.update()
 
     def _hit_test(self, pt: QPoint) -> str | None:
@@ -595,22 +605,30 @@ class StudioPreviewMonitor(QWidget):
                     self._layer0_pattern_cache = (cw, ch, dpr, pat)
                 painter.drawPixmap(canvas.x(), canvas.y(), pat)
             elif self._layer0_pixmap and not self._layer0_pixmap.isNull():
-                scaled_l0 = self._layer0_pixmap.scaled(
-                    canvas.size(),
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-                lx = canvas.x() + (canvas.width() - scaled_l0.width()) // 2
-                ly = canvas.y() + (canvas.height() - scaled_l0.height()) // 2
-                painter.drawPixmap(lx, ly, scaled_l0)
+                dpr = max(1.0, float(self.devicePixelRatioF()))
+                cw, ch = max(1, canvas.width()), max(1, canvas.height())
+                custom_cache = self._layer0_custom_cache
+                if custom_cache and custom_cache[:3] == (cw, ch, dpr):
+                    scaled_l0 = custom_cache[3]
+                else:
+                    scaled_l0 = self._layer0_pixmap.scaled(
+                        max(1, round(cw * dpr)),
+                        max(1, round(ch * dpr)),
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                    scaled_l0.setDevicePixelRatio(dpr)
+                    self._layer0_custom_cache = (cw, ch, dpr, scaled_l0)
+                lw = scaled_l0.width() / dpr
+                lh = scaled_l0.height() / dpr
+                lx = canvas.x() + (canvas.width() - lw) / 2.0
+                ly = canvas.y() + (canvas.height() - lh) / 2.0
+                painter.drawPixmap(QPointF(lx, ly), scaled_l0)
 
         elif self._active_media_type in (MediaType.IMAGE, MediaType.VIDEO):
             source_img: QImage | None = None
 
             if self._active_media_type == MediaType.IMAGE and self._image_qimage and not self._image_qimage.isNull():
-                source_img = self._image_qimage
-            elif self._active_media_type == MediaType.IMAGE and self._image_pixmap and not self._image_pixmap.isNull():
-                self._image_qimage = self._image_pixmap.toImage()
                 source_img = self._image_qimage
             elif self._active_media_type == MediaType.VIDEO and self._video_frame_image and not self._video_frame_image.isNull():
                 source_img = self._video_frame_image
@@ -632,10 +650,10 @@ class StudioPreviewMonitor(QWidget):
                 crop_w = max(0.01, min(1.0 - crop_x, _safe_float(self._crop.get("w", 1.0), 1.0)))
                 crop_h = max(0.01, min(1.0 - crop_y, _safe_float(self._crop.get("h", 1.0), 1.0)))
 
-                cx = int(orig_w * crop_x)
-                cy = int(orig_h * crop_y)
-                cw = max(1, int(orig_w * crop_w))
-                ch = max(1, int(orig_h * crop_h))
+                cx = max(0, min(orig_w - 1, round(orig_w * crop_x)))
+                cy = max(0, min(orig_h - 1, round(orig_h * crop_y)))
+                cw = max(1, min(round(orig_w * crop_w), orig_w - cx))
+                ch = max(1, min(round(orig_h * crop_h), orig_h - cy))
                 src_rect = QRectF(float(cx), float(cy), float(cw), float(ch))
 
                 rendered_w = max(1, round(geom.vis_w))
@@ -669,28 +687,49 @@ class StudioPreviewMonitor(QWidget):
                     if soft is not None and not soft.isNull():
                         # Apply the same soft alpha mask the projector uses, so
                         # Pre-Viz and the real output match pixel for pixel.
-                        masked_slice = QImage(
-                            rendered_w, rendered_h, QImage.Format.Format_ARGB32_Premultiplied
+                        # Cache the composited slice so opacity fades reuse it.
+                        mask_cache_key = (
+                            source_img.cacheKey(),
+                            rendered_w,
+                            rendered_h,
+                            cx,
+                            cy,
+                            cw,
+                            ch,
+                            tuple(
+                                (round(_safe_float(p[0], 0.0), 4), round(_safe_float(p[1], 0.0), 4))
+                                for p in self._mask_polygon
+                                if isinstance(p, (list, tuple)) and len(p) >= 2
+                            ),
+                            round(feather_px, 2),
                         )
-                        masked_slice.fill(Qt.GlobalColor.transparent)
-                        slice_painter = QPainter(masked_slice)
-                        try:
-                            slice_painter.setRenderHint(
-                                QPainter.RenderHint.SmoothPixmapTransform, True
+                        cached_slice = self._masked_slice_cache
+                        if cached_slice is not None and cached_slice[0] == mask_cache_key:
+                            masked_slice = cached_slice[1]
+                        else:
+                            masked_slice = QImage(
+                                rendered_w, rendered_h, QImage.Format.Format_ARGB32_Premultiplied
                             )
-                            slice_painter.drawImage(
-                                QRectF(0.0, 0.0, float(rendered_w), float(rendered_h)),
-                                source_img,
-                                src_rect,
-                            )
-                            slice_painter.setCompositionMode(
-                                QPainter.CompositionMode.CompositionMode_DestinationIn
-                            )
-                            slice_painter.drawImage(
-                                QRectF(0.0, 0.0, float(rendered_w), float(rendered_h)), soft
-                            )
-                        finally:
-                            slice_painter.end()
+                            masked_slice.fill(Qt.GlobalColor.transparent)
+                            slice_painter = QPainter(masked_slice)
+                            try:
+                                slice_painter.setRenderHint(
+                                    QPainter.RenderHint.SmoothPixmapTransform, True
+                                )
+                                slice_painter.drawImage(
+                                    QRectF(0.0, 0.0, float(rendered_w), float(rendered_h)),
+                                    source_img,
+                                    src_rect,
+                                )
+                                slice_painter.setCompositionMode(
+                                    QPainter.CompositionMode.CompositionMode_DestinationIn
+                                )
+                                slice_painter.drawImage(
+                                    QRectF(0.0, 0.0, float(rendered_w), float(rendered_h)), soft
+                                )
+                            finally:
+                                slice_painter.end()
+                            self._masked_slice_cache = (mask_cache_key, masked_slice)
                     else:
                         painter.setClipPath(
                             polygon_path_from_normalized(
@@ -773,7 +812,7 @@ class StudioPreviewMonitor(QWidget):
                 painter.drawText(
                     canvas,
                     Qt.AlignmentFlag.AlignCenter,
-                    "⚠ IMMAGINE NON TROVATA O NON LEGGIBILE",
+                    tr("⚠ IMMAGINE NON TROVATA O NON LEGGIBILE"),
                 )
 
             elif self._active_media_type == MediaType.VIDEO:
@@ -781,10 +820,10 @@ class StudioPreviewMonitor(QWidget):
                 self._full_media_rect = None
                 if self._media_missing:
                     painter.setPen(QColor("#ffab91"))
-                    msg = "⚠ VIDEO NON TROVATO O NON LEGGIBILE"
+                    msg = tr("⚠ VIDEO NON TROVATO O NON LEGGIBILE")
                 else:
                     painter.setPen(QColor("#80cbc4"))
-                    msg = "🎬 VIDEO CARICATO IN PRE-VIZ — PREMI PLAY"
+                    msg = tr("🎬 VIDEO CARICATO IN PRE-VIZ — PREMI PLAY")
                 painter.setFont(QFont("sans-serif", 10, QFont.Weight.Normal))
                 painter.drawText(canvas, Qt.AlignmentFlag.AlignCenter, msg)
 
@@ -800,22 +839,53 @@ class StudioPreviewMonitor(QWidget):
             card_y = cy + (canvas_h - card_h) / 2
             card_rect = QRectF(card_x, card_y, card_w, card_h)
 
-            painter.setPen(QPen(QColor("#263238"), 1.5))
-            painter.setBrush(QBrush(QColor(16, 24, 32, 235)))
+            if self._vu_colors is None:
+                self._vu_colors = {
+                    "border": QColor("#263238"),
+                    "bg": QColor(16, 24, 32, 235),
+                    "title": QColor("#00e5ff"),
+                    "subtitle": QColor("#90a4ae"),
+                    "label": QColor("#78909c"),
+                    "g_on": QColor("#00e676"),
+                    "o_on": QColor("#ff9100"),
+                    "r_on": QColor("#ff1744"),
+                    "g_off": QColor("#132a20"),
+                    "o_off": QColor("#2b2112"),
+                    "r_off": QColor("#2d1419"),
+                }
+            if self._vu_fonts is None:
+                self._vu_fonts = (
+                    QFont("sans-serif", 12, QFont.Weight.Bold),
+                    QFont("sans-serif", 9, QFont.Weight.Normal),
+                    QFont("sans-serif", 8, QFont.Weight.Bold),
+                )
+            vc = self._vu_colors
+            f_title, f_sub, f_lbl = self._vu_fonts
+
+            painter.setPen(QPen(vc["border"], 1.5))
+            painter.setBrush(QBrush(vc["bg"]))
             painter.drawRoundedRect(card_rect, 8, 8)
 
-            painter.setFont(QFont("sans-serif", 12, QFont.Weight.Bold))
-            painter.setPen(QColor("#00e5ff"))
-            title_text = "🎵 RIPRODUZIONE AUDIO IN ANTEPRIMA (PRE-VIZ)" if self._audio_is_playing else "⏸ TRACCIA AUDIO IN STANDBY"
+            painter.setFont(f_title)
+            painter.setPen(vc["title"])
+            title_text = (
+                tr("🎵 RIPRODUZIONE AUDIO IN ANTEPRIMA (PRE-VIZ)")
+                if self._audio_is_playing
+                else tr("⏸ TRACCIA AUDIO IN STANDBY")
+            )
             painter.drawText(
                 QRectF(card_x + 20, card_y + 16, card_w - 40, 26),
                 Qt.AlignmentFlag.AlignCenter,
                 title_text,
             )
 
-            painter.setFont(QFont("sans-serif", 9, QFont.Weight.Normal))
-            painter.setPen(QColor("#90a4ae"))
-            subtitle = "Pre-ascolto attivo in cuffia • Monitor sala mutato" if self._audio_is_playing else "Premi ▶ Play sotto l'anteprima per pre-ascoltare in cuffia"
+            painter.setFont(f_sub)
+            painter.setPen(vc["subtitle"])
+            subtitle = (
+                tr("Pre-ascolto attivo in cuffia • Monitor sala mutato")
+                if self._audio_is_playing
+                else tr("Premi ▶ Play sotto l'anteprima per pre-ascoltare in cuffia")
+            )
             painter.drawText(
                 QRectF(card_x + 20, card_y + 44, card_w - 40, 20),
                 Qt.AlignmentFlag.AlignCenter,
@@ -827,8 +897,8 @@ class StudioPreviewMonitor(QWidget):
             meter_h = 8.0
             meter_x = card_x + 45.0
 
-            painter.setPen(QColor("#78909c"))
-            painter.setFont(QFont("sans-serif", 8, QFont.Weight.Bold))
+            painter.setPen(vc["label"])
+            painter.setFont(f_lbl)
             painter.drawText(QRectF(meter_x - 24, bar_y - 2, 18, meter_h + 4), Qt.AlignmentFlag.AlignRight, "L")
             painter.drawText(QRectF(meter_x - 24, bar_y + 13, 18, meter_h + 4), Qt.AlignmentFlag.AlignRight, "R")
 
@@ -836,12 +906,12 @@ class StudioPreviewMonitor(QWidget):
             n_segs = 28
             seg_gap = 2.0
             seg_w = max(2.0, (meter_w - seg_gap * (n_segs - 1)) / n_segs)
-            clr_green_on = QColor("#00e676")
-            clr_orange_on = QColor("#ff9100")
-            clr_red_on = QColor("#ff1744")
-            clr_green_off = QColor("#132a20")
-            clr_orange_off = QColor("#2b2112")
-            clr_red_off = QColor("#2d1419")
+            clr_green_on = vc["g_on"]
+            clr_orange_on = vc["o_on"]
+            clr_red_on = vc["r_on"]
+            clr_green_off = vc["g_off"]
+            clr_orange_off = vc["o_off"]
+            clr_red_off = vc["r_off"]
 
             painter.setPen(Qt.PenStyle.NoPen)
             rows = (

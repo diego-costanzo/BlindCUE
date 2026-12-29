@@ -11,6 +11,7 @@ import math
 import time
 from dataclasses import dataclass
 
+from i18n import tr
 from models.cue import Cue, MediaType
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -90,6 +91,8 @@ class TimelineClip:
     fade_in: float = 0.0
     fade_out: float = 0.0
     native_duration_sec: float = 10.0
+    output_target: str = "A"
+    hold_modified: bool = False
 
 
 # ── Interactive Multi-Layer Timeline Canvas ──────────────────────────
@@ -210,7 +213,11 @@ class GroupTimelineCanvas(QWidget):
             y2 = y1 + self.TRACK_HEIGHT - 8
 
             if y1 <= pt.y() <= y2:
-                if abs(pt.x() - x1) <= 7:
+                if clip.media_type == MediaType.ACTION:
+                    if x1 <= pt.x() <= x2:
+                        return clip, "BODY"
+                    continue
+                if clip.media_type != MediaType.IMAGE and abs(pt.x() - x1) <= 7:
                     return clip, "TRIM_IN"
                 if abs(pt.x() - x2) <= 7:
                     return clip, "TRIM_OUT"
@@ -305,22 +312,29 @@ class GroupTimelineCanvas(QWidget):
             self._update_geometry()
 
         elif self._interaction_mode == "TRIM_OUT" and self._active_clip:
+            if self._active_clip.media_type == MediaType.ACTION:
+                return
             raw_end = self.x_to_sec(pt.x())
             if self.snap_enabled and self.snap_grid_sec > 0:
                 raw_end = round(raw_end / self.snap_grid_sec) * self.snap_grid_sec
 
             new_dur = max(0.5, raw_end - self._active_clip.start_sec)
-            # Cap at native media duration if available
-            if self._active_clip.native_duration_sec > self._active_clip.in_point:
-                max_dur = max(0.5, self._active_clip.native_duration_sec - self._active_clip.in_point)
-                new_dur = min(max_dur, new_dur)
-
-            self._active_clip.duration_sec = new_dur
-            self._active_clip.out_point = self._active_clip.in_point + new_dur
+            if self._active_clip.media_type == MediaType.IMAGE:
+                self._active_clip.duration_sec = new_dur
+                self._active_clip.hold_modified = True
+            else:
+                # Cap at native media duration if available
+                if self._active_clip.native_duration_sec > self._active_clip.in_point:
+                    max_dur = max(0.5, self._active_clip.native_duration_sec - self._active_clip.in_point)
+                    new_dur = min(max_dur, new_dur)
+                self._active_clip.duration_sec = new_dur
+                self._active_clip.out_point = self._active_clip.in_point + new_dur
             self.clip_moved.emit(self._active_clip.cue_id)
             self._update_geometry()
 
         elif self._interaction_mode == "TRIM_IN" and self._active_clip:
+            if self._active_clip.media_type in (MediaType.ACTION, MediaType.IMAGE):
+                return
             raw_start = self.x_to_sec(pt.x())
             if self.snap_enabled and self.snap_grid_sec > 0:
                 raw_start = round(raw_start / self.snap_grid_sec) * self.snap_grid_sec
@@ -387,7 +401,7 @@ class GroupTimelineCanvas(QWidget):
             y = self.RULER_HEIGHT + row * self.TRACK_HEIGHT
             rect_h = QRect(8, y + 8, self.HEADER_WIDTH - 16, 20)
             p.setPen(QColor(color_hex))
-            p.drawText(rect_h, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, title)
+            p.drawText(rect_h, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, tr(title))
             # Subtitle
             p.setFont(QFont("sans-serif", 8))
             p.setPen(QColor("#64748b"))
@@ -468,10 +482,12 @@ class GroupTimelineCanvas(QWidget):
             p.setPen(QPen(border_c, 2.0 if is_sel else 1.0))
             p.drawPath(c_path)
 
-            # Left/Right trim handle notches
-            p.setPen(QPen(border_c.lighter(130), 2.0))
-            p.drawLine(QPointF(x1 + 3, y + 4), QPointF(x1 + 3, y + clip_h - 4))
-            p.drawLine(QPointF(x1 + clip_w - 3, y + 4), QPointF(x1 + clip_w - 3, y + clip_h - 4))
+            # Left/Right trim handle notches (actions have no trim; images trim right/hold only)
+            if clip.media_type != MediaType.ACTION:
+                p.setPen(QPen(border_c.lighter(130), 2.0))
+                if clip.media_type != MediaType.IMAGE:
+                    p.drawLine(QPointF(x1 + 3, y + 4), QPointF(x1 + 3, y + clip_h - 4))
+                p.drawLine(QPointF(x1 + clip_w - 3, y + 4), QPointF(x1 + clip_w - 3, y + clip_h - 4))
 
             # Fade In / Fade Out visual sloped indicators
             if clip.fade_in > 0:
@@ -489,7 +505,8 @@ class GroupTimelineCanvas(QWidget):
             p.setPen(QColor("#ffffff"))
             text_rect = c_rect.adjusted(8, 4, -8, -4)
             dur_str = _fmt_timecode(clip.duration_sec)
-            txt = f"[{type_tag}] {clip.name}  ({dur_str})"
+            out_prefix = "B·" if clip.output_target == "B" and clip.media_type != MediaType.ACTION else ""
+            txt = f"[{out_prefix}{type_tag}] {clip.name}  ({dur_str})"
             fm = p.fontMetrics()
             elided = fm.elidedText(txt, Qt.TextElideMode.ElideRight, int(text_rect.width()))
             p.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, elided)
@@ -539,6 +556,8 @@ class GroupTimelineStudioDialog(QDialog):
         # Build clip models strictly from child cues of this group
         self._clips: list[TimelineClip] = []
         for c in self._child_cues:
+            if c.media_type == MediaType.GROUP:
+                continue
             in_pt = max(0.0, _safe_float(c.in_point, 0.0))
             raw_out = _safe_float(c.out_point, -1.0) if c.out_point is not None else -1.0
             out_pt: float | None = raw_out if raw_out >= 0.0 else None
@@ -546,11 +565,15 @@ class GroupTimelineStudioDialog(QDialog):
             if c.media_type == MediaType.ACTION:
                 from engine.action_cues import action_duration
                 dur = max(0.5, _safe_float(action_duration(c.action_spec), 0.5))
-            elif out_pt is not None and out_pt > in_pt:
-                dur = out_pt - in_pt
+                in_pt = 0.0
+                out_pt = None
             elif c.media_type == MediaType.IMAGE:
                 hold = _safe_float(c.hold_time, 0.0)
                 dur = hold if hold > 0 else 10.0
+                in_pt = 0.0
+                out_pt = None
+            elif out_pt is not None and out_pt > in_pt:
+                dur = out_pt - in_pt
             else:
                 dur = max(1.0, (out_pt if out_pt is not None else 10.0) - in_pt)
 
@@ -571,6 +594,7 @@ class GroupTimelineStudioDialog(QDialog):
                 fade_in=max(0.0, _safe_float(c.fade_in, 0.0)),
                 fade_out=max(0.0, _safe_float(c.fade_out, 0.0)),
                 native_duration_sec=max(safe_dur, (out_pt if out_pt is not None else safe_dur)),
+                output_target=str(getattr(c, "output_target", "A") or "A").upper(),
             ))
 
         self._timer_play = QTimer(self)
@@ -872,7 +896,8 @@ class GroupTimelineStudioDialog(QDialog):
             # An action has no layer of its own: only its start time counts here.
             return f"[ACT] {clip.name}  ➔  +{clip.start_sec:.1f}s"
         type_tag = "VID" if clip.media_type == MediaType.VIDEO else ("FOTO" if clip.media_type == MediaType.IMAGE else "AUD")
-        return f"[{type_tag}] {clip.name}  ➔  L{clip.layer} (+{clip.start_sec:.1f}s)"
+        out_prefix = "B·" if clip.output_target == "B" else ""
+        return f"[{type_tag}] {clip.name}  ➔  {out_prefix}L{clip.layer} (+{clip.start_sec:.1f}s)"
 
     def _populate_clips_list(self, preserve_selection: bool = False) -> None:
         prev_cue_id = self.canvas.selected_cue_id if preserve_selection else None
@@ -929,7 +954,7 @@ class GroupTimelineStudioDialog(QDialog):
         is_media = clip.media_type != MediaType.ACTION  # an action: start time only
         self.combo_layer.setEnabled(is_media)
         self.spin_start.setEnabled(True)
-        self.spin_in.setEnabled(is_media)
+        self.spin_in.setEnabled(clip.media_type in (MediaType.VIDEO, MediaType.AUDIO))
         self.spin_fi.setEnabled(is_media)
         self.spin_fo.setEnabled(is_media)
         self.slider_vol.setEnabled(clip.media_type in (MediaType.VIDEO, MediaType.AUDIO))
@@ -1023,9 +1048,10 @@ class GroupTimelineStudioDialog(QDialog):
 
     def _on_spin_in_changed(self, val: float) -> None:
         clip = self._selected_clip()
-        if clip is not None and clip.media_type != MediaType.ACTION and math.isfinite(val):
+        if clip is not None and clip.media_type in (MediaType.VIDEO, MediaType.AUDIO) and math.isfinite(val):
             clip.in_point = max(0.0, float(val))
             if clip.out_point is not None:
+                clip.out_point = max(clip.out_point, clip.in_point + 0.5)
                 clip.duration_sec = max(0.5, clip.out_point - clip.in_point)
             self.canvas.update()
             self._update_total_duration_ui()
@@ -1123,9 +1149,13 @@ class GroupTimelineStudioDialog(QDialog):
             if c.media_type == MediaType.ACTION:
                 continue  # its volume, IN/OUT and fades are not the action's business
             c.layer = clip.layer if clip.layer in (1, 2, 3) else 1
-            c.in_point = max(0.0, round(_safe_float(clip.in_point, 0.0), 2))
-            if clip.out_point is not None:
-                c.out_point = max(c.in_point + 0.1, round(_safe_float(clip.out_point, c.in_point + 0.1), 2))
+            if c.media_type == MediaType.IMAGE:
+                if clip.hold_modified:
+                    c.hold_time = max(0.5, round(_safe_float(clip.duration_sec, 0.5), 2))
+            else:
+                c.in_point = max(0.0, round(_safe_float(clip.in_point, 0.0), 2))
+                if clip.out_point is not None:
+                    c.out_point = max(c.in_point + 0.1, round(_safe_float(clip.out_point, c.in_point + 0.1), 2))
             c.volume = max(0.0, min(1.0, _safe_float(clip.volume, 1.0)))
             c.opacity = max(0.0, min(1.0, _safe_float(clip.opacity, 1.0)))
             c.fade_in = max(0.0, round(_safe_float(clip.fade_in, 0.0), 1))

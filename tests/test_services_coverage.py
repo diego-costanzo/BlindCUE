@@ -353,3 +353,223 @@ def test_default_key_sanitizes_username(monkeypatch):
     monkeypatch.delenv("USERNAME", raising=False)
     monkeypatch.setenv("USER", "op@stage/1!")
     assert default_key() == "BlindCue-op_stage_1_"
+
+
+# ── 4) V3-09: Dedup SSE, activity, reconfigure_ports, OSC/SingleInstance, parità ─
+
+def test_v309_web_sse_dedup_stopped_reject_and_activity_signal():
+    """broadcast_state skips identical snapshots, register rejects while stopped, and activity emits."""
+    import queue
+
+    srv = WebRemoteServer(port=0)
+    events: list[bool] = []
+    srv.bridge.activity_changed.connect(lambda: events.append(True))
+
+    q: queue.Queue = queue.Queue(maxsize=10)
+    # Stopped server must reject new SSE subscriptions
+    assert srv.register_sse_client(q) is False
+    assert events == []
+
+    srv._running = True
+    try:
+        assert srv.register_sse_client(q) is True
+        assert len(events) == 1
+
+        st1 = {"show_title": "S", "cues": [{"id": 1, "status": "LOADED"}]}
+        srv.broadcast_state(st1)
+        srv.broadcast_state(st1)  # identical snapshot must be deduplicated
+        assert q.qsize() == 1
+
+        st2 = {"show_title": "S", "cues": [{"id": 1, "status": "LIVE"}]}
+        srv.broadcast_state(st2)
+        assert q.qsize() == 2
+
+        srv.notify_action_received("go", None, "127.0.0.1")
+        assert len(events) == 2
+
+        srv.unregister_sse_client(q)
+        assert len(events) == 3
+        assert srv._last_broadcast_payload is None
+    finally:
+        srv._running = False
+
+
+def test_v309_web_pages_parity_and_no_dead_hero_layer():
+    """Both / and /monitor expose dual-output, countdown, tappo, loop_inf, phase_tag, action_label."""
+    from services.web_server import _HTML_MONITOR_PAGE, _HTML_PAGE
+
+    assert 'id="heroLayer"' not in _HTML_PAGE
+    for token in ("miniOutputB", "hlPill4", "countdownBanner", "tappoPill", "is_looping_inf", "phase_tag", "action_label"):
+        assert token in _HTML_PAGE, f"missing {token} in /"
+    for token in ("outputBGrid", "countdownBanner", "tappoBadge", "is_looping_inf", "phase_tag", "action_label", "B·"):
+        assert token in _HTML_MONITOR_PAGE, f"missing {token} in /monitor"
+
+
+def test_v309_remote_manager_reconfigure_ports_and_idle_throttle(monkeypatch):
+    """reconfigure_ports reports bind errors and idle tick refreshes cache once every 4 ticks."""
+    rm = RemoteManager()
+    try:
+        monkeypatch.setattr(rm.web_server, "start", lambda _p: False)
+        monkeypatch.setattr(rm.osc_server, "start", lambda _p: True)
+        web_ok, osc_ok = rm.reconfigure_ports(8124, 53124, web_enabled=True, osc_enabled=True)
+        assert web_ok is False
+        assert osc_ok is True
+        assert rm._broadcast_timer.isActive() is False
+
+        # Idle throttling with 0 SSE clients: 1 refresh per 4 ticks
+        calls = 0
+
+        def _provider():
+            nonlocal calls
+            calls += 1
+            return {"show_title": "T", "cues": []}
+
+        rm.set_state_provider(_provider)
+        monkeypatch.setattr(rm, "is_web_active", lambda: True)
+        monkeypatch.setattr(rm.web_server, "get_connected_clients_count", lambda: 0)
+        for _ in range(4):
+            rm._on_broadcast_tick()
+        assert calls == 1
+
+        # With >=1 SSE client: refresh every tick
+        monkeypatch.setattr(rm.web_server, "get_connected_clients_count", lambda: 1)
+        monkeypatch.setattr(rm.web_server, "broadcast_state", lambda _s: None)
+        rm._on_broadcast_tick()
+        assert calls == 2
+    finally:
+        rm.stop_all()
+
+
+def test_v309_osc_blindcue_prefix_and_single_instance_rejects_garbage(tmp_path):
+    """OSC accepts /blindcue/cue/<n>/go|select and SingleInstance disconnects oversized/invalid lines."""
+    from unittest.mock import MagicMock
+
+    from PySide6.QtCore import QByteArray
+    from PySide6.QtNetwork import QLocalSocket
+
+    srv = OscServer()
+    fired: list[object] = []
+    selected: list[object] = []
+    srv.cue_go_requested.connect(fired.append)
+    srv.cue_select_requested.connect(selected.append)
+    srv._dispatch_command("/blindcue/cue/3/go", [], "127.0.0.1")
+    srv._dispatch_command("/blindcue/cue/2/select", [], "127.0.0.1")
+    assert fired == [3]
+    assert selected == [2]
+
+    inst = SingleInstance(key=f"BlindCue-v309-{os.getpid()}", lock_dir=str(tmp_path))
+    woke: list[bool] = []
+    inst.activation_requested.connect(lambda: woke.append(True))
+
+    bad_sock = MagicMock(spec=QLocalSocket)
+    bad_sock.canReadLine.return_value = False
+    bad_sock.bytesAvailable.return_value = 256
+    inst._on_ready_read(bad_sock)
+    bad_sock.disconnectFromServer.assert_called_once()
+    assert woke == []
+
+    wrong_cmd = MagicMock(spec=QLocalSocket)
+    wrong_cmd.canReadLine.return_value = True
+    wrong_cmd.readLine.return_value = QByteArray(b"kill\n")
+    inst._on_ready_read(wrong_cmd)
+    wrong_cmd.disconnectFromServer.assert_called_once()
+    assert woke == []
+
+
+def test_v309_remote_dialog_apply_ports_warning_and_qr_cache(monkeypatch):
+    """RemoteControlDialog warns on failed port bind, restores empty PIN, and caches QR generation."""
+    from unittest.mock import MagicMock
+
+    from PySide6.QtWidgets import QMessageBox
+    from ui.remote_control_dialog import RemoteControlDialog
+
+    rm = RemoteManager()
+    qr_calls = 0
+
+    def _fake_qr(_url=None, size=220):
+        nonlocal qr_calls
+        qr_calls += 1
+        p = QPixmap(size, size)
+        p.fill(Qt.GlobalColor.white)
+        return p
+
+    monkeypatch.setattr(rm, "generate_qr_pixmap", _fake_qr)
+    dlg = RemoteControlDialog(rm)
+    try:
+        assert qr_calls == 2  # initial op + dir QR
+        dlg._update_display()
+        assert qr_calls == 2  # cached when URLs unchanged
+
+        # Empty PIN on editingFinished restores active PIN
+        dlg.txt_pin.setText("")
+        dlg._on_pin_editing_finished()
+        assert dlg.txt_pin.text() == rm.get_pin()
+
+        # Failed port bind warns the operator
+        monkeypatch.setattr(rm, "reconfigure_ports", lambda *_a, **_kw: (False, True))
+        dlg.chk_web.setChecked(True)
+        warn_mock = MagicMock()
+        monkeypatch.setattr(QMessageBox, "warning", warn_mock)
+        dlg._apply_ports()
+        assert warn_mock.call_count == 1
+    finally:
+        dlg.close()
+
+
+def test_v309_main_window_remote_state_parity_and_volume_guards(monkeypatch):
+    """get_remote_state reports effective duration, tappo, countdown, phase_tag, action_label, loop_inf."""
+    from types import SimpleNamespace
+
+    from models.cue import Cue, CueStatus, MediaType
+    from ui.main_window import MainWindow
+    from ui.output_window import OutputWindow
+    from ui.tappo_pattern import BLACK_TAPPO_TOKEN
+
+    out = OutputWindow()
+    win = MainWindow(output_window=out)
+    try:
+        c_vid = Cue(name="Intro", media_type=MediaType.VIDEO, file_path="/tmp/intro.mp4", in_point=10.0, out_point=25.0)
+        c_vid.output_target = "B"
+        c_act = Cue(name="Abbassa", media_type=MediaType.ACTION, file_path="", action_spec={"kind": "stop", "scope": "all"})
+        c_grp = Cue(name="Scena", media_type=MediaType.GROUP, file_path="")
+        win._cues = [c_vid, c_act, c_grp]
+        win._refresh_cue_list(select_row=0)
+        win._dual_output_active = True
+        win._layer0_image = BLACK_TAPPO_TOKEN
+        win._live_phase_tags[c_vid.cue_id] = "PRE"
+        win._countdown_ctrl = SimpleNamespace(state=lambda: "RUNNING", _remaining_sec=lambda: 42.3)
+        win._countdown_status_text = "00:42"
+        bar = win._live_status._layer_labels[4]
+        bar._is_live = True
+        bar._cue_id = c_vid.cue_id
+        bar._title = "Intro"
+        bar._is_looping_inf = True
+        bar._phase = "ON AIR"
+
+        state = win.get_remote_state()
+        assert state["cues"][0]["duration"] == 15.0
+        assert state["cues"][0]["phase_tag"] == "PRE"
+        assert state["cues"][1]["action_label"] != ""
+        assert state["standby_cue"]["output_target"] == "B"
+        assert state["layer0_mode"] == "black"
+        assert state["countdown"]["state"] == "RUNNING"
+        assert state["countdown"]["remaining_sec"] == 42.3
+        assert state["layers"]["4"]["is_looping_inf"] is True
+
+        # Non-finite volume is ignored
+        c_vid.volume = 0.5
+        win._on_remote_volume_change(float("nan"))
+        assert c_vid.volume == 0.5
+
+        # ACTION/GROUP volume is ignored without mutating or marking modified
+        win._modified = False
+        win._cue_list.setCurrentRow(1)
+        win._on_remote_volume_change(0.2)
+        assert win._modified is False
+        assert c_act.status != CueStatus.LIVE
+    finally:
+        win._force_closing = True
+        win.close()
+        out.force_close()
+        win.deleteLater()
+        out.deleteLater()

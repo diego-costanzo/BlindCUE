@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import math
+
+from engine.action_cues import describe_action
+
 from ui.main_window._common import *
 from ui.main_window._common import (  # noqa: F401
     _DEFAULT_TOP_RATIOS,
@@ -10,6 +14,7 @@ from ui.main_window._common import (  # noqa: F401
     ShowEngine,
     _AutosaveWorker,
 )
+from ui.tappo_pattern import is_black_tappo_path, is_default_tappo_path
 
 
 class _RemoteMixin:
@@ -79,6 +84,7 @@ class _RemoteMixin:
                 "end_sec": 0.0,
                 "start_sec": 0.0,
                 "is_paused": False,
+                "is_looping_inf": False,
                 "phase": "IDLE",
             }
 
@@ -93,7 +99,8 @@ class _RemoteMixin:
                         "pos_sec": round(bar._pos_sec, 2),
                         "end_sec": round(bar._end_sec, 2),
                         "start_sec": round(bar._start_sec, 2),
-                        "is_paused": bar._is_paused,
+                        "is_paused": bool(bar._is_paused),
+                        "is_looping_inf": bool(getattr(bar, "_is_looping_inf", False)),
                         "phase": bar._phase or "ON AIR",
                     }
                     active_cues_data.append(cue_entry)
@@ -106,13 +113,36 @@ class _RemoteMixin:
                         "pos_sec": round(bar._pos_sec, 2),
                         "end_sec": round(bar._end_sec, 2),
                         "start_sec": round(bar._start_sec, 2),
-                        "is_paused": bar._is_paused,
+                        "is_paused": bool(bar._is_paused),
+                        "is_looping_inf": bool(getattr(bar, "_is_looping_inf", False)),
                         "phase": bar._phase or "ON AIR",
                     }
 
+        phase_tags = getattr(self, "_live_phase_tags", {}) or {}
+
+        def _effective_cue_duration(cue: Cue) -> float:
+            if cue.media_type in (MediaType.ACTION, MediaType.GROUP):
+                return float(getattr(cue, "target_duration", 0.0) or 0.0)
+            if cue.media_type == MediaType.IMAGE:
+                return max(0.0, float(cue.hold_time or 0.0))
+            in_pt = max(0.0, float(getattr(cue, "in_point", 0.0) or 0.0))
+            out_pt = max(0.0, float(getattr(cue, "out_point", 0.0) or 0.0))
+            if out_pt > 0.0:
+                return max(0.0, out_pt - in_pt)
+            known = float(self._known_file_durations.get(cue.file_path, 0.0) or 0.0)
+            if known > 0.0:
+                return max(0.0, known - in_pt)
+            return max(0.0, float(getattr(cue, "target_duration", 0.0) or 0.0))
+
         cues_data = []
         for idx, c in enumerate(self._cues):
-            c_dur = c.out_point or c.hold_time or self._known_file_durations.get(c.file_path, 0.0) or getattr(c, "target_duration", 0.0) or 0.0
+            c_dur = _effective_cue_duration(c)
+            action_label = ""
+            if c.media_type == MediaType.ACTION:
+                try:
+                    action_label = describe_action(c.action_spec, self._cues)
+                except (TypeError, ValueError, KeyError):
+                    action_label = ""
             cues_data.append({
                 "index": idx,
                 "id": c.cue_id,
@@ -122,6 +152,8 @@ class _RemoteMixin:
                 "layer": c.layer,
                 "output_target": getattr(c, "output_target", "A"),
                 "status": c.status.value,
+                "phase_tag": str(phase_tags.get(c.cue_id, "") or ""),
+                "action_label": action_label,
                 "duration": round(float(c_dur), 2),
                 "fade_in": round(float(getattr(c, "fade_in", 0.0) or 0.0), 1),
                 "fade_out": round(float(getattr(c, "fade_out", 0.0) or 0.0), 1),
@@ -131,15 +163,43 @@ class _RemoteMixin:
                 "is_standby": (idx == row),
             })
 
-        sb_dur = 0.0
-        if standby_cue:
-            sb_dur = standby_cue.out_point or standby_cue.hold_time or self._known_file_durations.get(standby_cue.file_path, 0.0) or getattr(standby_cue, "target_duration", 0.0) or 0.0
+        sb_dur = _effective_cue_duration(standby_cue) if standby_cue else 0.0
+
+        # Layer 0 (Tappo) status for parity with local stage view
+        l0_path = getattr(self, "_layer0_image", None)
+        if is_black_tappo_path(l0_path):
+            layer0_mode = "black"
+            layer0_label = "Tappo Nero"
+        elif is_default_tappo_path(l0_path):
+            layer0_mode = "default"
+            layer0_label = "Logo Predefinito"
+        else:
+            layer0_mode = "image"
+            layer0_label = Path(str(l0_path)).name if l0_path else "Immagine"
+
+        # Live Countdown / Timer status for parity with director status bar
+        countdown_data: dict[str, Any] = {"state": "IDLE", "text": "", "remaining_sec": 0.0}
+        cd_ctrl = getattr(self, "_countdown_ctrl", None)
+        if cd_ctrl is not None and hasattr(cd_ctrl, "state"):
+            cd_state = str(cd_ctrl.state() or "IDLE")
+            cd_text = str(getattr(self, "_countdown_status_text", "") or "")
+            cd_rem = 0.0
+            if cd_state in ("RUNNING", "PAUSED") and hasattr(cd_ctrl, "_remaining_sec"):
+                try:
+                    raw_rem = float(cd_ctrl._remaining_sec())
+                    cd_rem = round(max(0.0, raw_rem), 1) if math.isfinite(raw_rem) else 0.0
+                except (TypeError, ValueError):
+                    cd_rem = 0.0
+            countdown_data = {"state": cd_state, "text": cd_text, "remaining_sec": cd_rem}
 
         return {
             "show_title": Path(self._current_project_path).stem if self._current_project_path else "Nuovo Spettacolo",
             "is_live_mode": self.is_live_mode(),
             "is_paused": getattr(self, "_is_global_paused", False),
             "dual_output_active": dual_active,
+            "layer0_mode": layer0_mode,
+            "layer0_label": layer0_label,
+            "countdown": countdown_data,
             "current_index": row,
             "standby_cue": {
                 "id": standby_cue.cue_id,
@@ -147,6 +207,7 @@ class _RemoteMixin:
                 "ref": format_cue_ref(row, standby_cue),
                 "type": standby_cue.media_type.value,
                 "layer": standby_cue.layer,
+                "output_target": getattr(standby_cue, "output_target", "A"),
                 "duration": round(float(sb_dur), 2),
                 "fade_in": round(float(getattr(standby_cue, "fade_in", 0.0) or 0.0), 1),
                 "fade_out": round(float(getattr(standby_cue, "fade_out", 0.0) or 0.0), 1),
@@ -266,6 +327,10 @@ class _RemoteMixin:
                 if self._remote_mgr:
                     self._remote_mgr.trigger_state_broadcast()
                 return
+            if hasattr(self, "_earcon_mgr"):
+                self._earcon_mgr.play_go()
+            if not self._live_mode:
+                self._apply_inspector_to_cue()
             logger.info("[REMOTE] Jump and fire cue at index %d (#%d)", found_idx, self._cues[found_idx].cue_id)
             self._cue_list.setCurrentRow(found_idx)
             self._remember_manual_go(found_idx)
@@ -291,19 +356,32 @@ class _RemoteMixin:
     @Slot(float)
     def _on_remote_volume_change(self, vol: float) -> None:
         """Adjust volume from OSC or Web remote."""
+        try:
+            vol_f = float(vol)
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(vol_f):
+            return
         cue = self._selected_cue()
-        if cue:
-            cue.volume = max(0.0, min(1.0, vol))
+        if cue and cue.media_type not in (MediaType.ACTION, MediaType.GROUP):
+            new_vol = max(0.0, min(1.0, vol_f))
+            if abs(new_vol - float(cue.volume)) < 1e-6:
+                return
+            cue.volume = new_vol
             vol_pct = round(cue.volume * 100)
             self._inspector.slider_volume.blockSignals(True)
             self._inspector.slider_volume.setValue(vol_pct)
             self._inspector.slider_volume.blockSignals(False)
             if hasattr(self._inspector, "lbl_volume"):
                 self._inspector.lbl_volume.setText(f"{vol_pct}%")
-            if cue.media_type not in (MediaType.ACTION, MediaType.GROUP):
-                self._sync_timeline_for_cue(cue)
-                self.live_volume_changed.emit(vol_pct)
-                self.live_automation_updated.emit(cue)
+            self._sync_timeline_for_cue(cue)
+            self.live_volume_changed.emit(vol_pct)
+            self.live_automation_updated.emit(cue)
+            if not getattr(self, "_live_mode", False):
+                if hasattr(self, "_schedule_undo_point"):
+                    self._schedule_undo_point()
+                if hasattr(self, "_mark_modified"):
+                    self._mark_modified(True)
             if self._remote_mgr:
                 self._remote_mgr.trigger_state_broadcast()
 
@@ -332,6 +410,8 @@ class _RemoteMixin:
             self._output_b.set_surfaces(self._surfaces)
         self._inspector.set_available_surfaces(self._surfaces)
         self._mark_modified(True)
+        if hasattr(self, "_auto_save"):
+            self._auto_save()
         if self._live_mirror_active:
             self._mirror_active_cue_to_live()
         else:
@@ -341,8 +421,11 @@ class _RemoteMixin:
 
     @Slot(bool)
     def _toggle_calibration_guides(self, enabled: bool) -> None:
-        """Toggle live on-projector calibration overlay (Shift+F7)."""
+        """Toggle live on-projector calibration overlay (Shift+F7) on active outputs."""
         self._output.set_calibration_guides_visible(enabled)
+        output_b = getattr(self, "_output_b", None)
+        if output_b is not None and hasattr(output_b, "set_calibration_guides_visible"):
+            output_b.set_calibration_guides_visible(bool(enabled) and bool(self._dual_output_active))
         if hasattr(self, "_act_calib_guides"):
             self._act_calib_guides.blockSignals(True)
             self._act_calib_guides.setChecked(self._output.is_calibration_guides_visible())
@@ -356,6 +439,9 @@ class _RemoteMixin:
         stall the UI thread, so the value is memoised here.
         """
         if file_path and dur_sec > 0:
+            prev = self._known_file_durations.get(file_path)
+            if prev is not None and abs(prev - dur_sec) < 0.05:
+                return
             self._known_file_durations[file_path] = dur_sec
             self._sync_live_view()
 
@@ -483,7 +569,11 @@ class _RemoteMixin:
 
     def _set_live_fractions(self, fractions: dict[int, tuple[float, bool]]) -> None:
         """Played bar in the name cell of the design list (see _populate_cue_row)."""
-        changed = set(self._live_fractions) | set(fractions)
+        prev_map = self._live_fractions
+        changed = {
+            cid for cid in (set(prev_map) | set(fractions))
+            if prev_map.get(cid) != fractions.get(cid)
+        }
         self._live_fractions = fractions
         if not changed:
             return
@@ -492,8 +582,10 @@ class _RemoteMixin:
                 item = self._cue_list.item(row, 2)
                 if item is not None:
                     frac, warn = fractions.get(cue.cue_id, (-1.0, False))
-                    item.setData(ROLE_LIVE_FRACTION, frac)
-                    item.setData(ROLE_LIVE_WARN, warn)
+                    if item.data(ROLE_LIVE_FRACTION) != frac:
+                        item.setData(ROLE_LIVE_FRACTION, frac)
+                    if item.data(ROLE_LIVE_WARN) != warn:
+                        item.setData(ROLE_LIVE_WARN, warn)
 
     def update_live_layer_progress(
         self,
@@ -549,21 +641,46 @@ class _RemoteMixin:
     def promote_cue_to_live(self, cue: Cue) -> None:
         """Promote a cue to LIVE status once its Pre-Delay completes."""
         self._live_phase_tags.pop(cue.cue_id, None)
+        prev_live_rows = (
+            {i for i, c in enumerate(self._cues) if c.status == CueStatus.LIVE}
+            if self._live_mode else set()
+        )
         ShowEngine.promote_to_live(self._cues, cue, dual_active=self._dual_output_active)
         self._update_live_layer_label(cue)
+        if self._live_mode:
+            self._live_design_dirty = True
+            dirty_rows = prev_live_rows | {
+                i for i, c in enumerate(self._cues) if c.cue_id == cue.cue_id
+            }
+            standby_row = self._go_target_index() if self._cues else -1
+            if not self._sync_live_rows_fast(dirty_rows, standby_row):
+                self._sync_live_view()
+            return
         self._refresh_cue_list(keep_selection=True)
-        self._sync_live_view()
 
     def finish_live_cue_status(self, cue: Cue) -> None:
         """Mark cue finished (LOADED) and clean up phase badges safely (even after Undo)."""
         self._live_phase_tags.pop(cue.cue_id, None)
+        prev_live_rows = (
+            {i for i, c in enumerate(self._cues) if c.status == CueStatus.LIVE}
+            if self._live_mode else set()
+        )
         if cue.status == CueStatus.LIVE:
             cue.status = CueStatus.LOADED
         for item in self._cues:
             if item.cue_id == cue.cue_id and item.status == CueStatus.LIVE:
                 item.status = CueStatus.LOADED
+        ShowEngine.demote_idle_live_groups(self._cues, self._live_phase_tags)
+        if self._live_mode:
+            self._live_design_dirty = True
+            dirty_rows = prev_live_rows | {
+                i for i, c in enumerate(self._cues) if c.cue_id == cue.cue_id
+            }
+            standby_row = self._go_target_index() if self._cues else -1
+            if not self._sync_live_rows_fast(dirty_rows, standby_row):
+                self._sync_live_view()
+            return
         self._refresh_cue_list(keep_selection=True)
-        self._sync_live_view()
 
     def trigger_auto_follow_from(self, finished_cue: Cue) -> None:
         """Start the next cue in sequence when an AUTO_FOLLOW cue completes.
@@ -774,8 +891,17 @@ class _RemoteMixin:
                 self._cue_list.select_rows(valid_prev, anchor_row=target_row if target_row in valid_prev else valid_prev[0])
             elif 0 <= target_row < total_cues:
                 self._cue_list.setCurrentRow(target_row)
+                if select_row is not None:
+                    self._current_index = target_row
+                    if hasattr(self, "_undo"):
+                        self._undo.update_current_index(target_row)
+                    self._last_selection_sig = None
             else:
                 self._cue_list.clearSelection()
+                if select_row is not None or total_cues == 0:
+                    self._current_index = -1
+                    if hasattr(self, "_undo"):
+                        self._undo.update_current_index(-1)
                 self._last_selection_sig = None
         finally:
             self._cue_list.blockSignals(False)

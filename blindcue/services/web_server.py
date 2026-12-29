@@ -566,6 +566,47 @@ _HTML_PAGE = """<!DOCTYPE html>
       color: #94a3b8;
       padding: 2px 0;
     }
+    .countdown-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 800;
+      background: #064e3b;
+      color: #6ee7b7;
+      border: 1px solid #10b981;
+      flex-shrink: 0;
+    }
+    .countdown-banner.armed {
+      background: #451a03;
+      color: #fcd34d;
+      border-color: #f59e0b;
+    }
+    .countdown-banner.paused {
+      background: #422006;
+      color: #fde047;
+      border-color: #eab308;
+    }
+    .countdown-banner.zero {
+      background: #1e3a8a;
+      color: #bfdbfe;
+      border-color: #3b82f6;
+    }
+    .tappo-pill {
+      display: none;
+      font-size: 9px;
+      font-weight: 800;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: #18181b;
+      color: #a1a1aa;
+      border: 1px solid #3f3f46;
+      letter-spacing: 0.4px;
+      text-transform: uppercase;
+    }
 
     /* ── Standby Card (visually distinct from green LIVE layers) ── */
     .standby-card {
@@ -956,10 +997,13 @@ _HTML_PAGE = """<!DOCTYPE html>
         <div class="hero-top-row">
           <span class="hero-phase-tag" id="heroPhase">STANDBY</span>
           <div class="hero-layers-pills">
+            <span class="tappo-pill" id="tappoPill"></span>
             <span class="hl-pill" id="hlPill1">L1</span>
             <span class="hl-pill" id="hlPill2">L2</span>
             <span class="hl-pill" id="hlPill3">L3</span>
-            <span class="hero-layer-tag" id="heroLayer" style="display:none;">LAYER 1</span>
+            <span class="hl-pill" id="hlPill4" style="display:none;">B·1</span>
+            <span class="hl-pill" id="hlPill5" style="display:none;">B·2</span>
+            <span class="hl-pill" id="hlPill6" style="display:none;">B·3</span>
           </div>
         </div>
         <div class="hero-active-list" id="heroActiveList">
@@ -967,7 +1011,13 @@ _HTML_PAGE = """<!DOCTYPE html>
         </div>
       </div>
 
-      <!-- 3 Stacked Layers (Tablet / PC Console View: L3 top -> L1 bottom) -->
+      <!-- Live Countdown / Timer Banner (shown when armed/running/paused/zero) -->
+      <div class="countdown-banner" id="countdownBanner">
+        <span id="countdownLabel">⏱ TIMER</span>
+        <span id="countdownTime" style="font-family: ui-monospace, monospace;"></span>
+      </div>
+
+      <!-- 3 Stacked Layers (Tablet / PC Console View: L3 top -> L1 bottom, plus Output B when dual) -->
       <div class="layers-stack" id="layersStack">
         <div class="layers-stack-hdr">● IN ONDA — 3 LAYER (L3 SOPRA → L1 SFONDO)</div>
         <div class="mini-layer" id="miniL3">
@@ -993,6 +1043,33 @@ _HTML_PAGE = """<!DOCTYPE html>
             <span class="mini-layer-time" id="miniTime1">--:--</span>
           </div>
           <div class="mini-layer-prog"><div class="mini-layer-bar" id="miniBar1"></div></div>
+        </div>
+        <div id="miniOutputB" style="display:none; flex-direction:column; gap:6px; margin-top:4px; padding-top:6px; border-top:1px dashed #27272a;">
+          <div class="layers-stack-hdr" style="color:#c084fc;">● USCITA B — INDIPENDENTE</div>
+          <div class="mini-layer" id="miniL6">
+            <div class="mini-layer-top">
+              <span class="mini-layer-tag" style="color:#c084fc;">B·3</span>
+              <span class="mini-layer-title" id="miniTitle6">— Vuoto —</span>
+              <span class="mini-layer-time" id="miniTime6">--:--</span>
+            </div>
+            <div class="mini-layer-prog"><div class="mini-layer-bar" id="miniBar6"></div></div>
+          </div>
+          <div class="mini-layer" id="miniL5">
+            <div class="mini-layer-top">
+              <span class="mini-layer-tag" style="color:#c084fc;">B·2</span>
+              <span class="mini-layer-title" id="miniTitle5">— Vuoto —</span>
+              <span class="mini-layer-time" id="miniTime5">--:--</span>
+            </div>
+            <div class="mini-layer-prog"><div class="mini-layer-bar" id="miniBar5"></div></div>
+          </div>
+          <div class="mini-layer" id="miniL4">
+            <div class="mini-layer-top">
+              <span class="mini-layer-tag" style="color:#c084fc;">B·1</span>
+              <span class="mini-layer-title" id="miniTitle4">— Vuoto —</span>
+              <span class="mini-layer-time" id="miniTime4">--:--</span>
+            </div>
+            <div class="mini-layer-prog"><div class="mini-layer-bar" id="miniBar4"></div></div>
+          </div>
         </div>
       </div>
 
@@ -1171,11 +1248,48 @@ _HTML_PAGE = """<!DOCTYPE html>
       // 1. Show Title & Connection
       document.getElementById('showTitle').textContent = stripBidi(state.show_title || "Spettacolo");
 
-      // 2. In Onda / Live Hero Card (Smartphone: shows one compact row per active layer)
+      // 2. In Onda / Live Hero Card (Smartphone: shows one compact row per active layer, A + B)
+      const dualActive = Boolean(state.dual_output_active);
+      const maxLayer = dualActive ? 6 : 3;
       const hero = document.getElementById('heroCard');
       const heroList = document.getElementById('heroActiveList');
-      const actives = (state.active_cues || []).filter(c => c && c.layer >= 1 && c.layer <= 3);
-      actives.sort((a, b) => b.layer - a.layer); // L3 -> L2 -> L1
+      const actives = (state.active_cues || []).filter(c => c && c.layer >= 1 && c.layer <= maxLayer);
+      actives.sort((a, b) => b.layer - a.layer); // B·L3 -> B·L1 -> L3 -> L1
+
+      const tappoPill = document.getElementById('tappoPill');
+      if (tappoPill) {
+        if (state.layer0_mode === 'black') {
+          tappoPill.textContent = 'TAPPO: NERO';
+          tappoPill.style.display = 'inline-block';
+        } else if (state.layer0_mode === 'image' && state.layer0_label) {
+          tappoPill.textContent = `TAPPO: ${stripBidi(state.layer0_label).slice(0, 14)}`;
+          tappoPill.style.display = 'inline-block';
+        } else {
+          tappoPill.style.display = 'none';
+        }
+      }
+
+      const cdBanner = document.getElementById('countdownBanner');
+      if (cdBanner) {
+        const cd = state.countdown || {};
+        const cdState = String(cd.state || 'IDLE');
+        if (cdState !== 'IDLE') {
+          cdBanner.style.display = 'flex';
+          cdBanner.classList.remove('armed', 'paused', 'zero');
+          if (cdState === 'ARMED_WAITING') cdBanner.classList.add('armed');
+          else if (cdState === 'PAUSED') cdBanner.classList.add('paused');
+          else if (cdState === 'ZERO_MESSAGE') cdBanner.classList.add('zero');
+          const lbl = cdState === 'ARMED_WAITING'
+            ? '⏱ TIMER ARMATO'
+            : (cdState === 'PAUSED' ? '⏱ TIMER IN PAUSA' : (cdState === 'ZERO_MESSAGE' ? '⏱ TIMER ZERO!' : '⏱ TIMER LIVE'));
+          document.getElementById('countdownLabel').textContent = cd.text ? `⏱ ${stripBidi(cd.text)}` : lbl;
+          document.getElementById('countdownTime').textContent = (cdState === 'RUNNING' || cdState === 'PAUSED')
+            ? formatTime(cd.remaining_sec || 0)
+            : '';
+        } else {
+          cdBanner.style.display = 'none';
+        }
+      }
 
       if (actives.length > 0) {
         hero.classList.add('is-live');
@@ -1190,16 +1304,17 @@ _HTML_PAGE = """<!DOCTYPE html>
             const dur = Math.max(0.0, (c.end_sec || 0) - (c.start_sec || 0));
             const elap = Math.max(0.0, (c.pos_sec || 0) - (c.start_sec || 0));
             let pct = 100;
-            let tStr = p ? "⏸ PAUSA" : "LIVE";
-            if (dur > 0.05) {
+            let tStr = p ? "⏸ PAUSA" : (c.is_looping_inf ? "∞ LOOP" : "LIVE");
+            if (dur > 0.05 && !c.is_looping_inf) {
               const rem = Math.max(0.0, (c.end_sec || 0) - (c.pos_sec || 0));
               pct = Math.min(100, Math.max(0, (elap / dur) * 100));
               tStr = p ? `⏸ -${formatTime(rem)}` : `-${formatTime(rem)}`;
             }
             const safeTitle = escapeHtml(c.title || "Media Live");
-            const safeLayer = escapeHtml(c.layer);
+            const lNum = Number(c.layer) || 1;
+            const lLabel = lNum > 3 ? `B·${lNum - 3}` : `L${lNum}`;
             return `<div class="hero-layer-row${p ? ' paused' : ''}">` +
-              `<span class="hlr-tag">L${safeLayer}</span>` +
+              `<span class="hlr-tag">${escapeHtml(lLabel)}</span>` +
               `<span class="hlr-title">${safeTitle}</span>` +
               `<span class="hlr-time">${tStr}</span>` +
               `<div class="hlr-bar" style="width:${pct.toFixed(1)}%"></div>` +
@@ -1208,21 +1323,27 @@ _HTML_PAGE = """<!DOCTYPE html>
         }
       } else {
         hero.classList.remove('is-live', 'is-paused');
-        document.getElementById('heroPhase').textContent = "STANDBY";
+        document.getElementById('heroPhase').textContent = state.is_paused ? "IN PAUSA" : "STANDBY";
         if (heroList) {
-          heroList.innerHTML = '<div class="hero-idle-msg">Nessun media in onda</div>';
+          const idleTxt = state.layer0_mode === 'black'
+            ? 'Nessun media in onda (Tappo Nero)'
+            : 'Nessun media in onda';
+          heroList.innerHTML = `<div class="hero-idle-msg">${idleTxt}</div>`;
         }
       }
 
-      // 2b. Stacked 3-Layer Console View (Tablet / PC) + L1/L2/L3 pills on Smartphone
+      // 2b. Stacked Layer Console View (Tablet / PC) + L1..B·3 pills on Smartphone
+      const miniOutB = document.getElementById('miniOutputB');
+      if (miniOutB) miniOutB.style.display = dualActive ? 'flex' : 'none';
       const byLayer = {};
       (state.active_cues || []).forEach(c => {
-        if (c && c.layer >= 1 && c.layer <= 3) byLayer[c.layer] = c;
+        if (c && c.layer >= 1 && c.layer <= 6) byLayer[c.layer] = c;
       });
-      for (const l of [3, 2, 1]) {
+      for (const l of [6, 5, 4, 3, 2, 1]) {
         const pill = document.getElementById(`hlPill${l}`);
         const item = byLayer[l];
         if (pill) {
+          if (l > 3) pill.style.display = dualActive ? 'inline-block' : 'none';
           pill.classList.remove('on', 'paused');
           if (item) {
             const p = !!(state.is_paused || item.is_paused);
@@ -1241,14 +1362,14 @@ _HTML_PAGE = """<!DOCTYPE html>
           titleEl.textContent = stripBidi(item.title || "In onda");
           const dur = Math.max(0.0, (item.end_sec || 0) - (item.start_sec || 0));
           const elap = Math.max(0.0, (item.pos_sec || 0) - (item.start_sec || 0));
-          if (dur > 0.05) {
+          if (dur > 0.05 && !item.is_looping_inf) {
             const rem = Math.max(0.0, (item.end_sec || 0) - (item.pos_sec || 0));
             const pct = Math.min(100, Math.max(0, (elap / dur) * 100));
             barEl.style.width = `${pct.toFixed(1)}%`;
             timeEl.textContent = paused ? `⏸ -${formatTime(rem)}` : `-${formatTime(rem)}`;
           } else {
             barEl.style.width = "100%";
-            timeEl.textContent = paused ? "⏸ PAUSA" : "LIVE";
+            timeEl.textContent = paused ? "⏸ PAUSA" : (item.is_looping_inf ? "∞ LOOP" : "LIVE");
           }
         } else {
           card.classList.remove('is-live', 'is-paused');
@@ -1285,7 +1406,11 @@ _HTML_PAGE = """<!DOCTYPE html>
       const cues = state.cues || [];
       document.getElementById('cueCount').textContent = `${cues.length} CUE`;
 
-      const cueSig = JSON.stringify(cues.map(c => [c.id, c.name, c.ref, c.type, c.layer, c.output_target, c.status, c.duration, c.is_standby]));
+      const globalPaused = Boolean(state.is_paused);
+      const cueSig = JSON.stringify([
+        globalPaused,
+        cues.map(c => [c.id, c.name, c.ref, c.type, c.layer, c.output_target, c.status, c.phase_tag, c.action_label, c.duration, c.is_standby]),
+      ]);
       if (cueSig !== lastCueListSig) {
         lastCueListSig = cueSig;
         let html = "";
@@ -1295,6 +1420,7 @@ _HTML_PAGE = """<!DOCTYPE html>
           const isLive = (statusNorm === "live");
           const isOffline = (statusNorm === "offline");
           const isSb = Boolean(c.is_standby);
+          const phaseTag = stripBidi(c.phase_tag || "");
           const rowClass = `cue-row ${isLive ? 'is-live' : ''} ${isSb ? 'is-standby' : ''}`;
           const safeType = ['video', 'audio', 'image', 'group', 'action'].includes(typeNorm) ? typeNorm : 'video';
           const typeClass = `cue-badge ${safeType}`;
@@ -1307,6 +1433,11 @@ _HTML_PAGE = """<!DOCTYPE html>
 
           const outPrefix = (String(c.output_target || "A").toUpperCase() === "B") ? "B·" : "";
           const safeIdAttr = escapeHtml(String(c.id ?? ""));
+          let metaLoc = `${outPrefix}L${escapeHtml(c.layer)}`;
+          if (safeType === "action") metaLoc = c.action_label ? `⚡ ${escapeHtml(c.action_label)}` : "⚡";
+          else if (safeType === "group") metaLoc = "📁 Scena";
+          const phaseSuffix = phaseTag ? ` · ${escapeHtml(phaseTag)}` : "";
+          const goLbl = isLive ? (globalPaused ? '⏸ PAUSA' : '● LIVE') : (phaseTag ? `⏳ ${escapeHtml(phaseTag)}` : '▶ GO');
 
           html += `
             <div class="${rowClass}" data-action="select" data-cue-id="${safeIdAttr}">
@@ -1315,10 +1446,10 @@ _HTML_PAGE = """<!DOCTYPE html>
                   <span class="${typeClass}">${icon} ${escapeHtml(c.ref || ('#' + c.id))}</span>
                   <span class="cue-name">${escapeHtml(c.name)}</span>
                 </div>
-                <div class="cue-meta">${c.type === 'ACTION' ? '⚡' : outPrefix + 'L' + escapeHtml(c.layer)} · ${formatTime(c.duration)}${isOffline ? ' · ⚠ OFFLINE' : ''}</div>
+                <div class="cue-meta">${metaLoc} · ${formatTime(c.duration)}${phaseSuffix}${isOffline ? ' · ⚠ OFFLINE' : ''}</div>
               </div>
               <button class="btn-cue-go" type="button" data-action="cue_go" data-cue-id="${safeIdAttr}">
-                ${isLive ? '● LIVE' : '▶ GO'}
+                ${goLbl}
               </button>
             </div>
           `;
@@ -1605,6 +1736,47 @@ _HTML_MONITOR_PAGE = """<!DOCTYPE html>
       color: #c084fc;
       border: 1px solid #7c3aed66;
       text-transform: uppercase;
+    }
+    .tappo-badge {
+      display: none;
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.5px;
+      padding: 3px 8px;
+      border-radius: 4px;
+      background: #18181b;
+      color: #a1a1aa;
+      border: 1px solid #3f3f46;
+      text-transform: uppercase;
+    }
+    .countdown-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 800;
+      background: #064e3b;
+      color: #6ee7b7;
+      border: 1px solid #10b981;
+      flex-shrink: 0;
+    }
+    .countdown-banner.armed {
+      background: #451a03;
+      color: #fcd34d;
+      border-color: #f59e0b;
+    }
+    .countdown-banner.paused {
+      background: #422006;
+      color: #fde047;
+      border-color: #eab308;
+    }
+    .countdown-banner.zero {
+      background: #1e3a8a;
+      color: #bfdbfe;
+      border-color: #3b82f6;
     }
     .show-title {
       font-size: 14px;
@@ -2063,6 +2235,7 @@ _HTML_MONITOR_PAGE = """<!DOCTYPE html>
       <span class="show-title" id="showTitle">Spettacolo</span>
     </div>
     <div class="header-right">
+      <span class="tappo-badge" id="tappoBadge"></span>
       <div class="conn-badge" id="connBadge">
         <div class="conn-dot"></div>
         <span id="connText">LIVE SYNC</span>
@@ -2158,6 +2331,12 @@ _HTML_MONITOR_PAGE = """<!DOCTYPE html>
         <div class="layer-progress-bg"><div class="layer-progress-bar" id="layerBar6"></div></div>
         <div class="layer-time-row"><span id="layerElap6">00:00</span><span id="layerRem6">--:--</span></div>
       </div>
+    </div>
+
+    <!-- Section: Live Countdown Banner -->
+    <div class="countdown-banner" id="countdownBanner">
+      <span id="countdownLabel">⏱ TIMER</span>
+      <span id="countdownTime" style="font-family: ui-monospace, monospace;"></span>
     </div>
 
     <!-- Section: Standby Cue Banner -->
@@ -2288,8 +2467,43 @@ _HTML_MONITOR_PAGE = """<!DOCTYPE html>
         hideLockScreen();
       }
 
-      // Show Title
+      // Show Title & Layer 0 (Tappo)
       document.getElementById('showTitle').textContent = stripBidi(state.show_title || "Spettacolo");
+      const tappoBadge = document.getElementById('tappoBadge');
+      if (tappoBadge) {
+        if (state.layer0_mode === 'black') {
+          tappoBadge.textContent = 'TAPPO: NERO';
+          tappoBadge.style.display = 'inline-block';
+        } else if (state.layer0_mode === 'image' && state.layer0_label) {
+          tappoBadge.textContent = `TAPPO: ${stripBidi(state.layer0_label).slice(0, 18)}`;
+          tappoBadge.style.display = 'inline-block';
+        } else {
+          tappoBadge.style.display = 'none';
+        }
+      }
+
+      // Live Countdown Banner
+      const cdBanner = document.getElementById('countdownBanner');
+      if (cdBanner) {
+        const cd = state.countdown || {};
+        const cdState = String(cd.state || 'IDLE');
+        if (cdState !== 'IDLE') {
+          cdBanner.style.display = 'flex';
+          cdBanner.classList.remove('armed', 'paused', 'zero');
+          if (cdState === 'ARMED_WAITING') cdBanner.classList.add('armed');
+          else if (cdState === 'PAUSED') cdBanner.classList.add('paused');
+          else if (cdState === 'ZERO_MESSAGE') cdBanner.classList.add('zero');
+          const lbl = cdState === 'ARMED_WAITING'
+            ? '⏱ TIMER ARMATO'
+            : (cdState === 'PAUSED' ? '⏱ TIMER IN PAUSA' : (cdState === 'ZERO_MESSAGE' ? '⏱ TIMER ZERO!' : '⏱ TIMER LIVE'));
+          document.getElementById('countdownLabel').textContent = cd.text ? `⏱ ${stripBidi(cd.text)}` : lbl;
+          document.getElementById('countdownTime').textContent = (cdState === 'RUNNING' || cdState === 'PAUSED')
+            ? formatTime(cd.remaining_sec || 0)
+            : '';
+        } else {
+          cdBanner.style.display = 'none';
+        }
+      }
 
       // Layers Deck (1-3 Output A, plus 4-6 Output B when dual output is active)
       const layers = state.layers || {};
@@ -2308,23 +2522,29 @@ _HTML_MONITOR_PAGE = """<!DOCTYPE html>
 
         if (lData.is_live) {
           card.classList.add('is-live');
-          if (lData.is_paused || state.is_paused) {
+          const paused = Boolean(lData.is_paused || state.is_paused);
+          if (paused) {
             card.classList.add('is-paused');
             stat.textContent = "IN PAUSA";
           } else {
             card.classList.remove('is-paused');
-            stat.textContent = lData.phase || "ON AIR";
+            stat.textContent = lData.is_looping_inf ? "∞ LOOP" : (lData.phase || "ON AIR");
           }
           title.textContent = stripBidi(`${lData.q_label ? lData.q_label + ' · ' : ''}${lData.title}`);
 
-          const dur = Math.max(0.1, lData.end_sec - lData.start_sec);
-          const pos = Math.max(0.0, lData.pos_sec - lData.start_sec);
-          const rSec = Math.max(0.0, lData.end_sec - lData.pos_sec);
-          const pct = Math.min(100, Math.max(0, (pos / dur) * 100));
-
-          bar.style.width = `${pct.toFixed(1)}%`;
-          elap.textContent = formatTime(pos);
-          rem.textContent = `-${formatTime(rSec)}`;
+          const rawDur = (lData.end_sec || 0) - (lData.start_sec || 0);
+          if (rawDur > 0.05 && !lData.is_looping_inf) {
+            const pos = Math.max(0.0, (lData.pos_sec || 0) - (lData.start_sec || 0));
+            const rSec = Math.max(0.0, (lData.end_sec || 0) - (lData.pos_sec || 0));
+            const pct = Math.min(100, Math.max(0, (pos / rawDur) * 100));
+            bar.style.width = `${pct.toFixed(1)}%`;
+            elap.textContent = formatTime(pos);
+            rem.textContent = `-${formatTime(rSec)}`;
+          } else {
+            bar.style.width = "100%";
+            elap.textContent = paused ? "PAUSA" : (lData.is_looping_inf ? "∞ LOOP" : "LIVE");
+            rem.textContent = lData.is_looping_inf ? "∞" : "—";
+          }
         } else {
           card.classList.remove('is-live', 'is-paused');
           stat.textContent = "IDLE";
@@ -2339,11 +2559,14 @@ _HTML_MONITOR_PAGE = """<!DOCTYPE html>
       const sbName = document.getElementById('standbyCueName');
       const sbMeta = document.getElementById('standbyMeta');
       if (state.standby_cue) {
+        const sbType = String(state.standby_cue.type || "").toUpperCase();
+        const sbOut = (String(state.standby_cue.output_target || "A").toUpperCase() === "B") ? "B·" : "";
+        let sbLoc = `<span class="standby-meta-item"><b>Layer:</b> ${sbOut}L${escapeHtml(state.standby_cue.layer)}</span>`;
+        if (sbType === 'ACTION') sbLoc = '<span class="standby-meta-item"><b>⚡ Action</b></span>';
+        else if (sbType === 'GROUP') sbLoc = '<span class="standby-meta-item"><b>📁 Scena</b></span>';
         sbName.textContent = stripBidi(`${state.standby_cue.ref} · ${state.standby_cue.name}`);
         sbMeta.innerHTML = `
-          ${state.standby_cue.type === 'ACTION'
-            ? '<span class="standby-meta-item"><b>⚡</b></span>'
-            : `<span class="standby-meta-item"><b>Layer:</b> L${escapeHtml(state.standby_cue.layer)}</span>`}
+          ${sbLoc}
           <span class="standby-meta-item"><b>Durata:</b> ${formatTime(state.standby_cue.duration)}</span>
           <span class="standby-meta-item"><b>Fade:</b> ${escapeHtml(state.standby_cue.fade_in || 0)}s IN / ${escapeHtml(state.standby_cue.fade_out || 0)}s OUT</span>
           ${state.standby_cue.notes ? `<span class="standby-meta-item"><b>Note:</b> ${escapeHtml(state.standby_cue.notes)}</span>` : ''}
@@ -2358,7 +2581,8 @@ _HTML_MONITOR_PAGE = """<!DOCTYPE html>
       const cues = state.cues || [];
       document.getElementById('cuesCountBadge').textContent = `${cues.length} CUE`;
 
-      const tableSig = JSON.stringify(cues);
+      const globalPaused = Boolean(state.is_paused);
+      const tableSig = JSON.stringify([globalPaused, cues]);
       if (tableSig !== lastMonitorTableSig) {
         lastMonitorTableSig = tableSig;
         let html = "";
@@ -2368,11 +2592,16 @@ _HTML_MONITOR_PAGE = """<!DOCTYPE html>
           const safeType = ['video', 'audio', 'image', 'group', 'action'].includes(typeNorm) ? typeNorm : 'video';
           const isLive = (statusNorm === "live");
           const isSb = Boolean(c.is_standby);
+          const phaseTag = stripBidi(c.phase_tag || "");
           const rowClass = `${isLive ? 'is-live' : ''} ${isSb ? 'is-standby' : ''}`;
 
           let stBadge = `<span class="status-badge">○ PRONTA</span>`;
           if (isLive) {
-            stBadge = `<span class="status-badge live">● IN ONDA</span>`;
+            stBadge = globalPaused
+              ? `<span class="status-badge" style="background:#854d0e;color:#fde047;">⏸ PAUSA</span>`
+              : `<span class="status-badge live">● IN ONDA</span>`;
+          } else if (phaseTag) {
+            stBadge = `<span class="status-badge" style="background:#451a03;color:#fcd34d;">⏳ ${escapeHtml(phaseTag)}</span>`;
           } else if (isSb) {
             stBadge = `<span class="status-badge standby">▶ STANDBY</span>`;
           } else if (statusNorm === "offline") {
@@ -2387,7 +2616,13 @@ _HTML_MONITOR_PAGE = """<!DOCTYPE html>
           else if (safeType === "action") icon = "⚡";
 
           const outPrefix = (String(c.output_target || "A").toUpperCase() === "B") ? "B·" : "";
+          let layerCell = `<span style="font-weight:700; color:#38bdf8;">${outPrefix}L${escapeHtml(c.layer)}</span>`;
+          if (safeType === "action") layerCell = `<span style="font-weight:700; color:#fda4af;">⚡</span>`;
+          else if (safeType === "group") layerCell = `<span style="font-weight:700; color:#60a5fa;">📁</span>`;
           const followTxt = c.follow_mode === 'AUTO_FOLLOW' ? 'Auto-follow' : (c.follow_mode === 'SIMULTANEOUS' ? 'Simultanea' : 'Manuale');
+          const actionLine = (safeType === "action" && c.action_label)
+            ? `<div class="cue-notes" style="color:#fda4af;">${escapeHtml(c.action_label)}</div>`
+            : '';
 
           html += `
             <tr class="${rowClass}">
@@ -2395,10 +2630,11 @@ _HTML_MONITOR_PAGE = """<!DOCTYPE html>
               <td class="cue-col-ref">${escapeHtml(c.ref || ('#' + c.id))}</td>
               <td>
                 <div class="cue-col-name">${escapeHtml(c.name)}</div>
+                ${actionLine}
                 ${c.notes ? `<div class="cue-notes">${escapeHtml(c.notes)}</div>` : ''}
               </td>
               <td><span class="${typeClass}">${icon} ${escapeHtml(safeType.toUpperCase())}</span></td>
-              <td><span style="font-weight:700; color:#38bdf8;">${outPrefix}L${escapeHtml(c.layer)}</span></td>
+              <td>${layerCell}</td>
               <td style="font-family:ui-monospace, monospace;">${formatTime(c.duration)}</td>
               <td style="font-family:ui-monospace, monospace; color:#94a3b8;">${escapeHtml(c.fade_in || 0)}s / ${escapeHtml(c.fade_out || 0)}s</td>
               <td style="font-size:11px; color:#a1a1aa;">${followTxt}</td>
@@ -2541,6 +2777,10 @@ _HTML_MONITOR_PAGE = """<!DOCTYPE html>
 """
 
 
+_HTML_PAGE_BYTES = _HTML_PAGE.encode("utf-8")
+_HTML_MONITOR_PAGE_BYTES = _HTML_MONITOR_PAGE.encode("utf-8")
+
+
 class WebRemoteBridge(QObject):
     """Thread-safe signal dispatcher from HTTP worker threads into the Qt main GUI loop."""
 
@@ -2554,6 +2794,7 @@ class WebRemoteBridge(QObject):
     prev_cue_requested = Signal()
     cue_go_requested = Signal(object)           # cue id or index
     cue_select_requested = Signal(object)       # cue id or index
+    activity_changed = Signal()                 # client connect/disconnect or action received
 
 
 class _ThreadingHttpServer(http.server.ThreadingHTTPServer):
@@ -2717,7 +2958,7 @@ class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
             )
 
     def _serve_html(self) -> None:
-        content = _HTML_PAGE.encode("utf-8")
+        content = _HTML_PAGE_BYTES
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
@@ -2727,7 +2968,7 @@ class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
         self._write_body(content)
 
     def _serve_monitor_html(self) -> None:
-        content = _HTML_MONITOR_PAGE.encode("utf-8")
+        content = _HTML_MONITOR_PAGE_BYTES
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
@@ -2748,7 +2989,7 @@ class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
                 "cues": [],
             }
         else:
-            resp_data = self.controller.get_state_snapshot()
+            resp_data = dict(self.controller.get_state_snapshot())
             resp_data["authenticated"] = True
             resp_data["pin_required"] = self.controller.is_pin_required()
 
@@ -2927,6 +3168,7 @@ class WebRemoteServer:
         self._state_provider: Callable[[], dict[str, Any]] | None = None
         self._sse_clients: set[queue.Queue] = set()
         self._clients_lock = threading.Lock()
+        self._last_broadcast_payload: str | None = None
 
         # Security PIN protection (Anti-Burlone)
         self._pin_required: bool = True
@@ -2943,16 +3185,19 @@ class WebRemoteServer:
         The PIN is checked per session: a successful pairing is remembered for
         the client IP so the operator is not asked again during the show.
         """
-        self._pin_required = bool(enabled)
-        self._pin = str(pin).strip()
+        with self._auth_lock:
+            self._pin_required = bool(enabled)
+            self._pin = str(pin).strip()
 
     def is_pin_required(self) -> bool:
         """True when remote commands must present the PIN."""
-        return self._pin_required
+        with self._auth_lock:
+            return self._pin_required
 
     def get_pin(self) -> str:
         """Return the PIN currently shown to the operator (QR / dialog)."""
-        return self._pin
+        with self._auth_lock:
+            return self._pin
 
     def check_pin(self, candidate: str, client_ip: str) -> tuple[bool, str]:
         """Validate a PIN sent by a remote client.
@@ -2960,11 +3205,11 @@ class WebRemoteServer:
         Returns ``(ok, reason)``; on success the client IP is remembered so
         subsequent requests from the same device skip the PIN prompt.
         """
-        if not self._pin_required:
-            return True, ""
         ip_key = str(client_ip or "").strip().removeprefix("::ffff:") or "unknown"
         now = time.monotonic()
         with self._auth_lock:
+            if not self._pin_required:
+                return True, ""
             if len(self._failed_attempts) > 256:
                 self._failed_attempts = {
                     ip: entry for ip, entry in self._failed_attempts.items()
@@ -2996,6 +3241,7 @@ class WebRemoteServer:
         with self._clients_lock:
             clients = list(self._sse_clients)
             self._sse_clients.clear()
+            self._last_broadcast_payload = None
         for q in clients:
             try:
                 q.put_nowait(_SSE_CLOSE)
@@ -3040,6 +3286,8 @@ class WebRemoteServer:
 
     def register_sse_client(self, client_queue: queue.Queue) -> bool:
         """Subscribe a browser client to the state stream (bounded to MAX_SSE_CLIENTS)."""
+        if not self._running:
+            return False
         with self._clients_lock:
             if len(self._sse_clients) >= MAX_SSE_CLIENTS:
                 logger.warning("[WEB] Rejected SSE client: limit %d reached", MAX_SSE_CLIENTS)
@@ -3047,20 +3295,29 @@ class WebRemoteServer:
             self._sse_clients.add(client_queue)
             active = len(self._sse_clients)
         logger.info("[WEB] Mobile client connected (Active: %d)", active)
+        self.bridge.activity_changed.emit()
         return True
 
     def unregister_sse_client(self, client_queue: queue.Queue) -> None:
         """Drop a browser client that disconnected or timed out."""
         with self._clients_lock:
             self._sse_clients.discard(client_queue)
-        logger.info("[WEB] Mobile client disconnected (Active: %d)", self.get_connected_clients_count())
+            remaining = len(self._sse_clients)
+            if remaining == 0:
+                self._last_broadcast_payload = None
+        logger.info("[WEB] Mobile client disconnected (Active: %d)", remaining)
+        self.bridge.activity_changed.emit()
 
     def broadcast_state(self, state: dict[str, Any] | None = None) -> None:
         """Push real-time state update to all currently connected mobile phones and tablets."""
+        with self._clients_lock:
+            if not self._sse_clients:
+                self._last_broadcast_payload = None
+                return
         payload_src = state if state is not None else self.get_state_snapshot()
         snapshot = dict(payload_src)
         snapshot["authenticated"] = True
-        snapshot["pin_required"] = self._pin_required
+        snapshot["pin_required"] = self.is_pin_required()
         try:
             # Pre-serialise once: the payload is immutable, so worker threads never race
             payload = json.dumps(snapshot)
@@ -3069,6 +3326,9 @@ class WebRemoteServer:
             return
 
         with self._clients_lock:
+            if payload == self._last_broadcast_payload:
+                return
+            self._last_broadcast_payload = payload
             dead: list[queue.Queue] = []
             for q in self._sse_clients:
                 try:
@@ -3077,6 +3337,8 @@ class WebRemoteServer:
                     dead.append(q)
             for d in dead:
                 self._sse_clients.discard(d)
+            if not self._sse_clients:
+                self._last_broadcast_payload = None
         for d in dead:
             try:
                 d.get_nowait()
@@ -3101,6 +3363,7 @@ class WebRemoteServer:
         self._last_action = f"{action}" + (f" #{cue_id}" if cue_id is not None else "")
         self._last_client_ip = client_ip
         logger.info("[WEB] Received action '%s' from %s", self._last_action, client_ip)
+        self.bridge.activity_changed.emit()
 
     def start(self, port: int | None = None) -> bool:
         """Start the threaded HTTP server on the specified port."""
@@ -3124,6 +3387,7 @@ class WebRemoteServer:
                     controller=self,
                 )
                 self._running = True
+                self._last_broadcast_payload = None
                 self._serve_started.clear()
 
                 self._thread = threading.Thread(

@@ -240,3 +240,78 @@ def test_wayland_span_warning_omits_x11_suggestion(qt_app, monkeypatch):
     assert msg is not None
     assert "X11" not in msg
     assert "due uscite indipendenti" in msg
+
+
+@pytest.mark.parametrize("backend", ["raster", "qml"])
+def test_v307_process_events_excludes_user_input_and_guards_same_screen_reentrancy(
+    qt_app, monkeypatch, backend
+):
+    """Contract C-02: _show_fullscreen_on uses ExcludeUserInputEvents and aborts if re-entered on the same screen."""
+    from PySide6.QtCore import QEventLoop
+    from ui.output_qml import qml_output_window as qml_module
+    from ui.output_window import BLINDCUE_OUTPUT_BACKEND, create_output_window
+
+    monkeypatch.setenv(BLINDCUE_OUTPUT_BACKEND, backend)
+    primary = qt_app.primaryScreen()
+    assert primary is not None
+    win = create_output_window()
+    target_mod = output_module if backend == "raster" else qml_module
+    seen_flags: list[object] = []
+    fullscreen_calls: list[bool] = []
+    monkeypatch.setattr(win, "showFullScreen", lambda: fullscreen_calls.append(True))
+    try:
+        # Simulate Windows "Second screen only": while going fullscreen on `primary`,
+        # a nested display change reconfigures the SAME screen as Simulated Monitor (is_external=False).
+        class _ReentrantSameScreen:
+            @staticmethod
+            def processEvents(*args, **_kwargs):
+                seen_flags.append(args[0] if args else None)
+                win.configure_screen(primary, is_external=False)
+
+        monkeypatch.setattr(target_mod, "QCoreApplication", _ReentrantSameScreen)
+        win.configure_screen(primary, is_external=True)
+
+        assert seen_flags == [QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents]
+        assert fullscreen_calls == [], "Stale outer configure_screen must not force showFullScreen over preview"
+        assert win.is_simulated_monitor() is True
+    finally:
+        win.force_close()
+
+
+def test_v307_monitor_device_changed_connected_and_director_check_coalesces(qt_app, monkeypatch):
+    """Contract C-05: monitor_device_changed refreshes status bar; _schedule_director_check coalesces & stops on close."""
+    from engine.device_manager import DeviceManager
+    from ui.main_window import MainWindow
+
+    output = OutputWindow()
+    mw = MainWindow(output)
+    mgr = DeviceManager()
+    updates: list[bool] = []
+    monkeypatch.setattr(mw, "_update_hardware_status_bar", lambda *a: updates.append(True))
+    try:
+        mw.set_device_manager(mgr)
+        updates.clear()
+        mgr.monitor_device_changed.emit("USB Headphones")
+        assert updates == [True], "monitor_device_changed must notify MainWindow hardware status"
+
+        # Repeated HDMI flap triggers coalesce onto the same 2 bounded timers
+        mw._schedule_director_check()
+        first_timers = list(mw._director_check_timers)
+        assert len(first_timers) == 2
+        assert all(t.isActive() for t in first_timers)
+        mw._schedule_director_check()
+        assert mw._director_check_timers == first_timers
+
+        # Closing stops the timers and _after_display_change becomes a safe no-op
+        mw._force_closing = True
+        mw.close()
+        assert all(not t.isActive() for t in first_timers)
+        ensured: list[bool] = []
+        monkeypatch.setattr(output, "ensure_on_target_screen", lambda: ensured.append(True))
+        mw._after_display_change()
+        assert ensured == []
+    finally:
+        mw._force_closing = True
+        output.force_close()
+        mw.close()
+        _pump(0.05)

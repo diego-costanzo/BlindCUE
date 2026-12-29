@@ -2,9 +2,15 @@
 
 The original UI strings are hard-coded (mostly Italian, some English) across
 the code base. Instead of rewriting every call site, this module translates
-text at the Qt boundary: the Qt setters/constructors that put text on screen
-(``QLabel.setText``, ``QAction(...)``, ``QMessageBox.question`` ...) are
+text at the Qt widget boundary: the Qt setters/constructors that put text on
+screen (``QLabel.setText``, ``QAction(...)``, ``QMessageBox.question`` ...) are
 wrapped once at start-up so every string passes through :func:`tr`.
+
+Strings drawn directly with ``QPainter.drawText`` are intentionally NOT
+monkey-patched globally: that avoids Python overhead inside high-frequency
+``paintEvent`` loops and prevents user-authored text (cue names, Text Cue
+captions, custom countdown messages) from ever being translated. UI paint
+routines call :func:`tr` explicitly on static labels only.
 
 Lookup order for a string ``s``:
 
@@ -113,7 +119,7 @@ def _compile_template(src: str) -> re.Pattern[str]:
 # --------------------------------------------------------------------------- #
 def tr(text):
     """Translate *text* for the active language (non-strings pass through)."""
-    if not isinstance(text, str) or not text:
+    if _lang == "it" or not isinstance(text, str) or not text:
         return text
     if not any(c.isalpha() for c in text):
         return text
@@ -208,6 +214,8 @@ def _wrap_method(cls, name: str) -> None:
         return
 
     def wrapper(self, *args, **kwargs):
+        if _lang == "it":
+            return orig(self, *args, **kwargs)
         args, kwargs = _tr_args(args, kwargs)
         return orig(self, *args, **kwargs)
 
@@ -224,6 +232,8 @@ def _wrap_static(cls, name: str) -> None:
         return
 
     def wrapper(*args, **kwargs):
+        if _lang == "it":
+            return orig(*args, **kwargs)
         args, kwargs = _tr_args(args, kwargs)
         return orig(*args, **kwargs)
 
@@ -234,8 +244,12 @@ def _wrap_static(cls, name: str) -> None:
         logger.debug("i18n: cannot wrap static %s.%s: %s", cls.__name__, name, exc)
 
 
-def _wrap_set_data(cls) -> None:
-    """Translate display/tooltip strings stored via ``setData(role, str)``."""
+def _wrap_set_data(cls, *, value_first: bool = False) -> None:
+    """Translate display/tooltip strings stored via ``setData``.
+
+    ``QTableWidgetItem.setData(role, value)`` takes the role first, whereas
+    ``QStandardItem.setData(value, role=UserRole+1)`` takes the value first.
+    """
     from PySide6.QtCore import Qt
 
     orig = getattr(cls, "setData", None)
@@ -243,12 +257,16 @@ def _wrap_set_data(cls) -> None:
         return
     roles = {Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole}
 
-    def wrapper(self, *args):
-        if len(args) >= 2 and isinstance(args[-1], str):
-            role = args[-2]
-            if role in roles:
+    if value_first:
+        def wrapper(self, *args):
+            if _lang != "it" and len(args) >= 2 and isinstance(args[0], str) and args[1] in roles:
+                args = (tr(args[0]), *args[1:])
+            return orig(self, *args)
+    else:
+        def wrapper(self, *args):
+            if _lang != "it" and len(args) >= 2 and isinstance(args[-1], str) and args[-2] in roles:
                 args = (*args[:-1], tr(args[-1]))
-        return orig(self, *args)
+            return orig(self, *args)
 
     wrapper._bc_i18n = True  # type: ignore[attr-defined]
     cls.setData = wrapper
@@ -301,7 +319,6 @@ def install(language: str | None = None) -> str:
         W.QDockWidget: ("__init__",),
         G.QStandardItem: ("__init__", "setText", "setToolTip"),
         G.QStandardItemModel: ("setHorizontalHeaderLabels", "setVerticalHeaderLabels"),
-        G.QPainter: ("drawText",),
     }
     for cls, names in methods.items():
         for name in names:
@@ -317,7 +334,7 @@ def install(language: str | None = None) -> str:
     _wrap_static(W.QToolTip, "showText")
 
     _wrap_set_data(W.QTableWidgetItem)
-    _wrap_set_data(G.QStandardItem)
+    _wrap_set_data(G.QStandardItem, value_first=True)
     _install_qt_translator()
     logger.info("[I18N] UI language: %s (%d exact, %d templates)",
                 _lang, len(_exact), len(_templates))

@@ -241,15 +241,19 @@ if errorlevel 1 (
 )
 
 set "QT_QPA_PLATFORM=offscreen"
+set "QSG_RHI_BACKEND=software"
 pushd "%APP_DIR%\blindcue"
-"%VENV_PY%" -c "import sys; sys.path.insert(0,'.'); from PySide6.QtWidgets import QApplication; app=QApplication(sys.argv); import PySide6.QtQml, PySide6.QtQuick, engine.audio_analyzer, engine.player_live, engine.player_test, models.project_manager, services.osc_server, services.web_server, ui.main_window, ui.output_window, ui.output_qml.qml_output_window; from ui.output_qml.qml_output_window import QmlOutputWindow; win=QmlOutputWindow(); win.close(); print('  [OK] Tutti i moduli BlindCue e QmlOutputWindow verificati correttamente')"
+"%VENV_PY%" -c "import sys; sys.path.insert(0,'.'); from PySide6.QtWidgets import QApplication; app=QApplication(sys.argv); import PySide6.QtQml, PySide6.QtQuick, qrcode, pythonosc, engine.audio_analyzer, engine.live_state, engine.player_live, engine.player_test, models.project_manager, services.osc_server, services.web_server, ui.main_window, ui.output_window, ui.output_qml.qml_output_window; from ui.output_qml.qml_output_window import QmlOutputWindow; win=QmlOutputWindow(); win.close(); print('  [OK] Tutti i moduli BlindCue e QmlOutputWindow verificati correttamente')"
 if errorlevel 1 (
     popd
+    set "QT_QPA_PLATFORM="
+    set "QSG_RHI_BACKEND="
     echo [FAIL] L'applicazione non e riuscita a importare i propri moduli.
     exit /b 1
 )
 popd
 set "QT_QPA_PLATFORM="
+set "QSG_RHI_BACKEND="
 echo [ OK ] Verifica completata
 
 REM ------------------------------------------------------------------------------

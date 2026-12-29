@@ -61,6 +61,53 @@ class _LoudnessMixin:
     def _find_cue_by_id(self, cue_id: int) -> Cue | None:
         return next((c for c in self._cues if c.cue_id == cue_id), None)
 
+    def _is_loudness_host_alive(self) -> bool:
+        alive_fn = getattr(self, "_is_widget_alive", None)
+        if callable(alive_fn):
+            return bool(alive_fn())
+        return True
+
+    def _cancel_active_loudness_jobs(self) -> None:
+        """Cancel and disconnect all in-flight loudness scan and dynamics jobs."""
+        self._ensure_loudness_state()
+        self._dynamics_gen += 1
+        self._pending_dynamics_job = None
+        self._pending_loudness_scans.clear()
+        self._active_scan_job_ids.clear()
+        self._active_dynamics_job_ids.clear()
+        jobs = list(self._active_loudness_jobs.values())
+        self._active_loudness_jobs.clear()
+        for job in jobs:
+            cancel_fn = getattr(job, "cancel", None)
+            if callable(cancel_fn):
+                try:
+                    cancel_fn()
+                except Exception:
+                    logger.debug("[LOUDNESS] Could not cancel background job", exc_info=True)
+            sigs = getattr(job, "signals", None)
+            if sigs is None:
+                continue
+            for sig_name, slot in (
+                ("finished", self._on_loudness_scan_finished),
+                ("error", self._on_loudness_scan_error),
+                ("finished", self._on_dynamics_opt_finished),
+                ("error", self._on_dynamics_opt_error),
+            ):
+                sig = getattr(sigs, sig_name, None)
+                if sig is None:
+                    continue
+                try:
+                    sig.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
+        if self._is_loudness_host_alive():
+            inspector = getattr(self, "_inspector", None)
+            if inspector is not None and hasattr(inspector, "set_loudness_busy"):
+                try:
+                    inspector.set_loudness_busy(False)
+                except RuntimeError:
+                    pass
+
     def _launch_loudness_scan(self, cue: Cue) -> None:
         """Launch background EBU R128 loudness analysis for *cue* (thread-safe QueuedConnection)."""
         if not (cue.media_type in (MediaType.VIDEO, MediaType.AUDIO) and os.path.isfile(cue.file_path)):
@@ -90,6 +137,8 @@ class _LoudnessMixin:
 
     @Slot(str, float, float, float)
     def _on_loudness_scan_finished(self, fpath: str, lufs: float, peak: float, gain_db: float) -> None:
+        if not self._is_loudness_host_alive():
+            return
         self._ensure_loudness_state()
         job_id = self._active_scan_job_ids.pop(fpath, None)
         if job_id is not None:
@@ -118,12 +167,18 @@ class _LoudnessMixin:
 
     @Slot(str, str)
     def _on_loudness_scan_error(self, fpath: str, err: str) -> None:
+        if not self._is_loudness_host_alive():
+            return
         self._ensure_loudness_state()
         job_id = self._active_scan_job_ids.pop(fpath, None)
         if job_id is not None:
             self._active_loudness_jobs.pop(job_id, None)
         cue_ids = self._pending_loudness_scans.pop(fpath, [])
-        self._inspector.set_loudness_busy(False)
+        if self._pending_dynamics_job is None:
+            self._inspector.set_loudness_busy(False)
+            sel_cur = self._selected_cue()
+            if sel_cur is not None and sel_cur.original_file_path:
+                self._inspector.set_loudness_optimized(True)
         sel = self._selected_cue()
         if sel is not None and sel.cue_id in cue_ids:
             self._status_label.setText(f"Analisi Loudness non riuscita per '{sel.name}': {err}")
@@ -146,10 +201,19 @@ class _LoudnessMixin:
             self._launch_loudness_scan(cue)
         else:
             self.live_automation_updated.emit(cue)
+        if hasattr(self, "_commit_undo_point"):
+            self._commit_undo_point()
         self._mark_modified(True)
+        if hasattr(self, "_auto_save"):
+            self._auto_save()
 
     @Slot()
     def _on_optimize_dynamics_requested(self) -> None:
+        if getattr(self, "_live_mode", False):
+            self._status_label.setText(
+                "Esci dalla modalità LIVE (F5) prima di ottimizzare la dinamica."
+            )
+            return
         cue = self._selected_cue()
         if cue is None or cue.media_type not in (MediaType.VIDEO, MediaType.AUDIO):
             return
@@ -182,10 +246,18 @@ class _LoudnessMixin:
 
     @Slot()
     def _on_cancel_dynamics_requested(self) -> None:
-        """Cancel the pending dynamics optimization so its result is discarded safely."""
+        """Cancel the pending dynamics optimization so ffmpeg stops and its result is discarded."""
         self._ensure_loudness_state()
         self._dynamics_gen += 1
+        prev_job = self._pending_dynamics_job
         self._pending_dynamics_job = None
+        if prev_job is not None:
+            job_id = self._active_dynamics_job_ids.pop(prev_job[2], None)
+            if job_id is not None:
+                optimizer = self._active_loudness_jobs.pop(job_id, None)
+                cancel_fn = getattr(optimizer, "cancel", None)
+                if callable(cancel_fn):
+                    cancel_fn()
         self._inspector.set_loudness_busy(False)
         sel = self._selected_cue()
         if sel is not None:
@@ -196,6 +268,8 @@ class _LoudnessMixin:
 
     @Slot(str, str)
     def _on_dynamics_opt_finished(self, orig_path: str, opt_path: str) -> None:
+        if not self._is_loudness_host_alive():
+            return
         self._ensure_loudness_state()
         job_id = self._active_dynamics_job_ids.pop(orig_path, None)
         if job_id is not None:
@@ -230,11 +304,17 @@ class _LoudnessMixin:
         self._status_label.setText(
             f"Dinamica ottimizzata con successo per '{cue.name}' (-16 LUFS, Limiter -1.5 dBFS)"
         )
+        if hasattr(self, "_commit_undo_point"):
+            self._commit_undo_point()
         self._mark_modified(True)
+        if hasattr(self, "_auto_save"):
+            self._auto_save()
         self.live_automation_updated.emit(cue)
 
     @Slot(str, str)
     def _on_dynamics_opt_error(self, orig_path: str, err: str) -> None:
+        if not self._is_loudness_host_alive():
+            return
         self._ensure_loudness_state()
         job_id = self._active_dynamics_job_ids.pop(orig_path, None)
         if job_id is not None:
@@ -248,13 +328,26 @@ class _LoudnessMixin:
 
     @Slot()
     def _on_restore_original_requested(self) -> None:
+        if getattr(self, "_live_mode", False):
+            self._status_label.setText(
+                "Esci dalla modalità LIVE (F5) prima di ripristinare il file originale."
+            )
+            return
         cue = self._selected_cue()
         if cue is None or not cue.original_file_path:
             return
         self._ensure_loudness_state()
         # Cancel any pending optimization on this cue before restoring
         self._dynamics_gen += 1
+        prev_job = self._pending_dynamics_job
         self._pending_dynamics_job = None
+        if prev_job is not None:
+            job_id = self._active_dynamics_job_ids.pop(prev_job[2], None)
+            if job_id is not None:
+                optimizer = self._active_loudness_jobs.pop(job_id, None)
+                cancel_fn = getattr(optimizer, "cancel", None)
+                if callable(cancel_fn):
+                    cancel_fn()
         self._inspector.set_loudness_busy(False)
 
         cue.file_path = cue.original_file_path
@@ -277,5 +370,9 @@ class _LoudnessMixin:
         self._request_waveform(cue)
         self._render_cue_in_preview(cue, load_image=False)
         self._status_label.setText(f"File originale ripristinato per '{cue.name}'")
+        if hasattr(self, "_commit_undo_point"):
+            self._commit_undo_point()
         self._mark_modified(True)
+        if hasattr(self, "_auto_save"):
+            self._auto_save()
         self.live_automation_updated.emit(cue)

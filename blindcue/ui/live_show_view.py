@@ -182,6 +182,37 @@ class LiveCueRowDelegate(QStyledItemDelegate):
         """A director's note to highlight in the LIVE list (danger, wait, blackout...)."""
         return bool(text) and cls._URGENT_NOTES_RE.search(text.upper()) is not None
 
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._color_cache: dict[str, QColor] = {}
+        self._pen_cache: dict[tuple[str, float], QPen] = {}
+        self._font_cache: dict[tuple[str, float, bool], QFont] = {}
+
+    def _color(self, spec: str) -> QColor:
+        clr = self._color_cache.get(spec)
+        if clr is None:
+            clr = QColor(spec)
+            self._color_cache[spec] = clr
+        return clr
+
+    def _pen(self, spec: str, width: float = 1.0) -> QPen:
+        key = (spec, width)
+        pen = self._pen_cache.get(key)
+        if pen is None:
+            pen = QPen(self._color(spec), width)
+            self._pen_cache[key] = pen
+        return pen
+
+    def _font(self, family: str, size: float, bold: bool = False) -> QFont:
+        key = (family, size, bold)
+        font = self._font_cache.get(key)
+        if font is None:
+            font = QFont(family)
+            font.setPointSizeF(size)
+            font.setBold(bold)
+            self._font_cache[key] = font
+        return font
+
     def initStyleOption(self, option: QStyleOptionViewItem, index) -> None:
         """Attach the live-state colour computed by :meth:`paint`."""
         super().initStyleOption(option, index)
@@ -204,6 +235,7 @@ class LiveCueRowDelegate(QStyledItemDelegate):
         is_mono = get_active_theme().is_monochrome
         # Started earlier in this run of the show: ✓ and a dimmer name (still readable).
         is_played = bool(index.data(ROLE_PLAYED)) and not (is_live or is_standby or is_waiting)
+        opt_family = opt.font.family()
 
         # ── Col 0: # & Group Chevron & Link Rail ──────────────────────────────
         if col == 0:
@@ -217,20 +249,20 @@ class LiveCueRowDelegate(QStyledItemDelegate):
             painter.save()
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             if is_mono:
-                pen_clr = QColor("#ffffff") if is_live else (QColor("#d4d4d8") if is_standby else QColor("#888891"))
+                pen_clr = self._color("#ffffff" if is_live else ("#d4d4d8" if is_standby else "#888891"))
             else:
-                pen_clr = QColor("#4ade80") if is_live else (QColor("#fcd34d") if is_standby else QColor("#94a3b8"))
+                pen_clr = self._color("#4ade80" if is_live else ("#fcd34d" if is_standby else "#94a3b8"))
 
             if is_group:
                 arrow_sym = "▶" if is_collapsed else "▼"
-                painter.setFont(QFont("sans-serif", 10, QFont.Weight.Bold))
-                painter.setPen(QColor("#ffffff" if is_mono else "#38bdf8"))
+                painter.setFont(self._font("sans-serif", 10.0, True))
+                painter.setPen(self._color("#ffffff" if is_mono else "#38bdf8"))
                 painter.drawText(
                     opt.rect.adjusted(6, 0, -28, 0),
                     Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                     arrow_sym,
                 )
-                painter.setFont(QFont("monospace", 10, QFont.Weight.Bold))
+                painter.setFont(self._font("monospace", 10.0, True))
                 painter.setPen(pen_clr)
                 painter.drawText(
                     opt.rect.adjusted(20, 0, -2, 0),
@@ -238,9 +270,7 @@ class LiveCueRowDelegate(QStyledItemDelegate):
                     raw_num,
                 )
             else:
-                painter.setFont(
-                    QFont("monospace", 10, QFont.Weight.Bold if (is_live or is_standby) else QFont.Weight.Normal)
-                )
+                painter.setFont(self._font("monospace", 10.0, is_live or is_standby))
                 painter.setPen(pen_clr)
                 painter.drawText(
                     opt.rect.adjusted(20, 0, -2, 0),
@@ -264,10 +294,7 @@ class LiveCueRowDelegate(QStyledItemDelegate):
             rect = opt.rect
 
             if raw_q:
-                font = QFont(opt.font)
-                font.setPointSize(9)
-                font.setBold(True)
-                painter.setFont(font)
+                painter.setFont(self._font(opt_family, 9.0, True))
                 fm = painter.fontMetrics()
                 pw = max(34, fm.horizontalAdvance(raw_q) + 12)
                 ph = 20
@@ -275,17 +302,17 @@ class LiveCueRowDelegate(QStyledItemDelegate):
                 py = rect.top() + (rect.height() - ph) // 2
                 pill_rect = QRect(px, py, pw, ph)
 
-                q_border = QColor("#525363") if is_mono else QColor("#0284c7")
-                q_bg = QColor("#22232a") if is_mono else QColor("#082f49")
-                q_fg = QColor("#ffffff") if is_mono else QColor("#38bdf8")
-                painter.setPen(QPen(q_border, 1))
-                painter.setBrush(q_bg)
+                q_border = "#525363" if is_mono else "#0284c7"
+                q_bg = "#22232a" if is_mono else "#082f49"
+                q_fg = "#ffffff" if is_mono else "#38bdf8"
+                painter.setPen(self._pen(q_border, 1.0))
+                painter.setBrush(self._color(q_bg))
                 painter.drawRoundedRect(pill_rect, 4, 4)
-                painter.setPen(q_fg)
+                painter.setPen(self._color(q_fg))
                 painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, raw_q)
             else:
                 painter.setFont(opt.font)
-                painter.setPen(QColor("#3f404d") if is_mono else QColor("#334155"))
+                painter.setPen(self._color("#3f404d" if is_mono else "#334155"))
                 painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "—")
             painter.restore()
             return
@@ -313,14 +340,16 @@ class LiveCueRowDelegate(QStyledItemDelegate):
             # Indent child cue with branch connector
             if parent_id is not None:
                 branch_sym = "└── " if is_last_child else "├── "
-                painter.setFont(QFont("monospace", 10))
-                painter.setPen(QColor("#64748b"))
+                painter.setFont(self._font("monospace", 10.0, False))
+                painter.setPen(self._color("#64748b"))
                 painter.drawText(
                     QRect(left_x, rect.top(), 24, rect.height()),
                     Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                     branch_sym,
                 )
                 left_x += 20
+
+            tag_font = self._font(opt_family, 8.0, True)
 
             # Media badge pill
             badge_info = get_media_badge(media_type, is_mono)
@@ -336,24 +365,19 @@ class LiveCueRowDelegate(QStyledItemDelegate):
                 painter.setBrush(bg_clr)
                 painter.drawRoundedRect(pill_rect, 3, 3)
 
-                badge_font = QFont(opt.font)
-                badge_font.setPointSize(8)
-                badge_font.setBold(True)
-                painter.setFont(badge_font)
+                painter.setFont(tag_font)
                 painter.setPen(fg_clr)
                 painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, tag_txt)
                 left_x += pill_w + 8
 
             right_x = rect.right()
-            tag_font = QFont(opt.font)
-            tag_font.setPointSize(8)
-            tag_font.setBold(True)
 
             # Right badges
             if is_group:
                 gm_info = get_group_mode_pill(group_mode, is_mono)
                 if gm_info:
                     gm_txt, gm_bg, gm_fg, gm_border_spec = gm_info
+                    gm_txt = tr(gm_txt)
                     gm_border = gm_border_spec or gm_fg
                     painter.setFont(tag_font)
                     fm_gm = painter.fontMetrics()
@@ -372,26 +396,23 @@ class LiveCueRowDelegate(QStyledItemDelegate):
                     fm_cc = painter.fontMetrics()
                     cc_w = fm_cc.horizontalAdvance(cc_txt) + 10
                     cc_rect = QRect(right_x - cc_w, rect.top() + (rect.height() - 18) // 2, cc_w, 18)
-                    painter.setPen(QPen(QColor("#3f404d") if is_mono else QColor("#334155"), 1))
-                    painter.setBrush(QColor("#18191f") if is_mono else QColor("#0f172a"))
+                    painter.setPen(self._pen("#3f404d" if is_mono else "#334155", 1.0))
+                    painter.setBrush(self._color("#18191f" if is_mono else "#0f172a"))
                     painter.drawRoundedRect(cc_rect, 3, 3)
-                    painter.setPen(QColor("#a1a1aa") if is_mono else QColor("#94a3b8"))
+                    painter.setPen(self._color("#a1a1aa" if is_mono else "#94a3b8"))
                     painter.drawText(cc_rect, Qt.AlignmentFlag.AlignCenter, cc_txt)
                     right_x -= cc_w + 6
             else:
                 if is_loop:
-                    loop_txt = "🔁 LOOP"
+                    loop_txt = tr("🔁 LOOP")
                     painter.setFont(tag_font)
                     fm_lp = painter.fontMetrics()
                     lp_w = fm_lp.horizontalAdvance(loop_txt) + 10
                     lp_rect = QRect(right_x - lp_w, rect.top() + (rect.height() - 18) // 2, lp_w, 18)
-                    lp_border = QColor("#525363") if is_mono else QColor("#d97706")
-                    lp_bg = QColor("#22232a") if is_mono else QColor("#451a03")
-                    lp_fg = QColor("#f4f4f5") if is_mono else QColor("#fbbf24")
-                    painter.setPen(QPen(lp_border, 1))
-                    painter.setBrush(lp_bg)
+                    painter.setPen(self._pen("#525363" if is_mono else "#d97706", 1.0))
+                    painter.setBrush(self._color("#22232a" if is_mono else "#451a03"))
                     painter.drawRoundedRect(lp_rect, 3, 3)
-                    painter.setPen(lp_fg)
+                    painter.setPen(self._color("#f4f4f5" if is_mono else "#fbbf24"))
                     painter.drawText(lp_rect, Qt.AlignmentFlag.AlignCenter, loop_txt)
                     right_x -= lp_w + 6
 
@@ -401,50 +422,46 @@ class LiveCueRowDelegate(QStyledItemDelegate):
                     fm_sec = painter.fontMetrics()
                     sec_w = fm_sec.horizontalAdvance(sec_txt) + 8
                     sec_rect = QRect(right_x - sec_w, rect.top() + (rect.height() - 18) // 2, sec_w, 18)
-                    painter.setPen(QPen(QColor("#3f404d") if is_mono else QColor("#334155"), 1))
-                    painter.setBrush(QColor("#1e1f26") if is_mono else QColor("#1e293b"))
+                    painter.setPen(self._pen("#3f404d" if is_mono else "#334155", 1.0))
+                    painter.setBrush(self._color("#1e1f26" if is_mono else "#1e293b"))
                     painter.drawRoundedRect(sec_rect, 3, 3)
-                    painter.setPen(QColor("#a1a1aa") if is_mono else QColor("#94a3b8"))
+                    painter.setPen(self._color("#a1a1aa" if is_mono else "#94a3b8"))
                     painter.drawText(sec_rect, Qt.AlignmentFlag.AlignCenter, sec_txt)
                     right_x -= sec_w + 6
 
             avail_w = max(24, right_x - left_x - 4)
             name_rect = QRect(left_x, rect.top(), avail_w, rect.height())
-            name_font = QFont(opt.font)
-            name_font.setPointSize(11)
-            if is_live or is_standby or is_group or is_waiting:
-                name_font.setBold(True)
-            painter.setFont(name_font)
+            painter.setFont(self._font(opt_family, 11.0, is_live or is_standby or is_group or is_waiting))
 
             if is_mono:
                 if is_live:
                     disp_name = name_text
-                    name_clr = QColor("#ffffff")
+                    name_clr = self._color("#ffffff")
                 elif is_standby or is_waiting:
                     disp_name = name_text
-                    name_clr = QColor("#d4d4d8")
+                    name_clr = self._color("#d4d4d8")
                 elif is_group:
                     disp_name = name_text[2:].strip() if name_text.startswith("📁") else name_text
-                    name_clr = QColor("#a1a1aa" if is_played else "#f4f4f5")
+                    name_clr = self._color("#a1a1aa" if is_played else "#f4f4f5")
                 else:
                     disp_name = name_text
-                    name_clr = QColor("#8e8e96" if is_played else "#a1a1aa")
+                    name_clr = self._color("#8e8e96" if is_played else "#a1a1aa")
             else:
                 if is_group:
                     disp_name = name_text[2:].strip() if name_text.startswith("📁") else name_text
-                    name_clr = QColor("#a78bca" if is_played else "#c084fc")
+                    name_clr = self._color("#a78bca" if is_played else "#c084fc")
                 elif is_live:
                     disp_name = name_text
-                    name_clr = QColor("#4ade80")
+                    name_clr = self._color("#4ade80")
                 elif is_standby:
                     disp_name = name_text
-                    name_clr = QColor("#fef08a")
+                    name_clr = self._color("#fef08a")
                 elif is_waiting:
                     disp_name = name_text
-                    name_clr = QColor("#7dd3fc")
+                    name_clr = self._color("#7dd3fc")
                 else:
                     disp_name = name_text
-                    name_clr = QColor("#94a3b8" if is_played else "#f8fafc")
+                    name_clr = self._color("#94a3b8" if is_played else "#f8fafc")
 
             elided_name = painter.fontMetrics().elidedText(disp_name, Qt.TextElideMode.ElideRight, avail_w)
             painter.setPen(name_clr)
@@ -467,17 +484,17 @@ class LiveCueRowDelegate(QStyledItemDelegate):
                 is_urgent = self.is_urgent_note(notes_text)
 
                 if is_urgent:
-                    u_border = QColor("#a1a1aa") if is_mono else QColor("#d97706")
+                    u_border = "#a1a1aa" if is_mono else "#d97706"
                     u_bg = QColor(40, 41, 51, 180) if is_mono else QColor(69, 26, 3, 160)
-                    painter.setPen(QPen(u_border, 1))
+                    painter.setPen(self._pen(u_border, 1.0))
                     painter.setBrush(u_bg)
                     painter.drawRoundedRect(rect, 4, 4)
 
-                painter.setFont(QFont(opt.font.family(), 9))
+                painter.setFont(self._font(opt_family, 9.0, False))
                 if is_mono:
-                    ico_clr = QColor("#ffffff" if is_urgent else "#d4d4d8")
+                    ico_clr = self._color("#ffffff" if is_urgent else "#d4d4d8")
                 else:
-                    ico_clr = QColor("#f59e0b" if is_urgent else "#38bdf8")
+                    ico_clr = self._color("#f59e0b" if is_urgent else "#38bdf8")
                 painter.setPen(ico_clr)
                 painter.drawText(
                     QRect(rect.left() + 4, rect.top(), 20, rect.height()),
@@ -485,15 +502,11 @@ class LiveCueRowDelegate(QStyledItemDelegate):
                     "📝",
                 )
 
-                note_font = QFont(opt.font)
-                note_font.setPointSize(9)
-                if is_urgent:
-                    note_font.setBold(True)
-                painter.setFont(note_font)
+                painter.setFont(self._font(opt_family, 9.0, is_urgent))
                 if is_mono:
-                    note_clr = QColor("#ffffff" if is_urgent else "#a1a1aa")
+                    note_clr = self._color("#ffffff" if is_urgent else "#a1a1aa")
                 else:
-                    note_clr = QColor("#fef3c7" if is_urgent else "#cbd5e1")
+                    note_clr = self._color("#fef3c7" if is_urgent else "#cbd5e1")
                 painter.setPen(note_clr)
                 avail_w = max(20, rect.width() - 28)
                 elided = painter.fontMetrics().elidedText(notes_text, Qt.TextElideMode.ElideRight, avail_w)
@@ -504,7 +517,7 @@ class LiveCueRowDelegate(QStyledItemDelegate):
                 )
             else:
                 painter.setFont(opt.font)
-                painter.setPen(QColor("#3f404d") if is_mono else QColor("#334155"))
+                painter.setPen(self._color("#3f404d" if is_mono else "#334155"))
                 painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "—")
 
             painter.restore()
@@ -529,41 +542,33 @@ class LiveCueRowDelegate(QStyledItemDelegate):
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             rect = opt.rect.adjusted(6, 3, -6, -3)
 
-            tag_font = QFont(opt.font)
-            tag_font.setPointSize(8)
-            tag_font.setBold(True)
+            tag_font = self._font(opt_family, 8.0, True)
             painter.setFont(tag_font)
 
             if is_mono:
                 if follow_mode == "AUTO_FOLLOW":
-                    fm_txt, fm_bg, fm_border, fm_fg = "⤵ AUTO-GO", QColor("#1e1f26"), QColor("#d4d4d8"), QColor("#ffffff")
-                    fm_w = 68
+                    fm_txt, fm_bg, fm_border, fm_fg, fm_w = "⤵ AUTO-GO", "#1e1f26", "#d4d4d8", "#ffffff", 68
                 elif follow_mode == "SIMULTANEOUS":
-                    fm_txt, fm_bg, fm_border, fm_fg = "⇉ SIMULT", QColor("#22232a"), QColor("#525363"), QColor("#e4e4e7")
-                    fm_w = 66
+                    fm_txt, fm_bg, fm_border, fm_fg, fm_w = "⇉ SIMULT", "#22232a", "#525363", "#e4e4e7", 66
                 else:
-                    fm_txt, fm_bg, fm_border, fm_fg = "⏹ MANUALE", QColor("#18191f"), QColor("#33343d"), QColor("#888891")
-                    fm_w = 70
+                    fm_txt, fm_bg, fm_border, fm_fg, fm_w = "⏹ MANUALE", "#18191f", "#33343d", "#888891", 70
             else:
                 if follow_mode == "AUTO_FOLLOW":
-                    fm_txt, fm_bg, fm_border, fm_fg = "⤵ AUTO-GO", QColor("#0c2638"), QColor("#38bdf8"), QColor("#7dd3fc")
-                    fm_w = 68
+                    fm_txt, fm_bg, fm_border, fm_fg, fm_w = "⤵ AUTO-GO", "#0c2638", "#38bdf8", "#7dd3fc", 68
                 elif follow_mode == "SIMULTANEOUS":
-                    fm_txt, fm_bg, fm_border, fm_fg = "⇉ SIMULT", QColor("#332006"), QColor("#f59e0b"), QColor("#fcd34d")
-                    fm_w = 66
+                    fm_txt, fm_bg, fm_border, fm_fg, fm_w = "⇉ SIMULT", "#332006", "#f59e0b", "#fcd34d", 66
                 else:
-                    fm_txt, fm_bg, fm_border, fm_fg = "⏹ MANUALE", QColor("#131a26"), QColor("#243144"), QColor("#94a3b8")
-                    fm_w = 70
+                    fm_txt, fm_bg, fm_border, fm_fg, fm_w = "⏹ MANUALE", "#131a26", "#243144", "#94a3b8", 70
 
             right_x = rect.right()
             # Only the exceptions get a pill (AUTO-GO, Simultaneous): a manual
             # cue is the normal case, and a pill on every row was just noise.
             if follow_mode in ("AUTO_FOLLOW", "SIMULTANEOUS"):
                 fm_rect = QRect(right_x - fm_w, rect.top() + (rect.height() - 18) // 2, fm_w, 18)
-                painter.setPen(QPen(fm_border, 1))
-                painter.setBrush(fm_bg)
+                painter.setPen(self._pen(fm_border, 1.0))
+                painter.setBrush(self._color(fm_bg))
                 painter.drawRoundedRect(fm_rect, 3, 3)
-                painter.setPen(fm_fg)
+                painter.setPen(self._color(fm_fg))
                 painter.drawText(fm_rect, Qt.AlignmentFlag.AlignCenter, fm_txt)
 
             # Left slot: Pre-Delay pill (if configured)
@@ -572,33 +577,29 @@ class LiveCueRowDelegate(QStyledItemDelegate):
                 painter.setFont(tag_font)
                 pw = min(56, painter.fontMetrics().horizontalAdvance(pre_txt) + 8)
                 p_rect = QRect(rect.left(), rect.top() + (rect.height() - 18) // 2, pw, 18)
-                p_border = QColor("#484956") if is_mono else QColor("#d97706")
-                p_bg = QColor("#22232a") if is_mono else QColor("#332006")
-                p_fg = QColor("#d4d4d8") if is_mono else QColor("#fbbf24")
-                painter.setPen(QPen(p_border, 1))
-                painter.setBrush(p_bg)
+                painter.setPen(self._pen("#484956" if is_mono else "#d97706", 1.0))
+                painter.setBrush(self._color("#22232a" if is_mono else "#332006"))
                 painter.drawRoundedRect(p_rect, 3, 3)
-                painter.setPen(p_fg)
+                painter.setPen(self._color("#d4d4d8" if is_mono else "#fbbf24"))
                 painter.drawText(p_rect, Qt.AlignmentFlag.AlignCenter, pre_txt)
 
             # Anchored duration slot (stable horizontal column across all rows)
             dur_x = rect.left() + 58
             dur_w = 54
             dur_rect = QRect(dur_x, rect.top(), dur_w, rect.height())
-            dur_font = QFont("monospace", 10, QFont.Weight.Bold)
-            painter.setFont(dur_font)
+            painter.setFont(self._font("monospace", 10.0, True))
             # On air the slot shows what is left (redrawn by the 10 Hz clock).
             live_txt = str(index.data(ROLE_LIVE_TIME) or "")
             live_warn = bool(index.data(ROLE_LIVE_WARN))
             if live_txt:
                 if live_warn:
-                    painter.setPen(QColor("#ffffff") if is_mono else QColor("#fbbf24"))
+                    painter.setPen(self._color("#ffffff" if is_mono else "#fbbf24"))
                 else:
-                    painter.setPen(QColor("#ffffff") if is_mono else QColor("#4ade80"))
+                    painter.setPen(self._color("#ffffff" if is_mono else "#4ade80"))
                 # "-00:45∞" / "⏳-00:03" are a little wider than a length
                 painter.drawText(dur_rect.adjusted(-6, 0, 6, 0), Qt.AlignmentFlag.AlignCenter, live_txt)
             else:
-                painter.setPen(QColor("#f4f4f5") if is_mono else QColor("#e2e8f0"))
+                painter.setPen(self._color("#f4f4f5" if is_mono else "#e2e8f0"))
                 painter.drawText(dur_rect, Qt.AlignmentFlag.AlignCenter, dur_str)
 
             # Middle-right slot: Post-Delay pill (if configured)
@@ -608,13 +609,10 @@ class LiveCueRowDelegate(QStyledItemDelegate):
                 post_w = min(60, painter.fontMetrics().horizontalAdvance(post_txt) + 8)
                 post_x = dur_x + dur_w + 6
                 post_rect = QRect(post_x, rect.top() + (rect.height() - 18) // 2, post_w, 18)
-                post_border = QColor("#484956") if is_mono else QColor("#7c3aed")
-                post_bg = QColor("#22232a") if is_mono else QColor("#2e1065")
-                post_fg = QColor("#d4d4d8") if is_mono else QColor("#c084fc")
-                painter.setPen(QPen(post_border, 1))
-                painter.setBrush(post_bg)
+                painter.setPen(self._pen("#484956" if is_mono else "#7c3aed", 1.0))
+                painter.setBrush(self._color("#22232a" if is_mono else "#2e1065"))
                 painter.drawRoundedRect(post_rect, 3, 3)
-                painter.setPen(post_fg)
+                painter.setPen(self._color("#d4d4d8" if is_mono else "#c084fc"))
                 painter.drawText(post_rect, Qt.AlignmentFlag.AlignCenter, post_txt)
 
             painter.restore()
@@ -648,10 +646,7 @@ class LiveCueRowDelegate(QStyledItemDelegate):
                 layer_txt = "ACT"  # an action cue has no layer of its own
             else:
                 layer_txt = f"{layer_prefix}L{layer}"
-            layer_font = QFont(opt.font)
-            layer_font.setPointSize(8)
-            layer_font.setBold(True)
-            painter.setFont(layer_font)
+            painter.setFont(self._font(opt_family, 8.0, True))
 
             lw = 32 if is_group else (38 if layer_prefix else 26)
             lh = 18
@@ -659,67 +654,40 @@ class LiveCueRowDelegate(QStyledItemDelegate):
             l_rect = QRect(rect.left(), ly, lw, lh)
 
             if is_mono:
-                l_border = QColor("#484956") if is_group else QColor("#3f404d")
-                l_bg = QColor("#1e1f26") if is_group else QColor("#22232a")
-                l_fg = QColor("#f4f4f5") if is_group else QColor("#d4d4d8")
+                l_border = "#484956" if is_group else "#3f404d"
+                l_bg = "#1e1f26" if is_group else "#22232a"
+                l_fg = "#f4f4f5" if is_group else "#d4d4d8"
             else:
                 if is_group:
-                    l_border, l_bg, l_fg = QColor("#7c3aed"), QColor("#2e1065"), QColor("#c084fc")
+                    l_border, l_bg, l_fg = "#7c3aed", "#2e1065", "#c084fc"
                 else:
-                    l_border, l_bg, l_fg = QColor("#334155"), QColor("#1e293b"), QColor("#94a3b8")
-            painter.setPen(QPen(l_border, 1))
-            painter.setBrush(l_bg)
+                    l_border, l_bg, l_fg = "#334155", "#1e293b", "#94a3b8"
+            painter.setPen(self._pen(l_border, 1.0))
+            painter.setBrush(self._color(l_bg))
             painter.drawRoundedRect(l_rect, 3, 3)
-            painter.setPen(l_fg)
+            painter.setPen(self._color(l_fg))
             painter.drawText(l_rect, Qt.AlignmentFlag.AlignCenter, layer_txt)
 
-            tag_font = QFont(opt.font)
-            tag_font.setPointSizeF(8.5)
-            tag_font.setBold(True)
-            painter.setFont(tag_font)
+            painter.setFont(self._font(opt_family, 8.5, True))
 
             if is_mono:
                 if is_live:
-                    st_label = "● LIVE"
-                    st_bg = QColor("#2c2d36")
-                    st_border = QColor("#ffffff")
-                    st_fg = QColor("#ffffff")
+                    st_label, st_bg, st_border, st_fg = "● LIVE", "#2c2d36", "#ffffff", "#ffffff"
                 elif phase_txt:
-                    st_label = f"⏳ {phase_txt}"
-                    st_bg = QColor("#1e1f26")
-                    st_border = QColor("#71717a")
-                    st_fg = QColor("#a1a1aa")
+                    st_label, st_bg, st_border, st_fg = f"⏳ {phase_txt}", "#1e1f26", "#71717a", "#a1a1aa"
                 elif is_standby:
-                    st_label = "▶ STANDBY"
-                    st_bg = QColor("#22232a")
-                    st_border = QColor("#a1a1aa")
-                    st_fg = QColor("#e4e4e7")
+                    st_label, st_bg, st_border, st_fg = tr("▶ STANDBY"), "#22232a", "#a1a1aa", "#e4e4e7"
                 else:
-                    st_label = "PRONTO"
-                    st_bg = QColor("#16171b")
-                    st_border = QColor("#27272a")
-                    st_fg = QColor("#71717a")
+                    st_label, st_bg, st_border, st_fg = tr("PRONTO"), "#16171b", "#27272a", "#71717a"
             else:
                 if is_live:
-                    st_label = "● LIVE"
-                    st_bg = QColor("#064e3b")
-                    st_border = QColor("#10b981")
-                    st_fg = QColor("#4ade80")
+                    st_label, st_bg, st_border, st_fg = "● LIVE", "#064e3b", "#10b981", "#4ade80"
                 elif phase_txt:
-                    st_label = f"⏳ {phase_txt}"
-                    st_bg = QColor("#082f49")
-                    st_border = QColor("#0284c7")
-                    st_fg = QColor("#7dd3fc")
+                    st_label, st_bg, st_border, st_fg = f"⏳ {phase_txt}", "#082f49", "#0284c7", "#7dd3fc"
                 elif is_standby:
-                    st_label = "▶ STANDBY"
-                    st_bg = QColor("#451a03")
-                    st_border = QColor("#d97706")
-                    st_fg = QColor("#fbbf24")
+                    st_label, st_bg, st_border, st_fg = tr("▶ STANDBY"), "#451a03", "#d97706", "#fbbf24"
                 else:
-                    st_label = "PRONTO"
-                    st_bg = QColor("#101722")
-                    st_border = QColor("#1e293b")
-                    st_fg = QColor("#64748b")
+                    st_label, st_bg, st_border, st_fg = tr("PRONTO"), "#101722", "#1e293b", "#64748b"
 
             fm_st = painter.fontMetrics()
             sw = max(72, fm_st.horizontalAdvance(st_label) + 12)
@@ -729,10 +697,10 @@ class LiveCueRowDelegate(QStyledItemDelegate):
             s_rect = QRect(sx, sy, sw, sh)
 
             b_width = 2.0 if (is_mono and is_live) else (1.5 if (is_live or is_standby) else 1.0)
-            painter.setPen(QPen(st_border, b_width))
-            painter.setBrush(st_bg)
+            painter.setPen(self._pen(st_border, b_width))
+            painter.setBrush(self._color(st_bg))
             painter.drawRoundedRect(s_rect, 4, 4)
-            painter.setPen(st_fg)
+            painter.setPen(self._color(st_fg))
             painter.drawText(s_rect, Qt.AlignmentFlag.AlignCenter, st_label)
 
             painter.restore()
@@ -778,7 +746,6 @@ class LiveShowPanel(QWidget):
         self._clock_timer = QTimer(self)
         self._clock_timer.setInterval(250)
         self._clock_timer.timeout.connect(self._update_clock)
-        self._clock_timer.start()
         self._update_clock()
 
     def _build_ui(self) -> None:
@@ -1550,33 +1517,49 @@ class LiveShowPanel(QWidget):
         self._is_paused_all = paused
         self._apply_pause_btn_style(paused=paused)
 
+    @staticmethod
+    def _set_role_if_changed(item: QTableWidgetItem, role: int, value: Any, *, is_new: bool) -> None:
+        if is_new or item.data(role) != value:
+            item.setData(role, value)
+
     def update_phase_badge(self, cue_id: int, phase_txt: str) -> bool:
         """Fast-path O(1) update of a single row's phase countdown badge (10 Hz scheduler ticks)."""
         row = self._cue_id_to_row.get(cue_id)
         if row is None or not (0 <= row < self.live_table.rowCount()):
             return False
         is_waiting = bool(phase_txt)
-        for c_idx in range(6):
-            it = self.live_table.item(row, c_idx)
-            if it is None:
-                return False
-            is_live = bool(it.data(ROLE_IS_LIVE))
-            is_standby = bool(it.data(ROLE_IS_STANDBY))
-            status_txt = "LIVE" if is_live else ("STANDBY" if is_standby else ("ATTESA" if is_waiting else "PRONTO"))
-            status_clr = "#4ade80" if is_live else ("#fcd34d" if is_standby else ("#7dd3fc" if is_waiting else "#94a3b8"))
-            it.setData(ROLE_PHASE_TXT, phase_txt)
-            it.setData(ROLE_STATUS_TXT, status_txt)
-            it.setData(ROLE_STATUS_CLR, status_clr)
-            if c_idx == 5:
-                it.setText(status_txt)
+        table = self.live_table
+        prev_updates = table.updatesEnabled()
+        table.setUpdatesEnabled(False)
+        table.blockSignals(True)
+        try:
+            for c_idx in range(6):
+                it = table.item(row, c_idx)
+                if it is None:
+                    return False
+                is_live = bool(it.data(ROLE_IS_LIVE))
+                is_standby = bool(it.data(ROLE_IS_STANDBY))
+                status_txt = "LIVE" if is_live else ("STANDBY" if is_standby else ("ATTESA" if is_waiting else "PRONTO"))
+                status_clr = "#4ade80" if is_live else ("#fcd34d" if is_standby else ("#7dd3fc" if is_waiting else "#94a3b8"))
+                self._set_role_if_changed(it, ROLE_PHASE_TXT, phase_txt, is_new=False)
+                self._set_role_if_changed(it, ROLE_STATUS_TXT, status_txt, is_new=False)
+                self._set_role_if_changed(it, ROLE_STATUS_CLR, status_clr, is_new=False)
+                if c_idx == 5 and it.text() != status_txt:
+                    it.setText(status_txt)
+        finally:
+            table.blockSignals(False)
+            table.setUpdatesEnabled(prev_updates)
         return True
 
     @staticmethod
-    def _apply_live_time(item: QTableWidgetItem, value: tuple[str, float, bool] | None) -> None:
+    def _apply_live_time(item: QTableWidgetItem, value: tuple[str, float, bool] | None, *, is_new: bool = False) -> None:
         text, fraction, warn = value if value is not None else ("", -1.0, False)
-        item.setData(ROLE_LIVE_TIME, text)
-        item.setData(ROLE_LIVE_FRACTION, fraction)
-        item.setData(ROLE_LIVE_WARN, warn)
+        if is_new or item.data(ROLE_LIVE_TIME) != text:
+            item.setData(ROLE_LIVE_TIME, text)
+        if is_new or item.data(ROLE_LIVE_FRACTION) != fraction:
+            item.setData(ROLE_LIVE_FRACTION, fraction)
+        if is_new or item.data(ROLE_LIVE_WARN) != warn:
+            item.setData(ROLE_LIVE_WARN, warn)
 
     def set_live_times(self, times: dict[int, tuple[str, float, bool]]) -> None:
         """Redraw only the time cells of the cues on air (called by the 10 Hz clock).
@@ -1584,8 +1567,14 @@ class LiveShowPanel(QWidget):
         *times* maps cue_id to (short text, played fraction, ends-soon warning);
         rows missing from it go back to showing their length.
         """
-        changed = set(self._live_times) | set(times)
+        prev_times = self._live_times
+        changed = {
+            cid for cid in (set(prev_times) | set(times))
+            if prev_times.get(cid) != times.get(cid)
+        }
         self._live_times = dict(times)
+        if not changed:
+            return
         for cue_id in changed:
             row = self._cue_id_to_row.get(cue_id)
             item = self.live_table.item(row, 4) if row is not None else None
@@ -1610,8 +1599,12 @@ class LiveShowPanel(QWidget):
         objects on every GO or phase update.
         """
         self._updating_table = True
+        table = self.live_table
+        prev_updates = table.updatesEnabled()
+        table.setUpdatesEnabled(False)
+        table.blockSignals(True)
         try:
-            self.live_table.setRowCount(len(cues))
+            table.setRowCount(len(cues))
             phases = phase_tags or {}
             conflicts = layer_conflicts or {}
             played_ids = played or set()
@@ -1625,6 +1618,7 @@ class LiveShowPanel(QWidget):
                 if c.parent_id is not None:
                     children_by_parent.setdefault(c.parent_id, []).append(c)
 
+            set_role = self._set_role_if_changed
             for r, cue in enumerate(cues):
                 is_live = (cue.status == CueStatus.LIVE)
                 is_standby = (r == standby_row and not is_live)
@@ -1681,68 +1675,81 @@ class LiveShowPanel(QWidget):
                 incoming_link = cues[r - 1].follow_mode if r > 0 else ""
                 status_txt = "LIVE" if is_live else ("STANDBY" if is_standby else ("ATTESA" if is_waiting else "PRONTO"))
                 status_clr = "#4ade80" if is_live else ("#fcd34d" if is_standby else ("#7dd3fc" if is_waiting else "#94a3b8"))
+                media_tag = "TEXT" if cue.text_spec else cue.media_type.value
+                group_mode = getattr(cue, "group_mode", "STEP")
+                group_collapsed = getattr(cue, "collapsed", False)
+                timeline_composed = bool(getattr(cue, "timeline_composed", False))
+                out_target = getattr(cue, "output_target", "A")
+                notes_txt = cue.notes or ""
+                has_notes = bool(notes_txt)
+                sec_count = len(cue.sections)
+                is_played = cue.cue_id in played_ids
+                tip_txt = f"⚠ {conflict_txt}" if conflict_txt else ""
 
                 col_texts = (
                     f"{r + 1}",
                     (cue.q_label or "").strip() or "—",
                     cue.name,
-                    cue.notes or "",
+                    notes_txt,
                     dur_str,
                     status_txt,
                 )
 
                 for c_idx, cell_text in enumerate(col_texts):
-                    it = self.live_table.item(r, c_idx)
-                    if it is None:
+                    it = table.item(r, c_idx)
+                    is_new = it is None
+                    if is_new:
                         it = QTableWidgetItem(cell_text)
-                        self.live_table.setItem(r, c_idx, it)
+                        table.setItem(r, c_idx, it)
                     elif it.text() != cell_text:
                         it.setText(cell_text)
 
-                    it.setData(ROLE_CUE_COLOR, cue_color)
-                    it.setData(ROLE_PREV_COLOR, prev_color)
-                    it.setData(ROLE_FOLLOW_MODE, cue.follow_mode)
-                    it.setData(ROLE_INCOMING_LINK, incoming_link)
-                    it.setData(ROLE_IS_GROUP, is_group)
-                    it.setData(ROLE_PARENT_ID, cue.parent_id)
-                    it.setData(ROLE_IS_LAST_CHILD, is_last_child)
-                    it.setData(ROLE_CHILD_COUNT, child_count)
-                    it.setData(ROLE_GROUP_MODE, getattr(cue, "group_mode", "STEP"))
-                    it.setData(ROLE_GROUP_COLLAPSED, getattr(cue, "collapsed", False))
-                    it.setData(ROLE_TIMELINE_COMPOSED, bool(getattr(cue, "timeline_composed", False)))
-                    it.setData(ROLE_MEDIA_TYPE, "TEXT" if cue.text_spec else cue.media_type.value)
-                    it.setData(ROLE_LAYER, cue.layer)
-                    it.setData(ROLE_OUTPUT_TARGET, getattr(cue, "output_target", "A"))
-                    it.setData(ROLE_HAS_NOTES, bool(cue.notes))
-                    it.setData(ROLE_NOTES_TXT, cue.notes or "")
-                    it.setData(ROLE_IS_LIVE, is_live)
-                    it.setData(ROLE_IS_STANDBY, is_standby)
-                    it.setData(ROLE_SECTION_COUNT, len(cue.sections))
-                    it.setData(ROLE_LOOP, cue.loop)
-                    it.setData(ROLE_PRE_DELAY, cue.pre_delay)
-                    it.setData(ROLE_POST_DELAY, cue.post_delay)
-                    it.setData(ROLE_DURATION_TXT, dur_str)
-                    it.setData(ROLE_PHASE_TXT, phase_txt)
-                    it.setData(ROLE_LAYER_CONFLICT, conflict_txt)
-                    it.setData(ROLE_STATUS_TXT, status_txt)
-                    it.setData(ROLE_STATUS_CLR, status_clr)
-                    it.setData(ROLE_PLAYED, cue.cue_id in played_ids)
+                    set_role(it, ROLE_CUE_COLOR, cue_color, is_new=is_new)
+                    set_role(it, ROLE_PREV_COLOR, prev_color, is_new=is_new)
+                    set_role(it, ROLE_FOLLOW_MODE, cue.follow_mode, is_new=is_new)
+                    set_role(it, ROLE_INCOMING_LINK, incoming_link, is_new=is_new)
+                    set_role(it, ROLE_IS_GROUP, is_group, is_new=is_new)
+                    set_role(it, ROLE_PARENT_ID, cue.parent_id, is_new=is_new)
+                    set_role(it, ROLE_IS_LAST_CHILD, is_last_child, is_new=is_new)
+                    set_role(it, ROLE_CHILD_COUNT, child_count, is_new=is_new)
+                    set_role(it, ROLE_GROUP_MODE, group_mode, is_new=is_new)
+                    set_role(it, ROLE_GROUP_COLLAPSED, group_collapsed, is_new=is_new)
+                    set_role(it, ROLE_TIMELINE_COMPOSED, timeline_composed, is_new=is_new)
+                    set_role(it, ROLE_MEDIA_TYPE, media_tag, is_new=is_new)
+                    set_role(it, ROLE_LAYER, cue.layer, is_new=is_new)
+                    set_role(it, ROLE_OUTPUT_TARGET, out_target, is_new=is_new)
+                    set_role(it, ROLE_HAS_NOTES, has_notes, is_new=is_new)
+                    set_role(it, ROLE_NOTES_TXT, notes_txt, is_new=is_new)
+                    set_role(it, ROLE_IS_LIVE, is_live, is_new=is_new)
+                    set_role(it, ROLE_IS_STANDBY, is_standby, is_new=is_new)
+                    set_role(it, ROLE_SECTION_COUNT, sec_count, is_new=is_new)
+                    set_role(it, ROLE_LOOP, cue.loop, is_new=is_new)
+                    set_role(it, ROLE_PRE_DELAY, cue.pre_delay, is_new=is_new)
+                    set_role(it, ROLE_POST_DELAY, cue.post_delay, is_new=is_new)
+                    set_role(it, ROLE_DURATION_TXT, dur_str, is_new=is_new)
+                    set_role(it, ROLE_PHASE_TXT, phase_txt, is_new=is_new)
+                    set_role(it, ROLE_LAYER_CONFLICT, conflict_txt, is_new=is_new)
+                    set_role(it, ROLE_STATUS_TXT, status_txt, is_new=is_new)
+                    set_role(it, ROLE_STATUS_CLR, status_clr, is_new=is_new)
+                    set_role(it, ROLE_PLAYED, is_played, is_new=is_new)
                     if c_idx == 4:
-                        self._apply_live_time(it, self._live_times.get(cue.cue_id))
-                    if conflict_txt:
-                        it.setToolTip(f"⚠ {conflict_txt}")
-                    elif it.toolTip():
-                        it.setToolTip("")
+                        self._apply_live_time(it, self._live_times.get(cue.cue_id), is_new=is_new)
+                    if is_new:
+                        if tip_txt:
+                            it.setToolTip(tip_txt)
+                    elif it.toolTip() != tip_txt:
+                        it.setToolTip(tip_txt)
 
                 # Set row visibility based on parent collapsed state
+                should_hide = False
                 if cue.parent_id is not None:
                     parent = cue_by_id.get(cue.parent_id)
-                    self.live_table.setRowHidden(r, bool(parent and parent.collapsed))
-                else:
-                    self.live_table.setRowHidden(r, False)
+                    should_hide = bool(parent and parent.collapsed)
+                if table.isRowHidden(r) != should_hide:
+                    table.setRowHidden(r, should_hide)
 
             if 0 <= standby_row < len(cues):
-                self.live_table.selectRow(standby_row)
+                table.selectRow(standby_row)
                 sb_cue = cues[standby_row]
                 ref = format_cue_ref(standby_row, sb_cue)
 
@@ -1791,7 +1798,7 @@ class LiveShowPanel(QWidget):
                     "Scorciatoia principale da tastiera: [ BARRA SPAZIATRICE ]"
                 )
             else:
-                self.live_table.clearSelection()
+                table.clearSelection()
                 self.lbl_standby_banner.setText("Nessuna cue pronta in scaletta")
                 self.btn_go.setToolTip(
                     "Esegui prossima cue\n"
@@ -1800,7 +1807,22 @@ class LiveShowPanel(QWidget):
 
             self.btn_break_loop.setVisible(show_break_loop)
         finally:
+            table.blockSignals(False)
+            table.setUpdatesEnabled(prev_updates)
             self._updating_table = False
+
+    def showEvent(self, event) -> None:
+        """Start the show clock timer only while the live console is visible."""
+        if hasattr(self, "_clock_timer") and not self._clock_timer.isActive():
+            self._update_clock()
+            self._clock_timer.start()
+        super().showEvent(event)
+
+    def hideEvent(self, event) -> None:
+        """Stop the show clock timer while hidden (e.g. in EDIT mode)."""
+        if hasattr(self, "_clock_timer") and self._clock_timer.isActive():
+            self._clock_timer.stop()
+        super().hideEvent(event)
 
     def closeEvent(self, event) -> None:
         """Stop the show clock timer cleanly when the live panel closes."""

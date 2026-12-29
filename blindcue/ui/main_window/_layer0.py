@@ -29,7 +29,8 @@ class _Layer0Mixin:
             if getattr(self, "_output_b", None) is not None:
                 self._output_b.set_layer0_image(file_path)
             self._layer0_image = file_path
-            self._live_status.set_layer0_label(file_path)
+            for sp in self._for_each_status_panel():
+                sp.set_layer0_label(file_path)
             self._preview_monitor.set_layer0_image(file_path)
             return True
         return False
@@ -65,7 +66,8 @@ class _Layer0Mixin:
         if getattr(self, "_output_b", None) is not None:
             self._output_b.reset_layer0_default()
         self._layer0_image = None
-        self._live_status.set_layer0_label(None)
+        for sp in self._for_each_status_panel():
+            sp.set_layer0_label(None)
         self._preview_monitor.set_layer0_image(str(DEFAULT_LOGO_PATH))
         self._mark_modified(True)
         self._auto_save()

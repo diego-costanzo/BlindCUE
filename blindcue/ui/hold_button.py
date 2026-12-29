@@ -427,9 +427,9 @@ class HoldProgressButton(QPushButton):
                 # Single-line layout
                 if self._progress > 0.0:
                     if self._is_toggle and self._is_active:
-                        display_text = f"Disattivazione... {rem_s:.1f}s"
+                        display_text = tr(f"Disattivazione... {rem_s:.1f}s")
                     else:
-                        display_text = f"Attivazione... {rem_s:.1f}s"
+                        display_text = tr(f"Attivazione... {rem_s:.1f}s")
                 else:
                     display_text = raw_text
 

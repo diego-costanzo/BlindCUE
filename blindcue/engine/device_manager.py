@@ -88,6 +88,12 @@ class DeviceManager(QObject):
         # Roles whose remembered speakers are not connected right now
         # (role -> remembered name); the Windows default plays meanwhile.
         self._audio_missing: dict[str, str] = {}
+        # Anti-reentrancy guards: configure_screen() may pump non-input OS
+        # display events on Windows/X11, which can deliver screenAdded/Removed
+        # while _apply_output_mode() is mid-way through updating A and B.
+        self._applying_output_mode: bool = False
+        self._screens_recheck_pending: bool = False
+        self._output_apply_gen: int = 0
 
         self._init_defaults()
         self._wire_hotplug_detectors()
@@ -485,8 +491,12 @@ class DeviceManager(QObject):
         self._output_b_screen = screen_b
         self._target_screen = screen_a
 
-        settings.setValue("output/screen_a", screen_a.name())
-        if screen_b is not None:
+        # Only seed QSettings when no operator choice has been stored yet:
+        # a temporary HDMI unplug must never overwrite the saved projector
+        # mapping, otherwise re-plugging projector A swaps A and B.
+        if not saved_a:
+            settings.setValue("output/screen_a", screen_a.name())
+        if screen_b is not None and not str(settings.value("output/screen_b", "") or ""):
             settings.setValue("output/screen_b", screen_b.name())
 
     def get_output_screens(self) -> tuple[QScreen | None, QScreen | None]:
@@ -506,7 +516,7 @@ class DeviceManager(QObject):
         (unknown screen or output B without two projectors), leaving the
         previous routing untouched.
         """
-        if screen is None:
+        if not self._is_valid_screen(screen):
             return False
 
         target = normalize_output_target(output)
@@ -522,10 +532,12 @@ class DeviceManager(QObject):
         if target == "B":
             if not self.is_dual_available():
                 return False
+            swapped_a = False
             if screen == self._output_a_screen:
                 # Swap: output A takes the projector that was driving B.
                 self._output_a_screen, self._output_b_screen = self._output_b_screen, screen
                 self._target_screen = self._output_a_screen
+                swapped_a = True
             else:
                 self._output_b_screen = screen
             settings.setValue("output/screen_b", self._output_b_screen.name())
@@ -534,6 +546,16 @@ class DeviceManager(QObject):
             logger.info("[DEVICE-MGR] Output B → '%s'", screen.name())
             if self._output_mode == OutputMode.DUAL.value:
                 self._apply_output_mode()
+            elif (
+                swapped_a
+                and self._output_mode == OutputMode.SINGLE.value
+                and self._output_a_screen is not None
+                and self._output_window is not None
+                and hasattr(self._output_window, "set_target_screen")
+            ):
+                self._output_window.set_target_screen(self._output_a_screen)
+            if swapped_a and self._output_a_screen is not None:
+                self.target_screen_changed.emit(self._output_a_screen.name())
             self.screens_changed.emit()
             return True
 
@@ -549,9 +571,9 @@ class DeviceManager(QObject):
         if self._output_mode == OutputMode.SINGLE.value:
             if self._output_window is not None and hasattr(self._output_window, "set_target_screen"):
                 self._output_window.set_target_screen(screen)
-            self.target_screen_changed.emit(screen.name())
         else:
             self._apply_output_mode()
+        self.target_screen_changed.emit(screen.name())
         self.screens_changed.emit()
         return True
 
@@ -561,16 +583,31 @@ class DeviceManager(QObject):
 
     def set_target_screen(self, screen: QScreen | None) -> None:
         """Route the live output window to *screen*."""
-        if screen is None:
+        if not self._is_valid_screen(screen) or screen is None:
             return
+        prev_a = self._output_a_screen if self._is_valid_screen(self._output_a_screen) else None
+        if screen == self._output_b_screen:
+            externals = self.get_external_screens()
+            if prev_a is not None and prev_a != screen and prev_a in externals:
+                self._output_b_screen = prev_a
+            else:
+                self._output_b_screen = next((s for s in externals if s != screen), None)
         self._target_screen = screen
         self._output_a_screen = screen
-        QSettings("BlindCue", "BlindCue").setValue("output/screen_a", screen.name())
-        if self._output_window is not None and hasattr(self._output_window, "set_target_screen"):
+        settings = QSettings("BlindCue", "BlindCue")
+        settings.setValue("output/screen_a", screen.name())
+        if self._output_b_screen is not None:
+            settings.setValue("output/screen_b", self._output_b_screen.name())
+        if (
+            self._output_mode == OutputMode.SINGLE.value
+            and self._output_window is not None
+            and hasattr(self._output_window, "set_target_screen")
+        ):
             self._output_window.set_target_screen(screen)
         name = screen.name()
         logger.info("[DEVICE-MGR] Target screen updated to '%s'", name)
         self.target_screen_changed.emit(name)
+        self.screens_changed.emit()
 
     # ── Output Mode (single screen vs spanned surface) ────────────────
 
@@ -685,68 +722,112 @@ class DeviceManager(QObject):
             hide()
 
     def _apply_output_mode(self) -> bool:
-        """Push the current mode to the registered output window(s)."""
+        """Push the current mode to the registered output window(s).
+
+        Guarded against re-entrancy because ``configure_screen()`` may pump OS
+        display events on Windows/X11: if a monitor hot-plug arrives mid-apply,
+        it is deferred and executed cleanly right after the outer call finishes.
+        """
         window = self._output_window
         if window is None:
             return True
 
-        if self._output_mode == OutputMode.DUAL.value:
-            screens = self.get_dual_screens()
-            secondary = self._secondary_output_window
-            if len(screens) < 2 or secondary is None:
-                self._fallback_to_single("Doppia uscita non disponibile")
-                return False
-            try:
-                window.configure_screen(screens[0], is_external=True)
-                secondary.configure_screen(screens[1], is_external=True)
-            except Exception as exc:  # noqa: BLE001 - fallback automatico a singola uscita
-                logger.error("[DEVICE-MGR] Errore configurazione doppia uscita: %s", exc)
-                self._fallback_to_single("Configurazione doppia uscita fallita")
-                return False
-            self._target_screen = screens[0]
-            logger.info(
-                "[DEVICE-MGR] Doppia uscita indipendente: A=%s | B=%s",
-                screens[0].name(), screens[1].name(),
-            )
+        if self._applying_output_mode:
+            self._screens_recheck_pending = True
+            self._output_apply_gen += 1
             return True
 
-        # Leaving dual mode: hide the second projector window so it cannot
-        # keep showing stale frames.
-        self._hide_secondary_output()
-
-        if self._output_mode == OutputMode.SPAN.value:
-            enter = getattr(window, "enter_span_mode", None)
-            try:
-                ok_span = enter is not None and bool(enter(self.get_external_screens()))
-            except (RuntimeError, OSError, TypeError, ValueError) as exc:
-                logger.error("[DEVICE-MGR] Errore configurazione span: %s", exc)
-                ok_span = False
-            if not ok_span:
-                # Fall back to a single output rather than leaving the projector black.
-                self._fallback_to_single("Span non applicabile")
-                return False
-            return True
-
-        target = self._target_screen
-        if not self._is_valid_screen(target):
-            return True
-        primary = QGuiApplication.primaryScreen()
-        is_external = target != primary
-        spanning = bool(getattr(window, "is_spanning", lambda: False)())
+        self._applying_output_mode = True
+        self._output_apply_gen += 1
+        apply_gen = self._output_apply_gen
+        fallback_reason: str | None = None
+        ok = True
         try:
-            if spanning:
-                # set_target_screen() is a no-op on the same screen; force a fresh
-                # configuration so the window leaves the spanned geometry.
-                window.configure_screen(target, is_external=is_external)
-            elif hasattr(window, "set_target_screen"):
-                window.set_target_screen(target)
-        except (RuntimeError, OSError, TypeError, ValueError) as exc:
-            logger.error("[DEVICE-MGR] Errore configurazione uscita singola: %s", exc)
-            return False
-        return True
+            if self._output_mode == OutputMode.DUAL.value:
+                screens = self.get_dual_screens()
+                secondary = self._secondary_output_window
+                if len(screens) < 2 or secondary is None:
+                    fallback_reason = "Doppia uscita non disponibile"
+                    ok = False
+                else:
+                    try:
+                        window.configure_screen(screens[0], is_external=True)
+                        # A display hot-plug may have arrived while window A was
+                        # mapping: abort configuring B if the mode or screen B
+                        # changed in the meantime.
+                        if (
+                            self._output_apply_gen != apply_gen
+                            or self._screens_recheck_pending
+                            or self._output_mode != OutputMode.DUAL.value
+                            or not self._is_valid_screen(screens[1])
+                        ):
+                            logger.info(
+                                "[DEVICE-MGR] Display state changed mid-dual apply; deferring recheck"
+                            )
+                            self._screens_recheck_pending = True
+                            ok = False
+                        else:
+                            secondary.configure_screen(screens[1], is_external=True)
+                    except Exception as exc:  # noqa: BLE001 - fallback automatico a singola uscita
+                        logger.error("[DEVICE-MGR] Errore configurazione doppia uscita: %s", exc)
+                        fallback_reason = "Configurazione doppia uscita fallita"
+                        ok = False
+                    else:
+                        if ok:
+                            self._target_screen = screens[0]
+                            logger.info(
+                                "[DEVICE-MGR] Doppia uscita indipendente: A=%s | B=%s",
+                                screens[0].name(), screens[1].name(),
+                            )
+            else:
+                # Leaving dual mode: hide the second projector window so it cannot
+                # keep showing stale frames.
+                self._hide_secondary_output()
+
+                if self._output_mode == OutputMode.SPAN.value:
+                    enter = getattr(window, "enter_span_mode", None)
+                    try:
+                        ok_span = enter is not None and bool(enter(self.get_external_screens()))
+                    except (RuntimeError, OSError, TypeError, ValueError) as exc:
+                        logger.error("[DEVICE-MGR] Errore configurazione span: %s", exc)
+                        ok_span = False
+                    if not ok_span:
+                        # Fall back to a single output rather than leaving the projector black.
+                        fallback_reason = "Span non applicabile"
+                        ok = False
+                else:
+                    target = self._target_screen
+                    if self._is_valid_screen(target):
+                        primary = QGuiApplication.primaryScreen()
+                        is_external = target != primary
+                        spanning = bool(getattr(window, "is_spanning", lambda: False)())
+                        try:
+                            if spanning:
+                                # set_target_screen() is a no-op on the same screen; force a fresh
+                                # configuration so the window leaves the spanned geometry.
+                                window.configure_screen(target, is_external=is_external)
+                            elif hasattr(window, "set_target_screen"):
+                                window.set_target_screen(target)
+                        except (RuntimeError, OSError, TypeError, ValueError) as exc:
+                            logger.error("[DEVICE-MGR] Errore configurazione uscita singola: %s", exc)
+                            ok = False
+        finally:
+            self._applying_output_mode = False
+
+        if fallback_reason is not None:
+            self._fallback_to_single(fallback_reason)
+        if self._screens_recheck_pending:
+            self._screens_recheck_pending = False
+            self._on_screens_changed()
+        return ok
 
     def _on_screens_changed(self, *_args: Any) -> None:
-        """Handle monitor plug/unplug events."""
+        """Handle monitor plug/unplug events safely (deferred if mid-apply)."""
+        if self._applying_output_mode:
+            self._screens_recheck_pending = True
+            self._output_apply_gen += 1
+            logger.info("[DEVICE-MGR] Display change deferred until active output apply completes")
+            return
         screens = self.get_available_screens()
         logger.info("[DEVICE-MGR] Display configuration changed (%d screens connected)", len(screens))
         # Re-detect which screens are projectors before applying anything: an
@@ -760,10 +841,7 @@ class DeviceManager(QObject):
                 self._apply_output_mode()
         elif self._output_mode == OutputMode.SPAN.value:
             if not self.is_span_available():
-                logger.warning("[DEVICE-MGR] Span perso: nessuno schermo esterno, torno a singolo")
-                self._output_mode = OutputMode.SINGLE.value
-                self._apply_output_mode()
-                self.output_mode_changed.emit(self._output_mode)
+                self._fallback_to_single("Span perso: nessuno schermo esterno")
             else:
                 self._apply_output_mode()
         elif self._output_mode == OutputMode.SINGLE.value:

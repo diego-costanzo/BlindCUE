@@ -322,40 +322,31 @@ def build_stylesheet(theme: ThemeDefinition | str | None = None) -> str:
         border-color: {t.border_subtle};
         color: {t.text_muted};
     }}
-    QSpinBox::up-button, QDoubleSpinBox::up-button {{
+    QSpinBox::up-button, QDoubleSpinBox::up-button,
+    QSpinBox::down-button, QDoubleSpinBox::down-button {{
         subcontrol-origin: border;
-        subcontrol-position: top right;
-        top: 1px;
         right: 1px;
         width: 21px;
         height: 12px;
         background-color: {t.panel_elevated};
         border-left: {t.border_width} solid {t.border};
         border-bottom: {t.border_width} solid {t.border};
+    }}
+    QSpinBox::up-button, QDoubleSpinBox::up-button {{
+        subcontrol-position: top right;
+        top: 1px;
         border-top-right-radius: 4px;
     }}
-    QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover {{
-        background-color: {t.button_hover_bg};
-        border-left-color: {t.accent};
-    }}
-    QSpinBox::up-button:pressed, QDoubleSpinBox::up-button:pressed {{
-        background-color: {t.input_bg};
-    }}
     QSpinBox::down-button, QDoubleSpinBox::down-button {{
-        subcontrol-origin: border;
         subcontrol-position: bottom right;
         bottom: 1px;
-        right: 1px;
-        width: 21px;
-        height: 12px;
-        background-color: {t.panel_elevated};
-        border-left: {t.border_width} solid {t.border};
-        border-bottom-right-radius: 4px;
     }}
+    QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
     QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{
         background-color: {t.button_hover_bg};
         border-left-color: {t.accent};
     }}
+    QSpinBox::up-button:pressed, QDoubleSpinBox::up-button:pressed,
     QSpinBox::down-button:pressed, QDoubleSpinBox::down-button:pressed {{
         background-color: {t.input_bg};
     }}

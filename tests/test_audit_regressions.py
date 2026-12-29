@@ -1082,3 +1082,183 @@ def test_v2_1_help_dialog_handles_deleted_parent_and_language_change(qapp, monke
     recreated.deleteLater()
     help_dialog._dialog = None
     QCoreApplication.processEvents()
+
+
+# ── Audit V3-08: MainWindow mixin state coherence, C-03, C-09, Undo & LIVE guards
+
+
+def test_v3_08_inspector_metadata_edit_does_not_emit_live_audio_signals(qapp, tmp_path):
+    """[C-09] Editing name/notes/delays must not fire live_volume_changed or live_automation_updated."""
+    win, out = _make_window(qapp, tmp_path)
+    try:
+        wav = tmp_path / "song.wav"
+        wav.write_bytes(b"RIFF\x00\x00\x00\x00WAVE")
+        win._add_cue_from_file(str(wav), MediaType.AUDIO)
+        win._cue_list.setCurrentRow(0)
+
+        vol_events: list[int] = []
+        auto_events: list[Cue] = []
+        win.live_volume_changed.connect(vol_events.append)
+        win.live_automation_updated.connect(auto_events.append)
+
+        # Metadata-only edits (name, notes, pre_delay) must stay silent on live audio signals
+        win._inspector.edit_cue_name.setText("Nuovo Titolo")
+        win._inspector.edit_cue_notes.setText("Nota regia")
+        win._inspector.spin_pre_delay.setValue(1.5)
+        win._apply_inspector_to_cue()
+        assert win._cues[0].name == "Nuovo Titolo"
+        assert win._cues[0].notes == "Nota regia"
+        assert win._cues[0].pre_delay == pytest.approx(1.5)
+        assert vol_events == []
+        assert auto_events == []
+
+        # Fade edit emits automation update only (not live_volume_changed)
+        win._inspector.spin_fade_in.setValue(2.0)
+        win._apply_inspector_to_cue()
+        assert vol_events == []
+        assert len(auto_events) == 1
+
+        # Volume edit emits both live_volume_changed and live_automation_updated
+        win._inspector.slider_volume.setValue(65)
+        win._apply_inspector_to_cue()
+        assert vol_events == [65]
+        assert len(auto_events) == 2
+    finally:
+        _cleanup_window(win, out)
+
+
+def test_v3_08_undo_removing_live_cue_clears_layer_and_demotes_idle_group(qapp, tmp_path):
+    """Undoing the addition of a LIVE cue must stop its runtime layer and demote an idle parent group."""
+    win, out = _make_window(qapp, tmp_path)
+    try:
+        f1 = _make_png(tmp_path / "base.png")
+        f2 = _make_png(tmp_path / "added.png")
+        win._add_cue_from_file(str(f1), MediaType.IMAGE)
+        win._cue_list.setCurrentRow(0)
+        win._on_add_group()  # wraps base.png in a group at row 0
+
+        # Add a second image inside the group, then mark group & added cue LIVE
+        win._cue_list.setCurrentRow(1)
+        win._add_cue_from_file(str(f2), MediaType.IMAGE)
+        grp = win._cues[0]
+        added = win._cues[-1]
+        grp.status = CueStatus.LIVE
+        added.status = CueStatus.LIVE
+        added.layer = 2
+        win._live_resume_id = added.cue_id
+
+        cleared_layers: list[int] = []
+        win.layer_clear_requested.connect(cleared_layers.append)
+
+        win._on_undo()
+
+        assert added.cue_id not in {c.cue_id for c in win._cues}
+        assert cleared_layers == [2]
+        assert win._cues[0].status == CueStatus.LOADED
+        assert win._live_resume_id is None
+    finally:
+        _cleanup_window(win, out)
+
+
+def test_v3_08_undo_emits_automation_update_for_unselected_live_cue(qapp, tmp_path):
+    """Undo restoring a LIVE cue that is not currently selected must still push automation to its player."""
+    win, out = _make_window(qapp, tmp_path)
+    try:
+        f1 = tmp_path / "a.wav"
+        f2 = tmp_path / "b.wav"
+        f1.write_bytes(b"RIFF\x00\x00\x00\x00WAVE")
+        f2.write_bytes(b"RIFF\x00\x00\x00\x00WAVE")
+        win._add_cue_from_file(str(f1), MediaType.AUDIO)
+        win._add_cue_from_file(str(f2), MediaType.AUDIO)
+
+        # Edit fade_in on cue 0 and commit undo point
+        win._cue_list.setCurrentRow(0)
+        win._cues[0].fade_in = 3.0
+        win._commit_undo_point()
+
+        # Select cue 1 while cue 0 is LIVE
+        win._cues[0].status = CueStatus.LIVE
+        win._cue_list.setCurrentRow(1)
+
+        auto_ids: list[int] = []
+        win.live_automation_updated.connect(lambda c: auto_ids.append(c.cue_id))
+
+        win._on_undo()
+
+        assert win._cues[0].fade_in == pytest.approx(0.0)
+        assert win._cues[0].cue_id in auto_ids
+    finally:
+        _cleanup_window(win, out)
+
+
+def test_v3_08_live_mode_blocks_destructive_actions_and_flushes_pending_undo(qapp, tmp_path):
+    """Entering LIVE flushes debounced Undo, disables destructive menu actions, and blocks show mutations."""
+    from models.cue import ACTION_NOTE
+
+    win, out = _make_window(qapp, tmp_path)
+    try:
+        f1 = _make_png(tmp_path / "show.png")
+        f2 = _make_png(tmp_path / "extra.png")
+        win._add_cue_from_file(str(f1), MediaType.IMAGE)
+        win._cue_list.setCurrentRow(0)
+        win._is_modified = False
+
+        # Start a debounced edit, then enter LIVE mode before the timer fires
+        win._inspector.spin_fade_in.setValue(1.3)
+        win._on_inspector_value_changed()
+        assert win._undo.is_debounce_active()
+
+        win.set_live_mode(True)
+
+        assert not win._undo.is_debounce_active()
+        assert win._cues[0].fade_in == pytest.approx(1.3)
+        assert not win._act_new_show.isEnabled()
+        assert not win._act_open_show.isEnabled()
+        assert not win._recent_menu.isEnabled()
+        assert not win._act_undo.isEnabled()
+        assert not win._act_redo.isEnabled()
+
+        # Destructive / mutating slots must be no-ops in LIVE mode
+        win._on_new_show()
+        assert len(win._cues) == 1
+        win._on_add_action_cue(ACTION_NOTE)
+        assert len(win._cues) == 1
+        win._on_file_dropped(str(f2))
+        assert len(win._cues) == 1
+        win._on_waveform_fade_in_changed(4.0)
+        assert win._cues[0].fade_in == pytest.approx(1.3)
+
+        # Exiting LIVE re-enables editing actions and preserves the flushed undo step
+        win.set_live_mode(False)
+        assert win._act_new_show.isEnabled()
+        assert win._act_open_show.isEnabled()
+        assert win._act_undo.isEnabled()
+    finally:
+        _cleanup_window(win, out)
+
+
+def test_v3_08_remove_child_syncs_current_index_and_loudness_commits_undo(qapp, tmp_path):
+    """[C-03] Extracting a child syncs _current_index; toggling loudness normalization commits an Undo step."""
+    win, out = _make_window(qapp, tmp_path)
+    try:
+        f1 = tmp_path / "track.wav"
+        f1.write_bytes(b"RIFF\x00\x00\x00\x00WAVE")
+        win._add_cue_from_file(str(f1), MediaType.AUDIO)
+        win._cue_list.setCurrentRow(0)
+        win._on_add_group()
+
+        child = win._cues[1]
+        child.loudness_lufs = -18.0  # avoid launching background ffmpeg scan
+        win._on_remove_child_from_group(child.cue_id)
+        expected_row = win._cues.index(child)
+        assert win._current_index == expected_row
+        assert win._cue_list.currentRow() == expected_row
+
+        # Toggle normalize_audio and verify Undo reverts it cleanly
+        win._on_normalize_cue_toggled(True)
+        assert child.normalize_audio is True
+        win._on_undo()
+        restored_child = next(c for c in win._cues if c.cue_id == child.cue_id)
+        assert restored_child.normalize_audio is False
+    finally:
+        _cleanup_window(win, out)

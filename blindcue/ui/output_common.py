@@ -16,7 +16,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import shiboken6
+from i18n import tr
 from models.surface import (
     DEFAULT_SURFACE_ID,
     MaskType,
@@ -362,18 +364,23 @@ def build_surface_mask_image(
     feather = max(0, round(safe_finite_float(surf.mask_feather, 0.0, lo=0.0)))
 
     mtime_ns = 0
+    file_size = 0
     img_path_str = ""
     if surf.mask_type == MaskType.IMAGE.value and surf.mask_image_path:
         img_path_str = str(surf.mask_image_path)
         try:
-            mtime_ns = Path(img_path_str).stat().st_mtime_ns
+            st = Path(img_path_str).stat()
+            mtime_ns = st.st_mtime_ns
+            file_size = st.st_size
         except OSError:
             mtime_ns = 0
+            file_size = 0
 
     cache_key: tuple[Any, ...] = (
         surf.mask_type,
         img_path_str,
         mtime_ns,
+        file_size,
         bool(surf.mask_invert),
         feather,
         round(safe_finite_float(surf.hole_x, 0.25), 4),
@@ -391,7 +398,7 @@ def build_surface_mask_image(
         return cached
 
     if surf.mask_type == MaskType.IMAGE.value and img_path_str and os.path.isfile(img_path_str):
-        raw = QImage(img_path_str)
+        raw = load_scaled_qimage(img_path_str, max(iw, ih, 1024))
         if not raw.isNull():
             img = raw.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied).scaled(
                 iw,
@@ -400,7 +407,14 @@ def build_surface_mask_image(
                 Qt.TransformationMode.SmoothTransformation,
             )
             if surf.mask_invert:
-                img.invertPixels(QImage.InvertMode.InvertRgba)
+                # Invert alpha only and emit a valid white premultiplied veil (RGB == A);
+                # invertPixels(InvertRgba) breaks R <= A on colored/semi-transparent PNG masks.
+                words = np.frombuffer(img.constBits(), dtype=np.uint32, count=iw * ih)
+                inv_a = 255 - ((words >> 24) & 0xFF)
+                veil = (inv_a << 24) | (inv_a << 16) | (inv_a << 8) | inv_a
+                img = QImage(
+                    veil.tobytes(), iw, ih, iw * 4, QImage.Format.Format_ARGB32_Premultiplied
+                ).copy()
             if feather > 0:
                 img = blur_alpha_mask(img, feather)
         else:
@@ -582,7 +596,7 @@ def draw_calibration_overlay(
             font_seam = QFont("sans-serif", 9)
             font_seam.setBold(True)
             painter.setFont(font_seam)
-            painter.drawText(seam_badge, Qt.AlignmentFlag.AlignCenter, "GIUNZIONE 50% (DUAL)")
+            painter.drawText(seam_badge, Qt.AlignmentFlag.AlignCenter, tr("GIUNZIONE 50% (DUAL)"))
 
     # 3. Draw surfaces and masks
     corner_names = ["C1 · TL", "C2 · TR", "C3 · BR", "C4 · BL"]
@@ -746,9 +760,9 @@ def draw_calibration_overlay(
             # Surface name badge
             mask_tag = ""
             if s.mask_type == MaskType.ELLIPSE.value:
-                mask_tag = " · ⭕ Ellisse"
+                mask_tag = tr(" · ⭕ Ellisse")
             elif s.mask_type == MaskType.HOLE.value:
-                mask_tag = " · 🔲 Buco"
+                mask_tag = tr(" · 🔲 Buco")
             elif s.mask_type == MaskType.IMAGE.value:
                 mask_tag = " · 🖼 PNG"
             badge_text = f"{s.name}{mask_tag} [{sw_px}×{sh_px} px]"
@@ -777,7 +791,7 @@ def draw_calibration_overlay(
         painter.drawText(
             banner_rect,
             Qt.AlignmentFlag.AlignCenter,
-            "📐 CALIBRAZIONE SUPERFICI LIVE · Premi F7 per Chiudere",
+            tr("📐 CALIBRAZIONE SUPERFICI LIVE · Premi F7 per Chiudere"),
         )
 
 

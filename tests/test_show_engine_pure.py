@@ -406,3 +406,53 @@ def test_live_runtime_state_and_clocks_selective_clear():
     clocks.clear_waiting(1)
     t_after = clocks.cue_time(10)
     assert t_after is not None and t_after.phase == "" and t_after.remaining == 25.0
+
+
+def test_clear_layer_skips_group_container_and_demote_idle_live_groups_C07():
+    """C-07: clear_layer must never demote a GROUP just because group.layer matches the cleared layer."""
+    grp = _cue(100, "Scene", media_type=MediaType.GROUP, layer=1, group_mode=GroupMode.SIMULTANEOUS)
+    c_l1 = _cue(101, "L1", layer=1, parent_id=100)
+    c_l2 = _cue(102, "L2", layer=2, parent_id=100)
+    empty_grp = _cue(103, "Empty", media_type=MediaType.GROUP, layer=1)
+    for c in (grp, c_l1, c_l2, empty_grp):
+        c.status = CueStatus.LIVE
+    cues = [grp, c_l1, c_l2, empty_grp]
+
+    # Stopping Layer 1 demotes only c_l1; grp stays LIVE because c_l2 is still LIVE.
+    ShowEngine.clear_layer(cues, layer=1, output_target="A", dual_active=True)
+    assert c_l1.status == CueStatus.LOADED
+    assert c_l2.status == CueStatus.LIVE
+    assert grp.status == CueStatus.LIVE
+    assert empty_grp.status == CueStatus.LIVE
+
+    ShowEngine.demote_idle_live_groups(cues)
+    assert grp.status == CueStatus.LIVE
+
+    # If c_l2 stops but c_l1 is still waiting in PRE (active_phase_ids), grp still stays LIVE.
+    ShowEngine.clear_layer(cues, layer=2, output_target="A", dual_active=True)
+    assert c_l2.status == CueStatus.LOADED
+    ShowEngine.demote_idle_live_groups(cues, active_phase_ids={101})
+    assert grp.status == CueStatus.LIVE
+
+    # Once all descendants are idle, grp demotes to LOADED while empty_grp stays LIVE.
+    ShowEngine.demote_idle_live_groups(cues)
+    assert grp.status == CueStatus.LOADED
+    assert empty_grp.status == CueStatus.LIVE
+
+
+def test_follows_on_its_own_matches_auto_follow_on_released_loop_with_auto_follow_child():
+    """Released Loop Scena wins over the last child's AUTO_FOLLOW flag in both helpers."""
+    grp = _cue(200, "Loop", media_type=MediaType.GROUP, group_mode=GroupMode.LOOP)
+    k1 = _cue(201, "K1", parent_id=200, follow=FollowMode.AUTO_FOLLOW)
+    k2 = _cue(202, "K2", parent_id=200, follow=FollowMode.AUTO_FOLLOW)
+    after = _cue(203, "After")
+    cues = [grp, k1, k2, after]
+
+    assert ShowEngine.follows_on_its_own(cues, k2, released_groups=set()) is True
+    assert ShowEngine.auto_follow_target(cues, k2, released_groups=set()) == 1
+
+    # Once released, k1 still advances to k2, but k2 must stop (no follow, no wrap).
+    assert ShowEngine.follows_on_its_own(cues, k1, released_groups={200}) is True
+    assert ShowEngine.auto_follow_target(cues, k1, released_groups={200}) == 2
+    assert ShowEngine.follows_on_its_own(cues, k2, released_groups={200}) is False
+    assert ShowEngine.auto_follow_target(cues, k2, released_groups={200}) == -1

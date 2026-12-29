@@ -294,6 +294,7 @@ class ShowRuntimeGuard:
 
     _active: bool = False
     _original_thresholds: tuple[int, int, int] = (2000, 10, 10)
+    _saved_pool_max_threads: int | None = None
     _analysis_pool: QThreadPool | None = None
 
     @classmethod
@@ -312,6 +313,11 @@ class ShowRuntimeGuard:
         logger.debug("[RUNTIME-GUARD] Entering LIVE mode with profile '%s'", profile)
         try:
             cls._original_thresholds = gc.get_threshold()
+            pool = cls.analysis_pool()
+            cls._saved_pool_max_threads = pool.maxThreadCount()
+            # Keep at most 1 background analysis worker while LIVE so heavy
+            # ffmpeg scans never starve playback threads or the compositor.
+            pool.setMaxThreadCount(1)
             gc.collect(2)
             gc.set_threshold(50000, 50, 50)
             cls._active = True
@@ -327,6 +333,9 @@ class ShowRuntimeGuard:
         try:
             gc.set_threshold(*cls._original_thresholds)
             gc.collect()
+            if cls._saved_pool_max_threads is not None:
+                cls.analysis_pool().setMaxThreadCount(max(1, cls._saved_pool_max_threads))
+                cls._saved_pool_max_threads = None
             cls._active = False
             logger.info("[RUNTIME-GUARD] Live Show Guard RESTORED to standard GC: %s", cls._original_thresholds)
         except Exception as exc:  # noqa: BLE001 - guard runtime non fatale
@@ -336,7 +345,12 @@ class ShowRuntimeGuard:
     def configure_thread_pool(cls, profile: str) -> None:
         """Cap BlindCue's background pool according to the hardware profile."""
         workers = worker_thread_limit(profile)
-        cls.analysis_pool().setMaxThreadCount(workers)
+        if cls._active:
+            # Preserve the LIVE-mode single-worker throttle until exit.
+            cls._saved_pool_max_threads = workers
+            cls.analysis_pool().setMaxThreadCount(1)
+        else:
+            cls.analysis_pool().setMaxThreadCount(workers)
         QThreadPool.globalInstance().setMaxThreadCount(QThread.idealThreadCount())
         logger.info(
             "[RUNTIME-GUARD] Analysis pool set to %d worker(s) (%s mode, %d cores detected)",

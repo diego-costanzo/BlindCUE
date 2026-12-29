@@ -65,22 +65,31 @@ class TextPreviewCanvas(QWidget):
         )
         self._image: QImage | None = None
         self._dragging = False
-        self._last_pt: QPointF | None = None
         self._pos_x: float = 0.5
         self._pos_y: float = 0.82
         self._free_pos: bool = False
 
+    @staticmethod
+    def _opt_finite(val: float | None) -> float | None:
+        if val is None:
+            return None
+        try:
+            num = float(val)
+        except (TypeError, ValueError):
+            return None
+        return num if math.isfinite(num) else None
+
     def set_preview(self, img: QImage, *, pos_x: float | None, pos_y: float | None, position: str, align: str) -> None:
         self._image = img
-        px_ok = pos_x is not None and math.isfinite(float(pos_x))
-        py_ok = pos_y is not None and math.isfinite(float(pos_y))
-        self._free_pos = px_ok or py_ok
-        if px_ok and pos_x is not None:
-            self._pos_x = max(0.03, min(0.97, float(pos_x)))
+        px_val = self._opt_finite(pos_x)
+        py_val = self._opt_finite(pos_y)
+        self._free_pos = px_val is not None or py_val is not None
+        if px_val is not None:
+            self._pos_x = max(0.03, min(0.97, px_val))
         else:
             self._pos_x = 0.18 if align == "left" else (0.82 if align == "right" else 0.5)
-        if py_ok and pos_y is not None:
-            self._pos_y = max(0.03, min(0.97, float(pos_y)))
+        if py_val is not None:
+            self._pos_y = max(0.03, min(0.97, py_val))
         else:
             self._pos_y = 0.16 if position == "top" else (0.5 if position == "center" else 0.84)
         self.update()
@@ -105,7 +114,6 @@ class TextPreviewCanvas(QWidget):
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             self._dragging = True
-            self._last_pt = event.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             nx, ny = self._norm_from_point(event.position())
             self._pos_x, self._pos_y = nx, ny
@@ -128,7 +136,6 @@ class TextPreviewCanvas(QWidget):
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if self._dragging and event.button() == Qt.MouseButton.LeftButton:
             self._dragging = False
-            self._last_pt = None
             self.setCursor(Qt.CursorShape.OpenHandCursor)
             event.accept()
             return

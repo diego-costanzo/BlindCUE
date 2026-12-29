@@ -522,6 +522,9 @@ class _TransportMixin:
         phases = self._live_phase_tags or {}
         played_ids = self._played_ids
         panel._updating_table = True
+        prev_updates = table.updatesEnabled()
+        table.setUpdatesEnabled(False)
+        table.blockSignals(True)
         try:
             for r in rows:
                 if not (0 <= r < total):
@@ -546,12 +549,18 @@ class _TransportMixin:
                     it = table.item(r, c_idx)
                     if it is None:
                         return False
-                    it.setData(ROLE_IS_LIVE, is_live)
-                    it.setData(ROLE_IS_STANDBY, is_standby)
-                    it.setData(ROLE_PHASE_TXT, phase_txt)
-                    it.setData(ROLE_STATUS_TXT, status_txt)
-                    it.setData(ROLE_STATUS_CLR, status_clr)
-                    it.setData(ROLE_PLAYED, is_played)
+                    if it.data(ROLE_IS_LIVE) != is_live:
+                        it.setData(ROLE_IS_LIVE, is_live)
+                    if it.data(ROLE_IS_STANDBY) != is_standby:
+                        it.setData(ROLE_IS_STANDBY, is_standby)
+                    if it.data(ROLE_PHASE_TXT) != phase_txt:
+                        it.setData(ROLE_PHASE_TXT, phase_txt)
+                    if it.data(ROLE_STATUS_TXT) != status_txt:
+                        it.setData(ROLE_STATUS_TXT, status_txt)
+                    if it.data(ROLE_STATUS_CLR) != status_clr:
+                        it.setData(ROLE_STATUS_CLR, status_clr)
+                    if it.data(ROLE_PLAYED) != is_played:
+                        it.setData(ROLE_PLAYED, is_played)
                     if c_idx == 4:
                         panel._apply_live_time(it, panel._live_times.get(cue.cue_id))
                     elif c_idx == 5 and it.text() != status_txt:
@@ -623,6 +632,8 @@ class _TransportMixin:
             )
             panel.btn_break_loop.setVisible(has_live_inf_sec)
         finally:
+            table.blockSignals(False)
+            table.setUpdatesEnabled(prev_updates)
             panel._updating_table = False
         self._live_fast_standby_row = standby_row
         return True
@@ -636,18 +647,18 @@ class _TransportMixin:
         if sel is not None and sel.status == CueStatus.LIVE:
             self.set_live_section_index(sel.cue_id, -1)
         self._live_phase_tags.clear()
+        self._released_groups.clear()
         self._output.show_fallback()
         if getattr(self, "_output_b", None) is not None:
             self._output_b.show_fallback()
         ShowEngine.demote_all_live(self._cues)
+        self._live_fast_standby_row = None
         self._refresh_cue_list()
         for sp in self._for_each_status_panel():
             sp.reset_all_layers()
         self._clear_all_live_clocks()
         self.set_global_paused(False, silent=True)
         self.blackout_requested.emit()
-        self._live_fast_standby_row = None
-        self._sync_live_view()
         self._status_label.setText("BLACKOUT — Output ripristinato a Layer 0 (Tappo)")
         logger.info("[BLACKOUT] Activated")
 
@@ -692,8 +703,8 @@ class _TransportMixin:
         if sel is not None and sel.status == CueStatus.LIVE:
             self.set_live_section_index(sel.cue_id, -1)
         self._live_phase_tags.clear()
+        self._released_groups.clear()
         ShowEngine.demote_all_live(self._cues)
-        self._refresh_cue_list()
         for sp in self._for_each_status_panel():
             sp.reset_all_layers()
         self._clear_all_live_clocks()
@@ -701,7 +712,7 @@ class _TransportMixin:
         self.fade_all_requested.emit(seconds)
         self._standby_on_first_stopped(first_stopped)
         self._live_fast_standby_row = None
-        self._sync_live_view()
+        self._refresh_cue_list()
         self._status_label.setText(f"Dissolvenza totale in {seconds:.1f} s")
         logger.info("[FADE ALL] %.2fs", seconds)
 
@@ -714,8 +725,8 @@ class _TransportMixin:
         if sel is not None and sel.status == CueStatus.LIVE:
             self.set_live_section_index(sel.cue_id, -1)
         self._live_phase_tags.clear()
+        self._released_groups.clear()
         ShowEngine.demote_all_live(self._cues)
-        self._refresh_cue_list()
         for sp in self._for_each_status_panel():
             sp.reset_all_layers()
         self._clear_all_live_clocks()
@@ -726,6 +737,6 @@ class _TransportMixin:
             self._output_b.panic_blackout()
         self._standby_on_first_stopped(first_stopped)
         self._live_fast_standby_row = None
-        self._sync_live_view()
+        self._refresh_cue_list()
         self._status_label.setText("🚨 PANIC (0ms) — STOP TOTALE ESEGUITO")
         logger.warning("[PANIC] Executed hard stop all layers")

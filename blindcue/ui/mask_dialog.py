@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 
+from i18n import tr
 from models.cue import (
     MASK_MAX_FEATHER,
     MASK_MAX_POINTS,
@@ -44,7 +45,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ui.layout_math import feathered_mask_image, polygon_path_from_normalized
+from ui.layout_math import (
+    PREVIEW_IMAGE_MAX_EDGE,
+    feathered_mask_image,
+    load_scaled_qimage,
+    polygon_path_from_normalized,
+)
 
 # Hit radius for grabbing an existing vertex, in widget pixels.
 _HANDLE_RADIUS = 9.0
@@ -112,6 +118,7 @@ class _MaskCanvas(QWidget):
         self._pan_anchor: tuple[QPointF, QPointF] | None = None
         # Soft edge, normalised to the frame's longest side (0 = hard cut).
         self._feather = 0.0
+        self._dim_overlay_cache: tuple[tuple, QImage] | None = None
         self.setMinimumSize(480, 270)
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.CrossCursor)
@@ -334,7 +341,7 @@ class _MaskCanvas(QWidget):
             if rect.isEmpty():
                 painter.setPen(QColor("#f87171"))
                 painter.drawText(
-                    self.rect(), Qt.AlignmentFlag.AlignCenter, "Immagine non disponibile"
+                    self.rect(), Qt.AlignmentFlag.AlignCenter, tr("Immagine non disponibile")
                 )
                 return
 
@@ -357,18 +364,30 @@ class _MaskCanvas(QWidget):
                     # Dim only what the mask cuts away. The compositing must
                     # happen on a scratch image: a DestinationOut drawn straight
                     # on the widget erases the picture under the selection.
-                    overlay = QImage(
-                        mask.size(), QImage.Format.Format_ARGB32_Premultiplied
+                    # Cache the overlay so mouse hover/move never reallocates it.
+                    dim_key = (
+                        tuple((round(p[0], 4), round(p[1], 4)) for p in self._points if len(p) >= 2),
+                        mask.width(),
+                        mask.height(),
+                        round(feather_px, 2),
                     )
-                    overlay.fill(QColor(0, 0, 0, 150))
-                    dim = QPainter(overlay)
-                    try:
-                        dim.setCompositionMode(
-                            QPainter.CompositionMode.CompositionMode_DestinationOut
+                    cached_dim = self._dim_overlay_cache
+                    if cached_dim is not None and cached_dim[0] == dim_key:
+                        overlay = cached_dim[1]
+                    else:
+                        overlay = QImage(
+                            mask.size(), QImage.Format.Format_ARGB32_Premultiplied
                         )
-                        dim.drawImage(0, 0, mask)
-                    finally:
-                        dim.end()
+                        overlay.fill(QColor(0, 0, 0, 150))
+                        dim = QPainter(overlay)
+                        try:
+                            dim.setCompositionMode(
+                                QPainter.CompositionMode.CompositionMode_DestinationOut
+                            )
+                            dim.drawImage(0, 0, mask)
+                        finally:
+                            dim.end()
+                        self._dim_overlay_cache = (dim_key, overlay)
                     painter.drawImage(rect, overlay)
                     # Tint only the ramp band, i.e. where the fade actually
                     # happens: the inside of the mask keeps showing the real
@@ -469,7 +488,7 @@ class ImageMaskDialog(QDialog):
         self.setModal(True)
         self.resize(860, 560)
 
-        source = QImage(image_path)
+        source = load_scaled_qimage(image_path, PREVIEW_IMAGE_MAX_EDGE)
         pixmap = QPixmap.fromImage(source) if not source.isNull() else QPixmap()
         self._canvas = _MaskCanvas(_cropped_pixmap(pixmap, crop), points, self)
         self._canvas.set_feather(feather)

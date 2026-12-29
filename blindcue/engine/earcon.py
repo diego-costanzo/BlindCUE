@@ -12,6 +12,7 @@ import logging
 import math
 import struct
 import wave
+from functools import lru_cache
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QTemporaryFile, QUrl
@@ -20,6 +21,7 @@ from PySide6.QtMultimedia import QAudioDevice, QSoundEffect
 logger = logging.getLogger(__name__)
 
 
+@lru_cache(maxsize=8)
 def _generate_sine_wav(frequency_hz: float, duration_ms: float, volume: float = 0.28) -> bytes:
     """Generate a mono 44.1kHz 16-bit PCM WAV audio in memory with smooth cosine envelope."""
     sample_rate = 44100

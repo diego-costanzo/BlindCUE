@@ -100,6 +100,12 @@ class TextCueDialog(QDialog):
 
     def _accept_if_text(self) -> None:
         if self.editor.edit_text.toPlainText().strip():
+            self.editor._debounce.stop()
             self.accept()
         else:
             self.editor.edit_text.setFocus()
+
+    def done(self, result: int) -> None:
+        """Stop pending preview debounce when the dialog closes."""
+        self.editor._debounce.stop()
+        super().done(result)

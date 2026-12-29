@@ -10,7 +10,6 @@ Provides a single high-level interface to:
 
 from __future__ import annotations
 
-import io
 import logging
 import secrets
 import socket
@@ -25,6 +24,7 @@ from PySide6.QtGui import QPixmap
 
 from services.osc_server import OscServer
 from services.qr_generator import generate_qr_pixmap as native_qr_generate
+from services.qr_generator import generate_qr_svg
 from services.web_server import WebRemoteServer
 
 logger = logging.getLogger("blindcue.remote")
@@ -133,6 +133,13 @@ class RemoteManager(QObject):
         self._broadcast_timer = QTimer(self)
         self._broadcast_timer.setInterval(250)
         self._broadcast_timer.timeout.connect(self._on_broadcast_tick)
+        self._idle_tick_count: int = 0
+
+        # Coalescing timer for activity_updated (avoids flooding GUI on rapid OSC/HTTP bursts)
+        self._activity_timer = QTimer(self)
+        self._activity_timer.setSingleShot(True)
+        self._activity_timer.setInterval(150)
+        self._activity_timer.timeout.connect(self.activity_updated.emit)
 
     def _wire_bridges(self) -> None:
         # Wire Web Server bridge (Cross-thread QueuedConnection guarantees safe main-thread delivery)
@@ -147,6 +154,7 @@ class RemoteManager(QObject):
         wb.prev_cue_requested.connect(self.prev_cue_requested.emit, Qt.ConnectionType.QueuedConnection)
         wb.cue_go_requested.connect(self.cue_go_requested.emit, Qt.ConnectionType.QueuedConnection)
         wb.cue_select_requested.connect(self.cue_select_requested.emit, Qt.ConnectionType.QueuedConnection)
+        wb.activity_changed.connect(self._schedule_activity_update, Qt.ConnectionType.QueuedConnection)
 
         # Wire OSC Server bridge (Cross-thread QueuedConnection guarantees safe main-thread delivery)
         os_srv = self.osc_server
@@ -161,6 +169,14 @@ class RemoteManager(QObject):
         os_srv.cue_go_requested.connect(self.cue_go_requested.emit, Qt.ConnectionType.QueuedConnection)
         os_srv.cue_select_requested.connect(self.cue_select_requested.emit, Qt.ConnectionType.QueuedConnection)
         os_srv.volume_change_requested.connect(self.volume_change_requested.emit, Qt.ConnectionType.QueuedConnection)
+        os_srv.command_received.connect(self._on_osc_activity, Qt.ConnectionType.QueuedConnection)
+
+    def _schedule_activity_update(self) -> None:
+        if not self._activity_timer.isActive():
+            self._activity_timer.start()
+
+    def _on_osc_activity(self, _addr: str, _args: list[Any], _sender_ip: str) -> None:
+        self._schedule_activity_update()
 
     def set_state_provider(self, provider: Callable[[], dict[str, Any]]) -> None:
         """Register callback that provides full current show state snapshot."""
@@ -313,11 +329,51 @@ class RemoteManager(QObject):
         self.activity_updated.emit()
         return web_ok, osc_ok
 
+    def reconfigure_ports(
+        self,
+        web_port: int,
+        osc_port: int,
+        *,
+        web_enabled: bool | None = None,
+        osc_enabled: bool | None = None,
+    ) -> tuple[bool, bool]:
+        """Update Web/OSC ports and restart enabled listeners, returning ``(web_ok, osc_ok)``."""
+        self._web_port = int(web_port)
+        self._osc_port = int(osc_port)
+        if web_enabled is not None:
+            self._web_enabled = bool(web_enabled)
+        if osc_enabled is not None:
+            self._osc_enabled = bool(osc_enabled)
+
+        web_ok = True
+        if self._web_enabled:
+            web_ok = self.web_server.start(self._web_port)
+            if web_ok:
+                self._refresh_state_cache()
+                if not self._broadcast_timer.isActive():
+                    self._broadcast_timer.start()
+            else:
+                self._broadcast_timer.stop()
+        else:
+            self._broadcast_timer.stop()
+            self.web_server.stop()
+
+        osc_ok = True
+        if self._osc_enabled:
+            self.osc_server.set_security(self._osc_pin_required, self._pin, self._osc_allowed_ips)
+            osc_ok = self.osc_server.start(self._osc_port)
+        else:
+            self.osc_server.stop()
+
+        self.activity_updated.emit()
+        return web_ok, osc_ok
+
     def stop_all(self) -> None:
         """Stop both Web and OSC servers."""
         self._web_enabled = False
         self._osc_enabled = False
         self._broadcast_timer.stop()
+        self._activity_timer.stop()
         self.web_server.stop()
         self.osc_server.stop()
         self.activity_updated.emit()
@@ -356,30 +412,28 @@ class RemoteManager(QObject):
         if not self.is_web_active():
             self._broadcast_timer.stop()
             return
-        self._refresh_state_cache()
         if self.web_server.get_connected_clients_count() > 0:
+            self._idle_tick_count = 0
+            self._refresh_state_cache()
             self.web_server.broadcast_state(self._get_cached_state())
+        else:
+            # Avoid rebuilding a 300+ cue snapshot 4x/sec with no SSE client connected;
+            # refresh once per second so initial /api/status hits stay reasonably fresh.
+            self._idle_tick_count = (self._idle_tick_count + 1) % 4
+            if self._idle_tick_count == 0:
+                self._refresh_state_cache()
 
     def generate_qr_pixmap(self, url: str | None = None, size: int = 220) -> QPixmap | None:
         """Generate high-contrast QR code QPixmap for scanning with smartphones (100% cross-platform)."""
         target_url = url or self.get_qr_url()
 
-        # 1. Pure-Python QR generation (qrcode library SVG -> QPixmap)
+        # 1. Pure-Python QR generation (shared qr_generator SVG factory -> QPixmap)
         try:
-            import qrcode
-            import qrcode.image.svg
             from PySide6.QtCore import QByteArray
             from PySide6.QtGui import QPainter
             from PySide6.QtSvg import QSvgRenderer
 
-            qr = qrcode.QRCode(box_size=10, border=2)
-            qr.add_data(target_url)
-            qr.make(fit=True)
-
-            img_svg = qr.make_image(image_factory=qrcode.image.svg.SvgPathImage)
-            stream = io.BytesIO()
-            img_svg.save(stream)
-            svg_data = stream.getvalue()
+            svg_data = generate_qr_svg(target_url, quiet_zone=2)
 
             renderer = QSvgRenderer(QByteArray(svg_data))
             pixmap = QPixmap(size, size)

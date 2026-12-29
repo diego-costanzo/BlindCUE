@@ -74,6 +74,7 @@ class OscServer(QObject):
         self._allowed_ips: set[str] = set()
         self._authenticated_ips: set[str] = set()
         self._failed_auth: dict[str, tuple[int, float]] = {}  # ip -> (fails, lockout_until)
+        self._drain_scheduled: bool = False
 
     def set_security(self, pin_required: bool = False, pin: str = "4821", allowed_ips: list[str] | None = None) -> None:
         """Configure OSC authentication and optional IP whitelist."""
@@ -135,13 +136,19 @@ class OscServer(QObject):
 
     def stop(self) -> None:
         """Stop OSC UDP server and release the port."""
+        self._drain_scheduled = False
         if self._socket is not None:
+            sock = self._socket
+            self._socket = None
             try:
-                self._socket.close()
-                self._socket.deleteLater()
+                sock.readyRead.disconnect(self._on_ready_read)
+            except (RuntimeError, TypeError):
+                pass
+            try:
+                sock.close()
+                sock.deleteLater()
             except Exception:
                 logger.debug("[OSC] Error while closing UDP socket", exc_info=True)
-            self._socket = None
         self._is_running = False
         logger.info("[OSC] Server stopped")
 
@@ -153,14 +160,17 @@ class OscServer(QObject):
             logger.debug("[OSC] Error during destructor cleanup", exc_info=True)
 
     def _on_ready_read(self) -> None:
+        self._drain_scheduled = False
         if not self._socket:
             return
 
         processed = 0
         while self._socket is not None and self._socket.hasPendingDatagrams():
             if processed >= _MAX_DATAGRAMS_PER_TICK:
-                # Defer the backlog to the next event-loop turn to avoid GUI starvation
-                QTimer.singleShot(0, self._on_ready_read)
+                # Defer the backlog to the next event-loop turn (single timer) to avoid GUI starvation
+                if not self._drain_scheduled:
+                    self._drain_scheduled = True
+                    QTimer.singleShot(0, self._on_ready_read)
                 break
             processed += 1
             try:
@@ -314,8 +324,8 @@ class OscServer(QObject):
             self.prev_cue_requested.emit()
             return
 
-        # 6. Specific Cue GO: /cue/<id_or_number>/go or /cue/<id_or_number>/start
-        m_go = re.match(r"^/cue/([^/]+)/(?:go|start)$", addr)
+        # 6. Specific Cue GO: /cue/<id_or_number>/go or /start (optional /blindcue prefix)
+        m_go = re.match(r"^/(?:blindcue/)?cue/([^/]+)/(?:go|start)$", addr)
         if m_go:
             val = m_go.group(1)
             # Try convert to int if ASCII numeric and bounded
@@ -323,8 +333,8 @@ class OscServer(QObject):
             self.cue_go_requested.emit(target)
             return
 
-        # 7. Specific Cue Select: /cue/<id_or_number>/select
-        m_sel = re.match(r"^/cue/([^/]+)/select$", addr)
+        # 7. Specific Cue Select: /cue/<id_or_number>/select (optional /blindcue prefix)
+        m_sel = re.match(r"^/(?:blindcue/)?cue/([^/]+)/select$", addr)
         if m_sel:
             val = m_sel.group(1)
             target = int(val) if (val.isascii() and val.isdigit() and len(val) <= 9) else val

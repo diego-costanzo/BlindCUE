@@ -33,7 +33,9 @@ from models.surface import (
 )
 from PySide6.QtCore import (
     QCoreApplication,
+    QEventLoop,
     QPointF,
+    QRect,
     QRectF,
     QSizeF,
     Qt,
@@ -210,6 +212,8 @@ class OutputWindow(QWidget):
         self._span_screens: list[QScreen] = []
         self._simulated_on_top: bool = False
         self._director_window: Any | None = None
+        self._screen_config_gen: int = 0
+        self._pre_fullscreen_geo: QRect | None = None
 
         # Graphics scene & view for Layer 0 & Image Compositing
         self._scene = QGraphicsScene(self)
@@ -229,6 +233,7 @@ class OutputWindow(QWidget):
         self._logo_item: QGraphicsPixmapItem | None = None
         self._original_logo_pixmap: QPixmap | None = None
         self._layer0_pattern_cache: tuple[int, int, float, str, QPixmap] | None = None
+        self._layer0_custom_cache: tuple[int, int, float, str, QPixmap] | None = None
         self._layer0_path = fallback_image or str(_DEFAULT_LOGO)
         self._panic_black: bool = False
         self._build_layer0()
@@ -384,7 +389,9 @@ class OutputWindow(QWidget):
             logger.info("[OUTPUT] Layer 0 calibration pattern loaded (%dx%d)", w, h)
         elif Path(self._layer0_path).is_file():
             try:
-                pixmap = QPixmap(self._layer0_path)
+                cw, ch = self._canvas_size()
+                qimg = load_scaled_qimage(self._layer0_path, max(cw, ch, 2560))
+                pixmap = QPixmap.fromImage(qimg) if not qimg.isNull() else QPixmap()
                 if not pixmap.isNull():
                     self._original_logo_pixmap = pixmap
                     self._logo_item = self._scene.addPixmap(pixmap)
@@ -428,16 +435,23 @@ class OutputWindow(QWidget):
             self._logo_item.setPixmap(pat)
             self._logo_item.setPos(0, 0)
         elif self._logo_item is not None and self._original_logo_pixmap is not None:
-            scaled = self._original_logo_pixmap.scaled(
-                w, h,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+            custom_cache = self._layer0_custom_cache
+            if custom_cache and custom_cache[:4] == (w, h, dpr, self._layer0_path):
+                scaled = custom_cache[4]
+            else:
+                scaled = self._original_logo_pixmap.scaled(
+                    max(1, round(w * dpr)),
+                    max(1, round(h * dpr)),
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                scaled.setDevicePixelRatio(dpr)
+                self._layer0_custom_cache = (w, h, dpr, self._layer0_path, scaled)
+            lw = scaled.width() / dpr
+            lh = scaled.height() / dpr
             self._logo_item.setPixmap(scaled)
-            self._logo_item.setPos(
-                (w - scaled.width()) / 2,
-                (h - scaled.height()) / 2,
-            )
+            self._logo_item.setPos((w - lw) / 2.0, (h - lh) / 2.0)
 
         self._scene.setSceneRect(0, 0, w, h)
         self._view.fitInView(self._scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
@@ -448,6 +462,7 @@ class OutputWindow(QWidget):
         self._panic_black = False
         target_path = image_path or str(_DEFAULT_LOGO)
         self._layer0_pattern_cache = None
+        self._layer0_custom_cache = None
 
         if is_black_tappo_path(target_path):
             self._layer0_path = BLACK_TAPPO_TOKEN
@@ -480,7 +495,9 @@ class OutputWindow(QWidget):
             logger.warning("[OUTPUT] Target Layer 0 image not found: %s", target_path)
             return False
 
-        pix = QPixmap(target_path)
+        cw, ch = self._canvas_size()
+        qimg = load_scaled_qimage(target_path, max(cw, ch, 2560))
+        pix = QPixmap.fromImage(qimg) if not qimg.isNull() else QPixmap()
         if pix.isNull():
             logger.warning("[OUTPUT] Target Layer 0 pixmap could not be loaded: %s", target_path)
             return False
@@ -761,6 +778,9 @@ class OutputWindow(QWidget):
             item = QGraphicsPixmapItem(img_container)
             self._layer_pixmaps[target_layer] = item
 
+        if scaled.devicePixelRatio() != 1.0:
+            scaled.setDevicePixelRatio(1.0)
+        item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
         item.setPixmap(scaled)
         item.setOpacity(clamped_op)
         item.setPos(0.0, 0.0)
@@ -1395,6 +1415,7 @@ class OutputWindow(QWidget):
             surf = self.get_surface(surf_id)
 
             op = _safe_opacity(opacity)
+            safe_rot = safe_finite_float(rotation, 0.0)
             self._last_scale = scale
             self._last_crop = crop
             self._video_layouts[target_layer] = {
@@ -1405,7 +1426,7 @@ class OutputWindow(QWidget):
                 "opacity": op,
                 "aspect_ratio": aspect_ratio,
                 "surface_id": surf_id,
-                "rotation": rotation,
+                "rotation": safe_rot,
             }
             win_w, win_h = self._canvas_size()
 
@@ -1444,7 +1465,7 @@ class OutputWindow(QWidget):
                 item.setSize(QSizeF(geom.full_w, geom.full_h))
                 item.setPos(-geom.cut_x, -geom.cut_y)
                 item.setTransformOriginPoint(origin)
-                item.setRotation(float(rotation))
+                item.setRotation(safe_rot)
                 if not skip_opacity:
                     item.setOpacity(op)
         except (RuntimeError, ValueError, TypeError) as exc:
@@ -1571,15 +1592,24 @@ class OutputWindow(QWidget):
 
         combined_geo = union_screen_geometry(targets)
 
+        self._screen_config_gen += 1
         self._span_screens = list(targets)
         self._target_screen = targets[0]
         self._is_external = True
+        if self.isVisible():
+            wh = self.windowHandle()
+            if wh is not None and shiboken6.isValid(wh) and wh.transientParent() is not None:
+                self.hide()
         self._sync_transient_parent()
         self.setWindowFlags(EXTERNAL_WINDOW_FLAGS)
         self._bind_to_screen(targets[0])
         self._sync_transient_parent()
-        # Leave fullscreen before setting an explicit geometry: while a window is
-        # fullscreen the compositor ignores setGeometry().
+        self.setWindowTitle(TITLE_LIVE_OUTPUT)
+        # Leave fullscreen/minimized before setting an explicit geometry: while
+        # a window is fullscreen the compositor ignores setGeometry().
+        self.setWindowState(
+            self.windowState() & ~(Qt.WindowState.WindowFullScreen | Qt.WindowState.WindowMinimized)
+        )
         if self.isFullScreen():
             self.showNormal()
         self.setGeometry(combined_geo)
@@ -1635,6 +1665,8 @@ class OutputWindow(QWidget):
         """Smoothly fade out video on *layer* over duration_sec and hide."""
         target_layer = layer if layer in self._video_containers else 1
         self._stop_timer_entry(self._video_fade_timers, target_layer)
+        self._stop_timer_entry(self._master_fade_timers, target_layer)
+        self._master_fade_clocks.pop(target_layer, None)
 
         container = self._video_containers[target_layer]
         v_item = self._active_video_item(target_layer)
@@ -1669,6 +1701,8 @@ class OutputWindow(QWidget):
                        callback: Callable[[], None] | None = None) -> None:
         """Smoothly fade out an image layer over duration_sec and remove it."""
         self._stop_timer_entry(self._layer_fade_timers, layer)
+        self._stop_timer_entry(self._master_fade_timers, layer)
+        self._master_fade_clocks.pop(layer, None)
 
         container = self._image_containers.get(layer)
         item = self._layer_pixmaps.get(layer)
@@ -1865,15 +1899,20 @@ class OutputWindow(QWidget):
                 handle.setScreen(screen)
             self.showFullScreen()
             return
+        expected_gen = self._screen_config_gen
         geo = screen.geometry()
         self.setGeometry(geo)
         self.show()
-        QCoreApplication.processEvents()
+        # Pump only non-user OS/window events so Windows maps the native window
+        # onto the target monitor without letting GO/PANIC/clicks re-enter.
+        QCoreApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
         if (
             self._force_close_allowed
             or not shiboken6.isValid(self)
+            or self._screen_config_gen != expected_gen
             or self._target_screen is not screen
             or not self._is_valid_screen(screen)
+            or bool(self._span_screens)
         ):
             logger.info("[OUTPUT] Screen changed while going full screen - keeping the newer setup")
             return
@@ -1908,12 +1947,18 @@ class OutputWindow(QWidget):
     def configure_screen(self, screen: QScreen, is_external: bool = True) -> None:
         """Attach to *screen*. If is_external=True (multi-monitor), goes fullscreen borderless.
         If is_external=False (single monitor test), opens as a clean preview window on screen."""
+        self._screen_config_gen += 1
+        gen = self._screen_config_gen
         valid_screen = screen if self._is_valid_screen(screen) else None
         self._is_external = is_external
         self._target_screen = valid_screen
         self._span_screens = []
 
         if is_external:
+            if self.isVisible():
+                wh = self.windowHandle()
+                if wh is not None and shiboken6.isValid(wh) and wh.transientParent() is not None:
+                    self.hide()
             self._sync_transient_parent()
             self.setWindowFlags(EXTERNAL_WINDOW_FLAGS)
             self._bind_to_screen(valid_screen)
@@ -1922,6 +1967,8 @@ class OutputWindow(QWidget):
             self.setCursor(QCursor(Qt.CursorShape.BlankCursor))
             if valid_screen is not None:
                 self._show_fullscreen_on(valid_screen)
+                if self._screen_config_gen != gen or self._force_close_allowed or not shiboken6.isValid(self):
+                    return
                 logger.info("[OUTPUT] Attached to external screen '%s' (Fullscreen borderless)", valid_screen.name())
             else:
                 self.showFullScreen()
@@ -1931,6 +1978,9 @@ class OutputWindow(QWidget):
             self._sync_transient_parent()
             self.setWindowTitle(TITLE_SIMULATED_MONITOR)
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
+            self.setWindowState(
+                self.windowState() & ~(Qt.WindowState.WindowFullScreen | Qt.WindowState.WindowMinimized)
+            )
             dgeo = default_simulated_geometry(valid_screen)
             if dgeo is not None:
                 self.setGeometry(*dgeo)
@@ -1951,10 +2001,11 @@ class OutputWindow(QWidget):
             self._sync_transient_parent()
             return False
 
+        self._screen_config_gen += 1
         was_visible = self.isVisible()
         was_fullscreen = self.isFullScreen()
         saved_geo = self.geometry()
-        has_valid_geo = has_valid_simulated_geometry(saved_geo)
+        has_valid_geo = has_valid_simulated_geometry(saved_geo) and is_geometry_on_any_screen(saved_geo)
 
         if not was_fullscreen:
             if was_visible:
@@ -1970,8 +2021,6 @@ class OutputWindow(QWidget):
                 dgeo = default_simulated_geometry(self._target_screen)
                 if dgeo is not None:
                     self.setGeometry(*dgeo)
-        else:
-            self._sync_transient_parent()
 
         if want or was_visible:
             self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
@@ -1992,6 +2041,7 @@ class OutputWindow(QWidget):
         if not self.is_simulated_monitor():
             return False
 
+        self._screen_config_gen += 1
         target = (
             self._target_screen
             if self._is_valid_screen(self._target_screen)
@@ -2094,6 +2144,8 @@ class OutputWindow(QWidget):
 
     def toggle_fullscreen(self) -> None:
         """Toggle fullscreen mode on the current screen."""
+        self._screen_config_gen += 1
+        gen = self._screen_config_gen
         target = self.current_target_screen()
         if self.isFullScreen():
             self.setWindowFlags(simulated_monitor_flags(always_on_top=self._simulated_on_top))
@@ -2101,8 +2153,21 @@ class OutputWindow(QWidget):
             self._sync_transient_parent()
             self.setWindowTitle(TITLE_SIMULATED_MONITOR)
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
+            self.setWindowState(
+                self.windowState() & ~(Qt.WindowState.WindowFullScreen | Qt.WindowState.WindowMinimized)
+            )
+            saved = self._pre_fullscreen_geo
+            if saved is not None and has_valid_simulated_geometry(saved) and is_geometry_on_any_screen(saved):
+                self.setGeometry(saved)
+            else:
+                dgeo = default_simulated_geometry(target)
+                if dgeo is not None:
+                    self.setGeometry(*dgeo)
             self.showNormal()
         else:
+            cur_geo = self.geometry()
+            if has_valid_simulated_geometry(cur_geo):
+                self._pre_fullscreen_geo = QRect(cur_geo)
             wh = self.windowHandle()
             if wh is not None and shiboken6.isValid(wh) and wh.transientParent() is not None:
                 wh.setTransientParent(None)
@@ -2115,6 +2180,8 @@ class OutputWindow(QWidget):
             self.setCursor(QCursor(Qt.CursorShape.BlankCursor))
             if target is not None:
                 self._show_fullscreen_on(target)
+                if self._screen_config_gen != gen or self._force_close_allowed or not shiboken6.isValid(self):
+                    return
             else:
                 self.showFullScreen()
         self._fit_layer0()
@@ -2124,6 +2191,7 @@ class OutputWindow(QWidget):
 
     def force_close(self) -> None:
         """Close the output reliably during shutdown, bypassing hide logic."""
+        self._screen_config_gen += 1
         self._force_close_allowed = True
         self._director_window = None
         self._sync_transient_parent()

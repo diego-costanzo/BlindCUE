@@ -21,6 +21,8 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid as _shiboken_is_valid
 
+from ui.theme import get_active_theme
+
 HELP_DIR = Path(__file__).resolve().parent.parent / "help"
 FALLBACK_LANGUAGE = "en"
 
@@ -52,10 +54,7 @@ class HelpDialog(QDialog):
         self.browser = QTextBrowser(self)
         self.browser.setOpenExternalLinks(True)
         self.browser.setSearchPaths([str(HELP_DIR)])
-        self.browser.setStyleSheet(
-            "QTextBrowser { background-color: #0b1220; color: #e2e8f0; padding: 12px; }"
-        )
-        self.browser.document().setDefaultStyleSheet("a { color: #7dd3fc; }")
+        self._apply_theme_colors()
         if self._file.is_file():
             self.browser.setSource(QUrl.fromLocalFile(str(self._file)))
         else:
@@ -83,6 +82,13 @@ class HelpDialog(QDialog):
         layout.addWidget(self.browser, 1)
         layout.addLayout(bar)
 
+    def _apply_theme_colors(self) -> None:
+        t = get_active_theme()
+        self.browser.setStyleSheet(
+            f"QTextBrowser {{ background-color: {t.input_bg}; color: {t.text}; padding: 12px; }}"
+        )
+        self.browser.document().setDefaultStyleSheet(f"a {{ color: {t.accent_hover}; }}")
+
 
 _dialog: HelpDialog | None = None
 
@@ -93,6 +99,7 @@ def show_help(parent: QWidget | None = None) -> None:
     if _dialog is None or not _shiboken_is_valid(_dialog):
         _dialog = HelpDialog(parent)
     else:
+        _dialog._apply_theme_colors()
         target_file = manual_file()
         if target_file != _dialog._file:
             _dialog._file = target_file

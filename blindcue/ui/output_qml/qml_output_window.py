@@ -30,8 +30,10 @@ from models.surface import (
 from PySide6.QtCore import (
     QCoreApplication,
     QEvent,
+    QEventLoop,
     QObject,
     QPointF,
+    QRect,
     Qt,
     QThreadPool,
     QTimer,
@@ -142,6 +144,8 @@ class QmlOutputWindow(QQuickView):
         self._force_close_allowed: bool = False
         self._simulated_on_top: bool = False
         self._director_window: Any | None = None
+        self._screen_config_gen: int = 0
+        self._pre_fullscreen_geo: QRect | None = None
 
         self._layer0_path: str = fallback_image or str(_DEFAULT_LOGO)
         self._layer0_custom_image: QImage | None = None
@@ -645,6 +649,7 @@ class QmlOutputWindow(QQuickView):
         surf = self.get_surface(surf_id)
 
         op = _safe_opacity(opacity)
+        safe_rot = safe_finite_float(rotation, 0.0)
         self._video_layouts[target] = {
             "scale": scale,
             "crop": crop,
@@ -653,7 +658,7 @@ class QmlOutputWindow(QQuickView):
             "opacity": op,
             "aspect_ratio": aspect_ratio,
             "surface_id": surf_id,
-            "rotation": rotation,
+            "rotation": safe_rot,
         }
 
         win_w, win_h = self._canvas_size()
@@ -689,7 +694,7 @@ class QmlOutputWindow(QQuickView):
             media_h=geom.full_h,
             rot_origin_x=geom.cut_x + geom.vis_w / 2.0,
             rot_origin_y=geom.cut_y + geom.vis_h / 2.0,
-            rotation_deg=float(rotation),
+            rotation_deg=safe_rot,
         )
         lbridge.set_homography_matrix(homography)
         self._apply_surface_mask(target, surf, geom.vis_w, geom.vis_h)
@@ -885,6 +890,8 @@ class QmlOutputWindow(QQuickView):
         """Smoothly fade out video on *layer* over *duration_sec* and hide."""
         target = self._normalize_layer(layer)
         self._stop_timer_entry(self._video_fade_timers, target)
+        self._stop_timer_entry(self._master_fade_timers, target)
+        self._master_fade_clocks.pop(target, None)
 
         dur = _safe_duration(duration_sec)
         if not self._video_visible.get(target, False) or dur <= 0.0:
@@ -1030,6 +1037,7 @@ class QmlOutputWindow(QQuickView):
         surf = self.get_surface(surf_id)
 
         clamped_op = _safe_opacity(opacity)
+        safe_rot = safe_finite_float(rotation, 0.0)
         self._image_layouts[target] = {
             "image": image,
             "file_path": file_path,
@@ -1041,7 +1049,7 @@ class QmlOutputWindow(QQuickView):
             "pos_y": pos_y,
             "aspect_ratio": aspect_ratio,
             "surface_id": surf_id,
-            "rotation": rotation,
+            "rotation": safe_rot,
             "mask_polygon": mask_polygon,
             "mask_feather": mask_feather,
         }
@@ -1113,7 +1121,7 @@ class QmlOutputWindow(QQuickView):
             media_h=media_h,
             rot_origin_x=rot_origin_x,
             rot_origin_y=rot_origin_y,
-            rotation_deg=float(rotation),
+            rotation_deg=safe_rot,
         )
         lbridge.set_homography_matrix(homography)
         self._apply_surface_mask(target, surf, geom.vis_w, geom.vis_h)
@@ -1300,6 +1308,7 @@ class QmlOutputWindow(QQuickView):
         self._layer_surfaces[target] = surf_id
         surf = self.get_surface(surf_id)
         clamped_op = _safe_opacity(opacity)
+        safe_rot = safe_finite_float(rotation, 0.0)
 
         self._image_layouts[target] = {
             "image": img,
@@ -1312,7 +1321,7 @@ class QmlOutputWindow(QQuickView):
             "pos_y": pos_y,
             "aspect_ratio": aspect_ratio,
             "surface_id": surf_id,
-            "rotation": rotation,
+            "rotation": safe_rot,
             "mask_polygon": mask_polygon,
             "mask_feather": mask_feather,
         }
@@ -1340,7 +1349,7 @@ class QmlOutputWindow(QQuickView):
             media_h=geom.full_h,
             rot_origin_x=geom.cut_x + geom.vis_w / 2.0,
             rot_origin_y=geom.cut_y + geom.vis_h / 2.0,
-            rotation_deg=float(rotation),
+            rotation_deg=safe_rot,
         )
         lbridge.set_homography_matrix(homography)
         self._apply_surface_mask(target, surf, geom.vis_w, geom.vis_h)
@@ -1509,6 +1518,8 @@ class QmlOutputWindow(QQuickView):
         """Smoothly fade out static image on *layer* over *duration_sec* and clear it."""
         target = self._normalize_layer(layer)
         self._stop_timer_entry(self._layer_fade_timers, target)
+        self._stop_timer_entry(self._master_fade_timers, target)
+        self._master_fade_clocks.pop(target, None)
 
         dur = _safe_duration(duration_sec)
         if not self._image_visible.get(target, False) or dur <= 0.0:
@@ -1791,15 +1802,20 @@ class QmlOutputWindow(QQuickView):
             self.setScreen(screen)
             self.showFullScreen()
             return
+        expected_gen = self._screen_config_gen
         geo = screen.geometry()
         self.setGeometry(geo)
         self.show()
-        QCoreApplication.processEvents()
+        # Pump only non-user OS/window events so Windows maps the native window
+        # onto the target monitor without letting GO/PANIC/clicks re-enter.
+        QCoreApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
         if (
             self._force_close_allowed
             or not shiboken6.isValid(self)
+            or self._screen_config_gen != expected_gen
             or self._target_screen is not screen
             or not self._is_valid_screen(screen)
+            or bool(self._span_screens)
         ):
             logger.info("[OUTPUT-QML] Screen changed while going full screen - keeping the newer setup")
             return
@@ -1832,6 +1848,8 @@ class QmlOutputWindow(QQuickView):
     def configure_screen(self, screen: QScreen, is_external: bool = True) -> None:
         """Attach to *screen*. If is_external=True (multi-monitor), goes fullscreen borderless.
         If is_external=False (single monitor test), opens as a clean 16:9 preview window."""
+        self._screen_config_gen += 1
+        gen = self._screen_config_gen
         valid_screen = screen if self._is_valid_screen(screen) else None
         self._is_external = is_external
         self._target_screen = valid_screen
@@ -1848,6 +1866,8 @@ class QmlOutputWindow(QQuickView):
             self.setCursor(QCursor(Qt.CursorShape.BlankCursor))
             if valid_screen is not None:
                 self._show_fullscreen_on(valid_screen)
+                if self._screen_config_gen != gen or self._force_close_allowed or not shiboken6.isValid(self):
+                    return
                 logger.info(
                     "[OUTPUT-QML] Attached to external screen '%s' (Fullscreen borderless)",
                     valid_screen.name(),
@@ -1862,6 +1882,9 @@ class QmlOutputWindow(QQuickView):
             self._sync_transient_parent()
             self.setTitle(TITLE_SIMULATED_MONITOR)
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
+            self.setWindowState(
+                self.windowState() & ~(Qt.WindowState.WindowFullScreen | Qt.WindowState.WindowMinimized)
+            )
             dgeo = default_simulated_geometry(valid_screen)
             if dgeo is not None:
                 self.setGeometry(*dgeo)
@@ -1882,10 +1905,11 @@ class QmlOutputWindow(QQuickView):
             self._sync_transient_parent()
             return False
 
+        self._screen_config_gen += 1
         was_visible = self.isVisible()
         was_fullscreen = self.isFullScreen()
         saved_geo = self.geometry()
-        has_valid_geo = has_valid_simulated_geometry(saved_geo)
+        has_valid_geo = has_valid_simulated_geometry(saved_geo) and is_geometry_on_any_screen(saved_geo)
 
         if not was_fullscreen:
             if was_visible:
@@ -1901,8 +1925,6 @@ class QmlOutputWindow(QQuickView):
                 dgeo = default_simulated_geometry(self._target_screen)
                 if dgeo is not None:
                     self.setGeometry(*dgeo)
-        else:
-            self._sync_transient_parent()
 
         if want or was_visible:
             self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
@@ -1923,6 +1945,7 @@ class QmlOutputWindow(QQuickView):
         if not self.is_simulated_monitor():
             return False
 
+        self._screen_config_gen += 1
         target = (
             self._target_screen
             if self._is_valid_screen(self._target_screen)
@@ -2029,6 +2052,7 @@ class QmlOutputWindow(QQuickView):
 
         combined_geo = union_screen_geometry(targets)
 
+        self._screen_config_gen += 1
         self._span_screens = list(targets)
         self._target_screen = targets[0]
         self._is_external = True
@@ -2038,8 +2062,12 @@ class QmlOutputWindow(QQuickView):
         self.setFlags(EXTERNAL_WINDOW_FLAGS)
         self._bind_to_screen(targets[0])
         self._sync_transient_parent()
-        # Leave fullscreen before setting an explicit geometry: while fullscreen,
-        # the compositor ignores setGeometry().
+        self.setTitle(TITLE_LIVE_OUTPUT)
+        # Leave fullscreen/minimized before setting an explicit geometry: while
+        # fullscreen, the compositor ignores setGeometry().
+        self.setWindowState(
+            self.windowState() & ~(Qt.WindowState.WindowFullScreen | Qt.WindowState.WindowMinimized)
+        )
         if self.isFullScreen():
             self.showNormal()
         self.setGeometry(combined_geo)
@@ -2077,6 +2105,8 @@ class QmlOutputWindow(QQuickView):
 
     def toggle_fullscreen(self) -> None:
         """Toggle fullscreen mode on the current screen."""
+        self._screen_config_gen += 1
+        gen = self._screen_config_gen
         target = self.current_target_screen()
         if self.isFullScreen():
             if self.isVisible():
@@ -2086,8 +2116,21 @@ class QmlOutputWindow(QQuickView):
             self._sync_transient_parent()
             self.setTitle(TITLE_SIMULATED_MONITOR)
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
+            self.setWindowState(
+                self.windowState() & ~(Qt.WindowState.WindowFullScreen | Qt.WindowState.WindowMinimized)
+            )
+            saved = self._pre_fullscreen_geo
+            if saved is not None and has_valid_simulated_geometry(saved) and is_geometry_on_any_screen(saved):
+                self.setGeometry(saved)
+            else:
+                dgeo = default_simulated_geometry(target)
+                if dgeo is not None:
+                    self.setGeometry(*dgeo)
             self.showNormal()
         else:
+            cur_geo = self.geometry()
+            if has_valid_simulated_geometry(cur_geo):
+                self._pre_fullscreen_geo = QRect(cur_geo)
             if self.isVisible():
                 self.hide()
             if self.transientParent() is not None:
@@ -2100,6 +2143,8 @@ class QmlOutputWindow(QQuickView):
             self.setCursor(QCursor(Qt.CursorShape.BlankCursor))
             if target is not None:
                 self._show_fullscreen_on(target)
+                if self._screen_config_gen != gen or self._force_close_allowed or not shiboken6.isValid(self):
+                    return
             else:
                 self.showFullScreen()
         self._fit_layer0()
@@ -2109,6 +2154,7 @@ class QmlOutputWindow(QQuickView):
 
     def force_close(self) -> None:
         """Close the output reliably during shutdown, releasing timers, signals, and images."""
+        self._screen_config_gen += 1
         self._force_close_allowed = True
         self._director_window = None
         self._sync_transient_parent()

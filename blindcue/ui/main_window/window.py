@@ -67,6 +67,7 @@ class MainWindow(
     cue_fired = Signal(object)                     # emits Cue
     cue_preview_requested = Signal(object)         # emits Cue to load in preview
     layer_clear_requested = Signal(int)            # emits layer (1, 2, or 3)
+    waiting_cancel_requested = Signal(int)         # emits runtime layer (1-6) whose pending PRE should cancel
     action_cancel_requested = Signal(int)          # emits cue_id of a deleted action cue
     blackout_requested = Signal()                        # emits when blackout triggered
     preview_mute_toggled = Signal(bool)                  # emits is_muted (True or False)
@@ -137,12 +138,13 @@ class MainWindow(
         self._updating_cue_list: bool = False
         self._force_closing: bool = False
         self._live_mirror_active: bool = False
-        self._last_mirrored_layer: tuple[Any, int] | None = None
+        self._last_mirrored_layer: tuple[Any, int, str] | None = None
         self._last_selection_sig: tuple | None = None
         self._media_res_cache: dict[str, tuple[int, int]] = {}
         self._known_file_durations: dict[str, float] = {}
         self._live_phase_tags: dict[int, str] = {}
         self._live_mode: bool = False
+        self._live_design_dirty: bool = False
         # GO target when LIVE was last left (cue_id); None for a freshly loaded show.
         self._live_resume_id: int | None = None
         # Times of the cues on air: fed by the layer reports, drawn at 10 Hz
@@ -166,7 +168,7 @@ class MainWindow(
         self._top_ratios: tuple[float, float, float] = _DEFAULT_TOP_RATIOS
         self._applying_splitter_layout: bool = False
         self._remote_mgr: Any | None = None
-        self._checklist_ticks: dict[str, bool] = {}
+        self._checklist_ticks: dict[int, set[int]] = {}
         self._go_autosave_timer: QTimer | None = None
         self._autosave_pool: QThreadPool | None = None
         self._autosave_in_progress: bool = False
@@ -191,6 +193,9 @@ class MainWindow(
         self._btn_go: Any | None = None
         self._btn_test_stop: Any | None = None
         self._act_jam_mode: Any | None = None
+        self._act_new_show: Any | None = None
+        self._act_open_show: Any | None = None
+        self._act_media_optimizer: Any | None = None
         self._act_undo: Any | None = None
         self._act_redo: Any | None = None
         self._act_show_sim_monitor: Any | None = None

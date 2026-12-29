@@ -471,6 +471,11 @@ def optimize_video_file(
                     sel.close()
                 except (OSError, ValueError):
                     pass
+            if proc is not None and proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
             if proc is not None and proc.poll() is None:
                 try:
                     proc.kill()
@@ -486,6 +491,8 @@ def optimize_video_file(
                 tmp_path.unlink(missing_ok=True)
             ok = _run_encode(["-c:a", "aac", "-b:a", "256k"])
 
+        if cancel_event is not None and cancel_event.is_set():
+            return None
         if not ok or not tmp_path.is_file() or tmp_path.stat().st_size < 512:
             return None
 
@@ -502,6 +509,8 @@ def optimize_video_file(
             )
             return None
 
+        if cancel_event is not None and cancel_event.is_set():
+            return None
         os.replace(tmp_path, out_path)
         if progress_cb is not None:
             progress_cb(1.0)

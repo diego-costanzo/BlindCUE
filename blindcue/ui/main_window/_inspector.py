@@ -37,6 +37,8 @@ class _InspectorMixin:
     @Slot(str)
     def _on_batch_field_edited(self, field_key: str) -> None:
         """Apply a single modified inspector property uniformly across same-type multi-selection."""
+        if self._live_mode:
+            return
         sel_rows = self._selected_rows()
         if len(sel_rows) < 2:
             return
@@ -92,15 +94,51 @@ class _InspectorMixin:
         cue = sel_cues[0]
         prev_in = cue.in_point
         prev_out = cue.out_point
+        prev_volume = cue.volume
+        prev_norm = cue.normalize_audio
+        prev_automation = (
+            cue.in_point,
+            cue.out_point,
+            cue.fade_in,
+            cue.fade_out,
+            cue.crossfade,
+            cue.hold_time,
+            cue.loop,
+            cue.loop_count,
+            cue.loop_fade,
+            cue.volume,
+            cue.opacity,
+            cue.normalize_audio,
+        )
         self._inspector.apply_to_cue(cue)
         if cue.media_type in (MediaType.ACTION, MediaType.GROUP):
             # No media: the volume slider must not reach a live player
             # (with Live Mirror on it would re-level layer 1).
             return
-        self._sync_timeline_for_cue(cue)
-        if cue.media_type in (MediaType.VIDEO, MediaType.AUDIO):
+        curr_automation = (
+            cue.in_point,
+            cue.out_point,
+            cue.fade_in,
+            cue.fade_out,
+            cue.crossfade,
+            cue.hold_time,
+            cue.loop,
+            cue.loop_count,
+            cue.loop_fade,
+            cue.volume,
+            cue.opacity,
+            cue.normalize_audio,
+        )
+        automation_changed = curr_automation != prev_automation
+        if automation_changed:
+            self._sync_timeline_for_cue(cue)
+        if (
+            cue.media_type in (MediaType.VIDEO, MediaType.AUDIO)
+            and (cue.volume != prev_volume or cue.normalize_audio != prev_norm)
+        ):
             self.live_volume_changed.emit(self._inspector.slider_volume.value())
-        self.live_automation_updated.emit(cue)
+        if automation_changed:
+            self.live_automation_updated.emit(cue)
         if cue.in_point != prev_in or cue.out_point != prev_out:
             self.preview_in_out_changed.emit(
                 cue.in_point, cue.out_point, cue.in_point != prev_in
@@ -110,7 +148,7 @@ class _InspectorMixin:
 
     @Slot(float, float)
     def _on_preview_position_changed(self, pos_x: float, pos_y: float) -> None:
-        if not (math.isfinite(pos_x) and math.isfinite(pos_y)):
+        if self._live_mode or not (math.isfinite(pos_x) and math.isfinite(pos_y)):
             return
         sel_cues = self._selected_cues()
         if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
@@ -127,7 +165,7 @@ class _InspectorMixin:
     @Slot(float, float, float, float)
     def _on_preview_crop_changed(self, crop_l: float, crop_r: float,
                                  crop_t: float, crop_b: float) -> None:
-        if not all(math.isfinite(v) for v in (crop_l, crop_r, crop_t, crop_b)):
+        if self._live_mode or not all(math.isfinite(v) for v in (crop_l, crop_r, crop_t, crop_b)):
             return
         sel_cues = self._selected_cues()
         if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
@@ -149,6 +187,8 @@ class _InspectorMixin:
     @Slot()
     def _on_mask_edit_requested(self) -> None:
         """Open the polygon mask editor for the selected IMAGE cue (non-destructive)."""
+        if self._live_mode:
+            return
         cue = self._selected_cue()
         if cue is None or cue.media_type != MediaType.IMAGE:
             return
@@ -176,7 +216,7 @@ class _InspectorMixin:
     def _commit_waveform_in(
         self, new_in: float, *, clear_conflicting_out: bool = False, seek_preview: bool = True
     ) -> None:
-        if not math.isfinite(new_in):
+        if self._live_mode or not math.isfinite(new_in):
             return
         sel_cues = self._selected_cues()
         if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
@@ -206,7 +246,7 @@ class _InspectorMixin:
         self._mark_modified(True)
 
     def _commit_waveform_out(self, new_out: float | None, *, seek_preview: bool = True) -> float | None:
-        if new_out is not None and not math.isfinite(new_out):
+        if self._live_mode or (new_out is not None and not math.isfinite(new_out)):
             return None
         sel_cues = self._selected_cues()
         if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
@@ -334,6 +374,8 @@ class _InspectorMixin:
     @Slot()
     def _on_reset_in_out(self) -> None:
         """Reset IN to 0.00s and OUT to Fine (None) across selected same-type timed cues."""
+        if self._live_mode:
+            return
         sel_cues = self._selected_cues()
         if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
             return

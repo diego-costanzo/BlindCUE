@@ -46,12 +46,13 @@ class _UndoRedoMixin:
         return cue_list.currentRow() if cue_list is not None else self._current_index
 
     def _on_undo_history_changed(self, can_undo: bool, can_redo: bool) -> None:
+        live = bool(getattr(self, "_live_mode", False))
         act_undo = getattr(self, "_act_undo", None)
         if act_undo is not None:
-            act_undo.setEnabled(can_undo)
+            act_undo.setEnabled(bool(can_undo) and not live)
         act_redo = getattr(self, "_act_redo", None)
         if act_redo is not None:
-            act_redo.setEnabled(can_redo)
+            act_redo.setEnabled(bool(can_redo) and not live)
 
     def _schedule_undo_point(self) -> None:
         self._undo.schedule_commit()
@@ -69,10 +70,11 @@ class _UndoRedoMixin:
         try:
             self._undo.stop_debounce()
 
-            live_ids = {c.cue_id for c in self._cues if c.status == CueStatus.LIVE}
+            old_cues = list(self._cues)
+            live_ids = {c.cue_id for c in old_cues if c.status == CueStatus.LIVE}
             prev_row = self._cue_list.currentRow()
-            prev_cue_id = self._cues[prev_row].cue_id if 0 <= prev_row < len(self._cues) else None
-            prev_file = self._cues[prev_row].file_path if 0 <= prev_row < len(self._cues) else None
+            prev_cue_id = old_cues[prev_row].cue_id if 0 <= prev_row < len(old_cues) else None
+            prev_file = old_cues[prev_row].file_path if 0 <= prev_row < len(old_cues) else None
 
             restored: list[Cue] = []
             seen_live_slots: set[tuple[str, int]] = set()
@@ -101,6 +103,46 @@ class _UndoRedoMixin:
             if hasattr(self, "_ensure_text_cues_rendered"):
                 self._ensure_text_cues_rendered(restored)
 
+            restored_ids = {c.cue_id for c in restored}
+            cleared_slots: set[int] = set()
+            cancelled_wait_slots: set[int] = set()
+            for old in old_cues:
+                if old.cue_id in restored_ids:
+                    continue
+                had_phase = old.cue_id in self._live_phase_tags
+                self._live_phase_tags.pop(old.cue_id, None)
+                self._live_fractions.pop(old.cue_id, None)
+                if old.media_type == MediaType.ACTION:
+                    self.action_cancel_requested.emit(old.cue_id)
+                    if getattr(self, "_suspended_checklist_id", None) == old.cue_id:
+                        self._suspended_checklist_id = None
+                    banner = getattr(self, "_note_banner", None)
+                    if banner is not None and banner.cue_id() == old.cue_id:
+                        banner.dismiss()
+                elif old.status == CueStatus.LIVE and old.media_type != MediaType.GROUP:
+                    slot = self._runtime_slot(old)
+                    if slot not in cleared_slots:
+                        cleared_slots.add(slot)
+                        self._reset_live_label(slot)
+                        self.layer_clear_requested.emit(slot)
+                elif had_phase and old.media_type != MediaType.GROUP:
+                    slot = self._runtime_slot(old)
+                    if slot not in cancelled_wait_slots and slot not in cleared_slots:
+                        cancelled_wait_slots.add(slot)
+                        self.waiting_cancel_requested.emit(slot)
+
+            ShowEngine.demote_idle_live_groups(restored, self._live_phase_tags)
+            if self._live_resume_id is not None and self._live_resume_id not in restored_ids:
+                self._live_resume_id = None
+
+            valid_loop_groups = {
+                c.cue_id
+                for c in restored
+                if c.media_type == MediaType.GROUP
+                and getattr(c, "group_mode", "") == GroupMode.LOOP.value
+            }
+            self._released_groups.intersection_update(valid_loop_groups)
+
             self._cues = restored
             try:
                 target_row = int(snapshot.get("current_index", -1))
@@ -115,6 +157,7 @@ class _UndoRedoMixin:
             self._last_selection_sig = None
             self._refresh_cue_list(keep_selection=False, select_row=target_row)
 
+            emitted_auto_ids: set[int] = set()
             if 0 <= target_row < len(self._cues):
                 cue = self._cues[target_row]
                 same_cue = (cue.cue_id == prev_cue_id and cue.file_path == prev_file)
@@ -125,6 +168,7 @@ class _UndoRedoMixin:
                     self._render_cue_in_preview(cue, load_image=True)
                     self._sync_timeline_for_cue(cue)
                     self.live_automation_updated.emit(cue)
+                    emitted_auto_ids.add(cue.cue_id)
                     if self._live_mirror_active:
                         self._mirror_active_cue_to_live()
                 else:
@@ -135,7 +179,10 @@ class _UndoRedoMixin:
 
             for c in self._cues:
                 if c.status == CueStatus.LIVE:
-                    self._update_live_layer_label(c)
+                    self._update_live_layer_label(c, preserve_timing=True)
+                    if c.media_type.has_file and c.cue_id not in emitted_auto_ids:
+                        self.live_automation_updated.emit(c)
+                        emitted_auto_ids.add(c.cue_id)
 
             self._undo.set_committed_state(self._cues, self._current_row_or_index())
             self._mark_modified(True)

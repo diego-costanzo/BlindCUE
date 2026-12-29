@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -109,6 +110,8 @@ class RemoteControlDialog(QDialog):
         self._pin_debounce_timer.setInterval(300)
         self._pin_debounce_timer.timeout.connect(self._on_pin_settings_changed)
         self._feedback_timers: dict[int, QTimer] = {}
+        self._last_qr_op_url: str = ""
+        self._last_qr_dir_url: str = ""
         self._update_display()
 
         # Connect live updates
@@ -335,7 +338,7 @@ class RemoteControlDialog(QDialog):
             }
         """)
         self.txt_pin.textChanged.connect(lambda _txt: self._pin_debounce_timer.start())
-        self.txt_pin.editingFinished.connect(self._on_pin_settings_changed)
+        self.txt_pin.editingFinished.connect(self._on_pin_editing_finished)
         sec_top_row.addWidget(self.txt_pin)
 
         self.btn_new_pin = QPushButton("🎲 Nuovo PIN Casuale")
@@ -853,27 +856,31 @@ class RemoteControlDialog(QDialog):
             "• <b style='color:#a855f7;'>/auth &lt;pin&gt;</b> &nbsp;→&nbsp; Autentica l'IP per inviare comandi protetti"
         )
 
-        # 1. Update Operator URL & QR
+        # 1. Update Operator URL & QR (cached when URL unchanged)
         op_url_disp = self._remote_mgr.get_primary_web_url(include_pin=False)
         self.lbl_url_op.setText(op_url_disp)
 
         qr_op_url = self._remote_mgr.get_qr_url()
-        pix_op = self._remote_mgr.generate_qr_pixmap(qr_op_url, size=160)
-        if pix_op:
-            self.lbl_qr_op.setPixmap(pix_op)
-        else:
-            self.lbl_qr_op.setText("QR Code\nNon disponibile")
+        if qr_op_url != self._last_qr_op_url:
+            self._last_qr_op_url = qr_op_url
+            pix_op = self._remote_mgr.generate_qr_pixmap(qr_op_url, size=160)
+            if pix_op:
+                self.lbl_qr_op.setPixmap(pix_op)
+            else:
+                self.lbl_qr_op.setText("QR Code\nNon disponibile")
 
-        # 2. Update Director Monitor URL & QR
+        # 2. Update Director Monitor URL & QR (cached when URL unchanged)
         dir_url_disp = self._remote_mgr.get_monitor_url(include_pin=False)
         self.lbl_url_dir.setText(dir_url_disp)
 
         qr_dir_url = self._remote_mgr.get_monitor_qr_url()
-        pix_dir = self._remote_mgr.generate_qr_pixmap(qr_dir_url, size=160)
-        if pix_dir:
-            self.lbl_qr_dir.setPixmap(pix_dir)
-        else:
-            self.lbl_qr_dir.setText("QR Code\nNon disponibile")
+        if qr_dir_url != self._last_qr_dir_url:
+            self._last_qr_dir_url = qr_dir_url
+            pix_dir = self._remote_mgr.generate_qr_pixmap(qr_dir_url, size=160)
+            if pix_dir:
+                self.lbl_qr_dir.setPixmap(pix_dir)
+            else:
+                self.lbl_qr_dir.setText("QR Code\nNon disponibile")
 
         # Update stats
         c_count = self._remote_mgr.web_server.get_connected_clients_count()
@@ -893,6 +900,13 @@ class RemoteControlDialog(QDialog):
             o_port = self.spin_osc_port.value()
             self._remote_mgr.start_all(web_port=w_port, osc_port=o_port)
         self._update_display()
+
+    def _on_pin_editing_finished(self) -> None:
+        if not self.txt_pin.text().strip():
+            self.txt_pin.blockSignals(True)
+            self.txt_pin.setText(self._remote_mgr.get_pin())
+            self.txt_pin.blockSignals(False)
+        self._on_pin_settings_changed()
 
     def _on_pin_settings_changed(self) -> None:
         self._pin_debounce_timer.stop()
@@ -924,16 +938,26 @@ class RemoteControlDialog(QDialog):
         o_port = self.spin_osc_port.value()
         web_was_enabled = self.chk_web.isChecked()
         osc_was_enabled = self.chk_osc.isChecked()
-        self._remote_mgr._web_port = w_port
-        self._remote_mgr._osc_port = o_port
-        if web_was_enabled:
-            self._remote_mgr.web_server.start(w_port)
-            self._remote_mgr.set_web_enabled(True)
-        if osc_was_enabled:
-            self._remote_mgr.osc_server.start(o_port)
-            self._remote_mgr.set_osc_enabled(True)
-        self._remote_mgr.activity_updated.emit()
+        web_ok, osc_ok = self._remote_mgr.reconfigure_ports(
+            w_port,
+            o_port,
+            web_enabled=web_was_enabled,
+            osc_enabled=osc_was_enabled,
+        )
         self._update_display()
+        failed: list[str] = []
+        if web_was_enabled and not web_ok:
+            failed.append(f"Web TCP {w_port}")
+        if osc_was_enabled and not osc_ok:
+            failed.append(f"OSC UDP {o_port}")
+        if failed:
+            QMessageBox.warning(
+                self,
+                "Porta non disponibile",
+                "Impossibile avviare i servizi sulle porte richieste: "
+                + ", ".join(failed)
+                + ".\nVerifica che non siano già occupate da un altro programma.",
+            )
 
     def _copy_op_url(self) -> None:
         clipboard = QApplication.clipboard()

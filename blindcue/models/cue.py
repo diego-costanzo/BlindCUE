@@ -973,6 +973,19 @@ def detect_layer_conflicts(
                 )
 
     # 2. Sequential SIMULTANEOUS follow-mode chains
+    def _group_block_end(start: int) -> int:
+        if cues[start].media_type != MediaType.GROUP:
+            return start
+        ids = {cues[start].cue_id}
+        end = start
+        k = start + 1
+        while k < n and cues[k].parent_id in ids:
+            if cues[k].media_type == MediaType.GROUP:
+                ids.add(cues[k].cue_id)
+            end = k
+            k += 1
+        return end
+
     i = 0
     n = len(cues)
     while i < n:
@@ -980,11 +993,14 @@ def detect_layer_conflicts(
             chain: list[Cue] = [cues[i]]
             j = i
             while j < n and cues[j].follow_mode == FollowMode.SIMULTANEOUS.value:
-                j += 1
-                if j < n:
-                    chain.append(cues[j])
-                    if cues[j].media_type == MediaType.GROUP:
-                        break
+                nxt = _group_block_end(j) + 1 if cues[j].media_type == MediaType.GROUP else j + 1
+                if nxt >= n:
+                    j = nxt
+                    break
+                chain.append(cues[nxt])
+                j = nxt
+                if cues[j].media_type == MediaType.GROUP and cues[j].follow_mode != FollowMode.SIMULTANEOUS.value:
+                    break
 
             playable = [c for c in chain if c.media_type.has_file]
             chain_by_layer: dict[tuple[str, int], list[Cue]] = {}
@@ -1010,7 +1026,7 @@ def detect_layer_conflicts(
                             layer,
                             reason,
                         )
-            i = j
+            i = max(i + 1, j)
         else:
             i += 1
 

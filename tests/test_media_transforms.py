@@ -452,3 +452,164 @@ class TestRecentProjects:
         harness._clear_recent_projects()
         assert harness._recent_projects() == []
 
+
+class TestV312WysiwygAndCaches:
+    def test_surface_image_mask_invert_keeps_premultiplied_invariant(self, qt_app, tmp_path) -> None:
+        from collections import OrderedDict
+
+        from models.surface import MaskType, SurfaceDefinition
+        from PySide6.QtGui import QColor, QImage
+        from ui.output_common import build_surface_mask_image
+
+        mask_path = tmp_path / "colored_mask.png"
+        src = QImage(32, 32, QImage.Format.Format_ARGB32)
+        src.fill(QColor(255, 40, 80, 128))
+        for y in range(8, 24):
+            for x in range(8, 24):
+                src.setPixelColor(x, y, QColor(0, 200, 255, 255))
+        assert src.save(str(mask_path), "PNG")
+
+        surf = SurfaceDefinition(
+            surface_id="s1",
+            name="Test",
+            mask_type=MaskType.IMAGE.value,
+            mask_image_path=str(mask_path),
+            mask_invert=True,
+        )
+        out = build_surface_mask_image(surf, 32.0, 32.0, OrderedDict())
+        assert not out.isNull()
+        assert out.format() == QImage.Format.Format_ARGB32_Premultiplied
+        corner = out.pixelColor(0, 0)
+        center = out.pixelColor(16, 16)
+        raw_corner = out.pixel(0, 0)
+        assert corner.alpha() == 127
+        assert corner.red() == corner.green() == corner.blue() == 255
+        assert ((raw_corner >> 24) & 0xFF) == 127
+        assert ((raw_corner >> 16) & 0xFF) == 127
+        assert ((raw_corner >> 8) & 0xFF) == 127
+        assert (raw_corner & 0xFF) == 127
+        assert center.alpha() == 0
+        assert center.red() == center.green() == center.blue() == 0
+
+    def test_output_window_pixmap_uses_smooth_transform_and_dpr_one(self, qt_app, tmp_path) -> None:
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QColor, QImage, QPixmap
+        from ui.output_window import OutputWindow
+
+        win = OutputWindow()
+        try:
+            img = QImage(160, 90, QImage.Format.Format_ARGB32_Premultiplied)
+            img.fill(QColor("#00e5ff"))
+            pix = QPixmap.fromImage(img)
+            pix.setDevicePixelRatio(2.0)
+            win._apply_pixmap_to_layer(1, pix, rotation=15.0)
+            item = win._layer_pixmaps[1]
+            assert item.transformationMode() == Qt.TransformationMode.SmoothTransformation
+            assert item.pixmap().devicePixelRatio() == 1.0
+        finally:
+            win.close()
+
+    def test_preview_monitor_caches_custom_layer0_and_handles_bad_mask_point(self, qt_app, tmp_path) -> None:
+        from PySide6.QtGui import QColor, QImage
+        from ui.preview_monitor import StudioPreviewMonitor
+
+        l0_path = tmp_path / "l0.png"
+        img = QImage(200, 120, QImage.Format.Format_RGB32)
+        img.fill(QColor("#1e293b"))
+        assert img.save(str(l0_path), "PNG")
+
+        mon = StudioPreviewMonitor()
+        try:
+            mon.resize(640, 360)
+            mon.set_layer0_image(str(l0_path))
+            mon.grab()
+            first = mon._layer0_custom_cache
+            assert first is not None
+            mon.grab()
+            assert mon._layer0_custom_cache is first
+
+            mon.show_image(
+                str(l0_path),
+                mask_polygon=[[0.1, 0.1], [float("nan"), 0.2], [0.9, 0.1], [0.5, 0.9]],
+                mask_feather=0.05,
+            )
+            assert not hasattr(mon, "_image_pixmap")
+            mon.grab()
+        finally:
+            mon.close()
+
+    def test_mask_dialog_caches_soft_overlay_and_surface_toggles_stay_checked(self, qt_app, tmp_path) -> None:
+        from models.surface import MaskType, create_default_surface
+        from PySide6.QtGui import QColor, QImage
+        from ui.mask_dialog import ImageMaskDialog
+        from ui.output_window import OutputWindow
+        from ui.surface_mapping_dialog import SurfaceMappingDialog
+
+        img_path = tmp_path / "sample.png"
+        img = QImage(200, 150, QImage.Format.Format_RGB32)
+        img.fill(QColor("#334155"))
+        assert img.save(str(img_path), "PNG")
+
+        mdlg = ImageMaskDialog(
+            str(img_path),
+            points=[[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]],
+            feather=0.05,
+        )
+        try:
+            mdlg.resize(640, 420)
+            mdlg._canvas.grab()
+            cached = mdlg._canvas._dim_overlay_cache
+            assert cached is not None
+            mdlg._canvas.grab()
+            assert mdlg._canvas._dim_overlay_cache is cached
+        finally:
+            mdlg.close()
+
+        out = OutputWindow()
+        sdlg = SurfaceMappingDialog(out, surfaces=[create_default_surface()])
+        try:
+            sdlg.btn_unit_px.click()
+            assert sdlg.btn_unit_px.isChecked()
+            assert not sdlg.btn_unit_pct.isChecked()
+            sdlg.btn_mode_rect.click()
+            assert sdlg.btn_mode_rect.isChecked()
+            assert not sdlg.btn_mode_quad.isChecked()
+
+            s = sdlg._get_active_surface()
+            s.mask_type = MaskType.HOLE.value
+            sdlg._load_active_surface_to_controls()
+            sdlg.spin_hw.setValue(sdlg._output_res[0] * 0.6)
+            sdlg.spin_hx.setValue(sdlg._output_res[0] * 0.8)
+            assert s.hole_x + s.hole_w <= 1.0001
+        finally:
+            sdlg.close()
+            out.close()
+
+    def test_countdown_preview_buffer_reuse_and_text_canvas_guard(self, qt_app) -> None:
+        from PySide6.QtGui import QImage
+        from ui.countdown_dialog import CountdownController, CountdownDialog
+        from ui.text_cue_editor import TextPreviewCanvas
+
+        ctrl = CountdownController()
+        dlg = CountdownDialog(ctrl, list)
+        try:
+            buf1 = dlg._preview_buffer
+            assert isinstance(buf1, QImage)
+            dlg._refresh_preview()
+            assert dlg._preview_buffer is buf1
+        finally:
+            dlg.close()
+
+        canvas = TextPreviewCanvas()
+        try:
+            canvas.set_preview(
+                QImage(16, 9, QImage.Format.Format_ARGB32),
+                pos_x="bad",  # type: ignore[arg-type]
+                pos_y=None,
+                position="bottom",
+                align="center",
+            )
+            assert canvas._free_pos is False
+        finally:
+            canvas.close()
+

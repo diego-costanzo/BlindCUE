@@ -158,9 +158,10 @@ Regole da rispettare:
 5. **Lo span condivide i layer, il dual li moltiplica.** Lo span unisce la tela: tre layer in totale. Il dual apre due finestre: tre layer per uscita, sei runtime slot.
 6. **Il target viaggia con la cue.** Ogni transizione di stato (`promote_to_live`, `demote_live_on_layer`, `clear_layer`) e il calcolo dei conflitti usano la chiave `(output_target, layer)`: un GO su B non deve mai declassare una cue live sullo stesso layer di A.
 7. **Il ripristino DUAL attende entrambe le finestre.** `register_output_window()` non applica il dual finché `register_secondary_output_window()` non è stato chiamato, altrimenti registrerebbe un fallback prematuro a `single`.
-8. **Una cue su B non sparisce mai.** `resolve_output_target(output_target, dual_active)` è la fonte di verità: con il dual spento restituisce `"A"`, così una cue assegnata a B viene proiettata sul proiettore unico invece di finire in una finestra nascosta. Ogni chiamata a `runtime_layer`, `_effective_layer`, `_runtime_slot`, `promote_to_live`, `demote_live_on_layer`, `clear_layer` e `detect_layer_conflicts` deve passare `dual_active` coerente con la modalità corrente (`MainWindow._dual_output_active` / `DeviceManager.get_output_mode()`). Quando il dual viene disattivato, gli eventuali layer 4-6 ancora live vengono fermati e segnalati in barra di stato.
-9. **I proiettori sono scelti esplicitamente, mai indovinati.** `DeviceManager._resolve_output_screens()` assegna gli schermi esterni alle uscite: nessun proiettore esterno → tutto sul monitor di regia; un proiettore → solo uscita A; due o più → A e B, con l'assegnazione salvata in `QSettings("output/screen_a"/"output/screen_b")`. L'operatore può scambiare A e B dal pannello dei layer (`LiveStatusPanel.set_output_monitors` → `output_screen_changed` → `MainWindow._on_output_screen_selected` → `DeviceManager.set_output_screen`). `get_dual_screens()` usa sempre l'assegnazione manuale finché entrambi gli schermi restano collegati.
+8. **Una cue su B non sparisce mai.** `resolve_output_target(output_target, dual_active)` è la fonte di verità: con il dual spento restituisce `"A"`, così una cue assegnata a B viene proiettata sul proiettore unico invece di finire in una finestra nascosta. Ogni chiamata a `runtime_layer`, `_effective_layer`, `_runtime_slot`, `promote_to_live`, `demote_live_on_layer`, `clear_layer` e `detect_layer_conflicts` deve passare `dual_active` coerente con la modalità corrente (`MainWindow._dual_output_active` / `DeviceManager.get_output_mode()`). Quando il dual viene disattivato, gli eventuali layer 4-6 ancora live o in `PRE` vengono fermati (declassando eventuali gruppi orfani e pulendo countdown/guide su B), il Warm Deck di standby viene risincronizzato e l'evento è segnalato in barra di stato.
+9. **I proiettori sono scelti esplicitamente, mai indovinati.** `DeviceManager._resolve_output_screens()` assegna gli schermi esterni alle uscite: nessun proiettore esterno → tutto sul monitor di regia; un proiettore → solo uscita A; due o più → A e B, con l'assegnazione salvata in `QSettings("output/screen_a"/"output/screen_b")` solo su scelta esplicita o prima inizializzazione (così uno stacco/riattacco HDMI temporaneo non scambia A e B). L'operatore può scambiare A e B dal pannello dei layer (`LiveStatusPanel.set_output_monitors` → `output_screen_changed` → `MainWindow._on_output_screen_selected` → `DeviceManager.set_output_screen`). `get_dual_screens()` usa sempre l'assegnazione manuale finché entrambi gli schermi restano collegati.
 10. **La cuffia PFL richiede una seconda scheda audio.** `DeviceManager.has_multiple_audio_outputs()` conta le uscite esposte dal sistema operativo. Con una sola uscita il selettore cuffia va disattivato (il pre-ascolto finirebbe sull'impianto di sala); il rilevamento avviene a ogni apertura del dialogo e su `audioOutputsChanged`.
+11. **Anti-rientranza su hot-plug e `processEvents()`.** Nei percorsi non-Wayland di `_show_fullscreen_on()` (`OutputWindow` / `QmlOutputWindow`), `QCoreApplication.processEvents()` usa sempre `QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents` (bloccando `GO`/`PANIC`/clic rientranti) ed è protetto dal contatore generazionale `_screen_config_gen` contro riconfigurazioni annidate anche sullo stesso `QScreen`. Analogamente `DeviceManager._apply_output_mode()` deferisce eventuali `_on_screens_changed()` rientranti a fine apply, evitando di mappare l'uscita B su uno schermo appena rimosso.
 
 ### Output Engine: Qt Quick / RHI Zero-Copy e fallback raster
 
@@ -353,6 +354,14 @@ Il costo: l'accoppiamento resta. Se in futuro servisse isolare davvero una parte
 
 > **Regola pratica**: se una funzione non tocca widget, `QTimer` o segnali, il suo posto è `engine/`, non un mixin.
 
+### Contratti di coerenza tra mixin (`V3-08`)
+
+Per evitare derive tra stato UI, Undo/Redo, Autosave e riproduzione in onda:
+- **Invariante di selezione (`_current_index` / `_last_selection_sig`)**: `_refresh_cue_list(..., select_row=...)` mantiene sempre sincronizzati `_current_index`, `_undo.update_current_index()` e invalida `_last_selection_sig` quando opera con `blockSignals(True)` (spostamenti, estrazioni da gruppo, Undo/Redo, apertura/nuovo show).
+- **Guardie `LIVE mode`**: l'ingresso in `set_live_mode(True)` chiude eventuali editor inline e fa flush immediato del debounce Undo/Inspector prima di bloccare la UI; le azioni di modifica/caricamento distruttivo (`_on_new_show`, `_on_open_show`, `_open_recent_project`, `_act_undo`/`_act_redo`, aggiunta cue/azioni/testo, modifiche waveform/envelope/inspector) sono bloccate e disabilitate nei menu finché `_live_mode` è attivo.
+- **Undo/Redo sicuro con cue `LIVE`**: `_restore_snapshot()` ferma il runtime slot (`layer_clear_requested` + reset barra layer) per qualsiasi cue `LIVE` rimossa dallo snapshot, declassa i gruppi rimasti senza figli attivi (`demote_idle_live_groups`), ripulisce `_live_resume_id` se orfano e propaga `live_automation_updated` a tutte le cue `LIVE` ancora in onda.
+- **Emit selettivi in `_apply_inspector_to_cue()`**: modifiche solo metadati (nome, Q, note, pre/post delay, superficie) non emettono `live_volume_changed` né `live_automation_updated`, evitando ritocchi audio spuri durante autosave o edit in regia.
+
 ---
 
 ## 7. Il motore di scena puro
@@ -368,7 +377,9 @@ class ShowEngine:
     next_standby_index(cues, last_fired) -> int
     promote_to_live(cues, cue)                       # demote + LIVE (rispetta output_target)
     demote_all_live(cues)                            # blackout / panic
-    clear_layer(cues, layer, output_target=None)     # stop layer (A, B o entrambe)
+    clear_layer(cues, layer, output_target=None)     # stop layer (A, B o entrambe), salta i GROUP
+    demote_idle_live_groups(cues, active_phase_ids)  # spegne i GROUP con figli tutti fermi/non in attesa
+    follows_on_its_own(cues, cue, released_groups)   # coerenza AUTO_FOLLOW / SEQUENCE / LOOP (anche rilasciati)
     auto_follow_target(cues, finished) -> int
 ```
 
@@ -380,9 +391,9 @@ Ogni metodo riceve la lista `cues` esplicitamente. Motivo concreto: `MainWindow`
 
 Le transizioni di stato devono essere deterministiche e immediate. Emettere segnali Qt le renderebbe asincrone senza alcun beneficio: la UI emette già i propri segnali verso i player (downstream). L'asincronia serve **dopo** il cambio di stato, non durante.
 
-### Il caso `GROUP`
+### Il caso `GROUP` e le `Action Cues`
 
-Un cue `MediaType.GROUP` è una **cartella**, non un media. Quando un figlio va in onda sullo stesso layer, non deve declassare il contenitore. Questa regola è nel motore (`demote_live_on_layer`) ed è coperta da test: era un bug reale, non un'ipotesi.
+Un cue `MediaType.GROUP` è una **cartella**, non un media. Quando un figlio va in onda o viene fermato su un layer, il contenitore non va declassato solo per coincidenza di `layer` (`demote_live_on_layer` e `clear_layer` saltano sempre `MediaType.GROUP`); `demote_idle_live_groups()` spegne il badge `LIVE` solo quando nessun discendente resta `LIVE` o in fase `PRE`/`POST`. Le `Action Cues` operano su slot scheduler dedicati (`>= 1000`), riconciliano le istanze post-Undo via `_resolve_current_cue()`, cancellano le action cue figlie di un gruppo fermato (`target_action_cue_ids()`), e non eseguono mai partenze fantasma se rimosse via Undo durante il `PRE`.
 
 ---
 
@@ -467,25 +478,25 @@ UDP, porta default `53000`. Implementazione binaria 1.0 in puro Python (stringhe
 /pause, /resume                 # idempotenti (pausa / ripresa esplicite)
 /pause_toggle, /toggle_pause    # inversione stato pausa
 /next, /prev
-/cue/<id>/go, /cue/<id>/select
+/cue/<id>/go, /cue/<id>/select  # anche con prefisso /blindcue/cue/<id>/...
 /volume <0.0..1.0>
 ```
 
-Supporta PIN opzionale (con lockout 5 errori / 30 s) e whitelist stretta di IP (rifiuta anche sender vuoti).
+Supporta PIN opzionale (con lockout 5 errori / 30 s) e whitelist stretta di IP (rifiuta anche sender vuoti). Il drain dei datagrammi usa un solo timer `QTimer.singleShot(0, ...)` attivo (`_drain_scheduled`) contro accumuli in raffica.
 
 ### Web (`web_server.py`)
 
-HTTP multi-thread (`timeout = 10s`) con **SSE** per lo stato in tempo reale (`MAX_SSE_CLIENTS = 32`, chiusura immediata via sentinella `_SSE_CLOSE` + `close_connection = True` su `stop()`/`revoke_all_sessions()`).
+HTTP multi-thread (`timeout = 10s`) con **SSE** per lo stato in tempo reale (`MAX_SSE_CLIENTS = 32`, chiusura immediata via sentinella `_SSE_CLOSE` + `close_connection = True` su `stop()`/`revoke_all_sessions()`, rifiuto registrazioni mentre il server è fermo). Le pagine `/` e `/monitor` sono pre-codificate in UTF-8, `broadcast_state()` deduplica i payload JSON identici per evitare traffico SSE inutile a show fermo, e `RemoteManager._on_broadcast_tick()` rallenta il refresh cache a 1 Hz quando non ci sono client SSE connessi. `WebRemoteBridge.activity_changed` e `OscServer.command_received` aggiornano la UI tramite coalescing a 150 ms in `RemoteManager`.
 
 | Endpoint | Uso |
 |---|---|
-| `/` | Telecomando operatore (GO, PANIC, selezione cue) |
-| `/monitor`, `/regia`, `/director`, `/view` | Monitor regista in sola lettura (mostra anche Uscita B se attiva) |
-| `/api/status` | Stato corrente in JSON |
+| `/` | Telecomando operatore (GO, PANIC, selezione cue, Uscita A+B, Countdown, Tappo, loop `∞`, `phase_tag`, `action_label`) |
+| `/monitor`, `/regia`, `/director`, `/view` | Monitor regista in sola lettura (parità Uscita A+B, Countdown, Tappo, loop `∞`, `phase_tag`, `action_label`) |
+| `/api/status` | Stato corrente in JSON (copia difensiva dello snapshot) |
 | `/api/events` | Stream SSE |
 | `/api/action` (POST) | `go`, `panic`, `blackout`, `pause`, `resume`, `pause_toggle`, `next`, `prev`, `cue_go`, `select` |
 
-Sicurezza: PIN a 6 cifre, confronto con `hmac.compare_digest`, blocco dopo errori ripetuti, rate limiting.
+Sicurezza: PIN a 6 cifre letto/scritto sotto `_auth_lock`, confronto con `hmac.compare_digest`, blocco dopo errori ripetuti, rate limiting. `RemoteManager.reconfigure_ports()` gestisce il cambio porte restituendo `(web_ok, osc_ok)` senza esporre attributi privati al dialogo. `SingleInstance` limita `readLine(64)` ai soli comandi `activate\n` e rilascia esplicitamente lock/socket in uscita da `app.exec()`.
 
 ### Il confine importante
 

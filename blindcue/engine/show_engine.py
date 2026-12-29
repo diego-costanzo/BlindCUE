@@ -228,13 +228,55 @@ class ShowEngine:
             output_target, dual_active
         )
         for cue in cues:
-            if cue.layer != layer or cue.status != CueStatus.LIVE:
+            if (
+                cue.layer != layer
+                or cue.status != CueStatus.LIVE
+                or cue.media_type == MediaType.GROUP
+            ):
                 continue
             if target is not None and resolve_output_target(
                 getattr(cue, "output_target", "A"), dual_active
             ) != target:
                 continue
             cue.status = CueStatus.LOADED
+
+    @staticmethod
+    def demote_idle_live_groups(
+        cues: list[Cue],
+        active_phase_ids: set[int] | dict[int, str] | None = None,
+    ) -> None:
+        """Demote LIVE GROUP containers that have children but no active descendant.
+
+        Empty groups keep their LIVE badge until blackout/panic so the operator
+        still sees that their GO fired. Groups with children stay LIVE as long
+        as at least one descendant is LIVE or waiting in a PRE/POST phase, and
+        return to LOADED once the last descendant stops.
+        """
+        phase_ids = set(active_phase_ids or ())
+        by_parent: dict[int, list[Cue]] = {}
+        for c in cues:
+            if c.parent_id is not None:
+                by_parent.setdefault(c.parent_id, []).append(c)
+
+        def _has_active_descendant(group_id: int, visited: set[int]) -> bool:
+            if group_id in visited:
+                return False
+            visited.add(group_id)
+            for child in by_parent.get(group_id, ()):
+                if child.media_type == MediaType.GROUP:
+                    if _has_active_descendant(child.cue_id, visited):
+                        return True
+                elif child.status == CueStatus.LIVE or child.cue_id in phase_ids:
+                    return True
+            return False
+
+        for cue in cues:
+            if cue.media_type != MediaType.GROUP or cue.status != CueStatus.LIVE:
+                continue
+            if not by_parent.get(cue.cue_id):
+                continue
+            if not _has_active_descendant(cue.cue_id, set()):
+                cue.status = CueStatus.LOADED
 
     @staticmethod
     def group_parent(cues: list[Cue], cue: Cue) -> Cue | None:
@@ -264,22 +306,24 @@ class ShowEngine:
         logic so both agree on ``AUTO_FOLLOW``, ``SEQUENCE`` ("Cascata") and
         ``LOOP`` ("Loop Scena") groups, including released loop groups.
         """
-        if cue.follow_mode == FollowMode.AUTO_FOLLOW.value:
-            return True
         parent = ShowEngine.group_parent(cues, cue)
-        if parent is None:
-            return False
-        mode = getattr(parent, "group_mode", "")
-        released = released_groups or ()
-        if mode == GroupMode.LOOP.value and parent.cue_id in released:
-            kids = ShowEngine.children_of(cues, parent.cue_id)
-            return bool(kids and kids[-1].cue_id != cue.cue_id)
-        if mode == GroupMode.SEQUENCE.value:
-            kids = ShowEngine.children_of(cues, parent.cue_id)
-            if kids and kids[-1].cue_id == cue.cue_id:
-                return parent.follow_mode == FollowMode.AUTO_FOLLOW.value
-            return bool(kids)
-        return mode == GroupMode.LOOP.value
+        if parent is not None:
+            mode = getattr(parent, "group_mode", "")
+            released = released_groups or ()
+            if mode == GroupMode.LOOP.value and parent.cue_id in released:
+                # Released Loop Scena wins over the child's own follow flag
+                # (matches auto_follow_target): plays to the last child, then stops.
+                kids = ShowEngine.children_of(cues, parent.cue_id)
+                return bool(kids and kids[-1].cue_id != cue.cue_id)
+            if cue.follow_mode == FollowMode.AUTO_FOLLOW.value:
+                return True
+            if mode == GroupMode.SEQUENCE.value:
+                kids = ShowEngine.children_of(cues, parent.cue_id)
+                if kids and kids[-1].cue_id == cue.cue_id:
+                    return parent.follow_mode == FollowMode.AUTO_FOLLOW.value
+                return bool(kids)
+            return mode == GroupMode.LOOP.value
+        return cue.follow_mode == FollowMode.AUTO_FOLLOW.value
 
     @staticmethod
     def auto_follow_target(
