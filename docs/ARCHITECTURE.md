@@ -206,10 +206,10 @@ Le sezioni (`CueSection`) sono sempre contigue e normalizzate dentro `[cue_in, e
 
 1. **Una sezione `skip=True` non suona per nessun percorso.** Confine naturale, `EndOfMedia`, replay dopo EOF, scrub della forma d'onda e salto manuale passano tutti da `_next_playable_index` / `section_index_for_time` / `jump_to`, che snappano in avanti (o indietro, se non resta nulla di suonabile).
 2. **Il replay riparte dalla prima sezione suonabile**, non dall'ultima: `SectionSequencer.restart()` è chiamato da `play()` (live) e da `_handle_eof()` (anteprima).
-3. **Il latch `_boundary_armed` impedisce il doppio avanzamento.** Dopo ogni `JUMP`/`CONTINUE` i report di posizione e gli `EndOfMedia` in ritardo dal bordo appena lasciato vengono ignorati finché la testa non rientra nella nuova sezione. Senza latch Qt può far scattare lo stesso confine due volte e "mangiare" una ripetizione o un taglio.
+3. **Il latch `_boundary_armed` impedisce il doppio avanzamento.** Dopo ogni `JUMP`/`CONTINUE` (sia tra sezioni che sui loop con `_end_ms`) i report di posizione e gli `EndOfMedia` in ritardo dal bordo appena lasciato vengono ignorati finché la testa non rientra nella nuova finestra. Senza latch Qt può far scattare lo stesso confine due volte e "mangiare" una ripetizione o un taglio.
 4. **`configure_automation()` non sovrascrive mai `_start_ms`**: è il punto IN e la finestra di normalizzazione. Sovrascriverlo sposta le sezioni a ogni ri-configurazione e cambia i tagli sotto i piedi.
-5. **Modificare le sezioni in corsa** (`hot_update_automation`) usa `_refresh_live_sections()` / `_refresh_sections()`: se la sezione in riproduzione è appena stata marcata `skip`, si salta subito alla successiva suonabile.
-6. **Tutte le sezioni saltate** non devono creare loop: il sequencer parcheggia sull'ultima sezione così il cue chiude al confine.
+5. **Modificare le sezioni in corsa** (`hot_update_automation`) usa `_refresh_live_sections()` / `_refresh_sections()`: se la sezione in riproduzione è appena stata marcata `skip`, si salta subito alla successiva suonabile; aggiungere/rimuovere sezioni a caldo riallinea l'indice al playhead corrente e risincronizza i loop nativi del backend (`_sync_native_loop_mode`).
+6. **Tutte le sezioni saltate** non devono creare loop né far suonare l'ultima sezione saltata: se `last_playable_index() is None`, `LivePlayer` e `TestPlayer` chiudono subito la cue in avvio o hot-update.
 
 La copertura di regressione è in `tests/test_sections_playback.py`.
 
@@ -251,9 +251,9 @@ Il motivo è la testabilità: `tests/test_main_live_wiring.py` la invoca headles
 
 ### Perché le closure di regia restano in `main.py`
 
-`main.py` **non contiene logica di dominio**: è un modulo di *bootstrap e wiring*. Le sue ~40 funzioni annidate dentro `wire_live_controller()` sono callback e slot che devono condividere lo stesso stato di regia (`live_players`, `output_win`, `output_win_b`, `scheduler`, `active_live_cues`, `layer_fire_gen`, `live_durations`, `live_positions`, `live_image_envelopes`).
+`main.py` **non contiene logica di dominio**: è un modulo di *bootstrap e wiring*. Le sue ~40 funzioni annidate dentro `wire_live_controller()` sono callback e slot che condividono lo stato di regia raccolto nella micro-struttura Qt-free `LiveRuntimeState` (`engine/live_state.py`: `active_live_cues`, `layer_fire_gen`, `active_cue_gen`, `live_durations`, `live_positions`, `live_image_envelopes`, `paused_layers_by_global`, `fading_layers`) insieme a `live_players`, `output_win`, `output_win_b` e `scheduler`.
 
-Estrarre quelle closure in moduli separati richiederebbe, per ogni chiamata, 10+ parametri oppure un oggetto di contesto condiviso: più righe totali, più accoppiamento e un rischio maggiore di regressione in live. Ogni logica che può essere testata senza Qt è già stata spostata in `engine/show_engine.py`; ogni logica di interfaccia è nei 22 mixin del pacchetto `ui/main_window/`.
+Estrarre quelle closure in moduli separati richiederebbe, per ogni chiamata, 10+ parametri oppure un oggetto di contesto condiviso: più righe totali, più accoppiamento e un rischio maggiore di regressione in live. Ogni logica pura che può essere testata senza Qt vive in `engine/show_engine.py` e `engine/live_state.py`; ogni logica di interfaccia è nei 22 mixin del pacchetto `ui/main_window/`.
 
 **Regola per chi fa un fork**: se una nuova funzione non ha bisogno di accedere a `MainWindow` e ai suoi attributi, il suo posto *non* è `main.py`. Se invece è un passaggio dell'ordine di avvio (es. "prima crea la finestra, poi assegna lo schermo"), deve restare qui, perché quell'ordine è esso stesso parte della specifica.
 

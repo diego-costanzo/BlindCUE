@@ -111,8 +111,10 @@ PR_TRIAGE_REPORT.md
 /docs/AUDIT_LOGBOOK.md
 /docs/AUDIT_PLAN.md
 /docs/AUDIT_PLAN_V2.md
+/docs/AUDIT_PLAN_V3.md
 /docs/LIVE_TEST_PLAYBOOK.md
 /docs/TEST_FINDINGS.md
+/tools/audit_v3_preflight.py
 /tools/auto_go_driver.py
 /tools/bench_output_qml.py
 /tools/stress_monitor.py

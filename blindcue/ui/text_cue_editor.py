@@ -75,11 +75,11 @@ class TextPreviewCanvas(QWidget):
         px_ok = pos_x is not None and math.isfinite(float(pos_x))
         py_ok = pos_y is not None and math.isfinite(float(pos_y))
         self._free_pos = px_ok or py_ok
-        if px_ok:
+        if px_ok and pos_x is not None:
             self._pos_x = max(0.03, min(0.97, float(pos_x)))
         else:
             self._pos_x = 0.18 if align == "left" else (0.82 if align == "right" else 0.5)
-        if py_ok:
+        if py_ok and pos_y is not None:
             self._pos_y = max(0.03, min(0.97, float(pos_y)))
         else:
             self._pos_y = 0.16 if position == "top" else (0.5 if position == "center" else 0.84)

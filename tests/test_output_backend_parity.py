@@ -591,3 +591,35 @@ def test_parity_wayland_screen_check_and_direct_fullscreen(qapp, monkeypatch, ba
         assert not win._sink_size_connections
     assert os.environ.get(BLINDCUE_OUTPUT_BACKEND) == backend
     win.deleteLater()
+
+
+@pytest.mark.parametrize("backend", ["raster", "qml"])
+def test_parity_prewarm_and_master_fade_cleanup(qapp, monkeypatch, tmp_path, backend):
+    """prewarm_image, panic_blackout master fade stop, and reset_layer_master_opacity match on both backends."""
+    win = _make_window(monkeypatch, backend)
+    try:
+        cue_img = _save_solid_png(tmp_path / "warm.png", 320, 180, QColor(30, 140, 200, 255))
+        assert win.prewarm_image(cue_img, scale=1.0) is True
+        win._image_prewarm_pool.waitForDone(3000)
+        QApplication.processEvents()
+        assert len(win._image_cache) == 1
+        assert win.prewarm_image(cue_img, scale=1.0) is False
+
+        # reset_layer_master_opacity clears both timer and clock
+        win.show_image(1, cue_img)
+        win.fade_layer_master(1, 0.2, 1.0)
+        assert 1 in win._master_fade_timers
+        assert 1 in win._master_fade_clocks
+        win.reset_layer_master_opacity(1)
+        assert 1 not in win._master_fade_timers
+        assert 1 not in win._master_fade_clocks
+
+        # panic_blackout stops running master fade timers as well as clocks
+        win.fade_layer_master(1, 0.1, 1.0)
+        assert 1 in win._master_fade_timers
+        win.panic_blackout()
+        assert 1 not in win._master_fade_timers
+        assert not win._master_fade_clocks
+    finally:
+        win.force_close()
+        win.deleteLater()

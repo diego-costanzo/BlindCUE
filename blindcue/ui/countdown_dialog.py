@@ -221,7 +221,7 @@ class CountdownController(QObject):
 
     def add_seconds(self, delta_sec: int) -> None:
         """Add or subtract seconds on a running/paused duration countdown."""
-        if self._cfg.mode == "clock" and not self._is_quick_test:
+        if self._cfg.mode in ("clock", "stopwatch") and not self._is_quick_test:
             return
         if self._state == "RUNNING" and self._end_monotonic is not None:
             self._end_monotonic += float(delta_sec)
@@ -304,6 +304,8 @@ class CountdownController(QObject):
 
         if self._cfg.mode == "stopwatch" and not self._is_quick_test and self._start_monotonic is not None:
             self._fire_start_trigger_if_needed()
+            if self._state != "RUNNING" or self._start_monotonic is None:
+                return
             elapsed = max(0.0, time.monotonic() - self._start_monotonic)
             sw_cfg = CountdownConfig.from_dict({**self._cfg.to_dict(), "climax_10s": False})
             img = render_countdown_image(
@@ -337,6 +339,8 @@ class CountdownController(QObject):
             return
 
         self._fire_start_trigger_if_needed()
+        if self._state != "RUNNING":
+            return
 
         want_interval = 33 if (self._cfg.climax_10s and rem <= 10.5) else 100
         if self._timer.interval() != want_interval:

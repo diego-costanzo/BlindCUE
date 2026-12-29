@@ -255,6 +255,33 @@ class ShowEngine:
         return getattr(parent, "group_mode", "") if parent is not None else ""
 
     @staticmethod
+    def follows_on_its_own(
+        cues: list[Cue], cue: Cue, released_groups: set[int] | None = None
+    ) -> bool:
+        """True when the end of *cue* starts the next cue without a manual GO.
+
+        Shared by the live orchestrator (``main.py``) and the UI clock warning
+        logic so both agree on ``AUTO_FOLLOW``, ``SEQUENCE`` ("Cascata") and
+        ``LOOP`` ("Loop Scena") groups, including released loop groups.
+        """
+        if cue.follow_mode == FollowMode.AUTO_FOLLOW.value:
+            return True
+        parent = ShowEngine.group_parent(cues, cue)
+        if parent is None:
+            return False
+        mode = getattr(parent, "group_mode", "")
+        released = released_groups or ()
+        if mode == GroupMode.LOOP.value and parent.cue_id in released:
+            kids = ShowEngine.children_of(cues, parent.cue_id)
+            return bool(kids and kids[-1].cue_id != cue.cue_id)
+        if mode == GroupMode.SEQUENCE.value:
+            kids = ShowEngine.children_of(cues, parent.cue_id)
+            if kids and kids[-1].cue_id == cue.cue_id:
+                return parent.follow_mode == FollowMode.AUTO_FOLLOW.value
+            return bool(kids)
+        return mode == GroupMode.LOOP.value
+
+    @staticmethod
     def auto_follow_target(
         cues: list[Cue], finished_cue: Cue, released_groups: set[int] | None = None
     ) -> int:

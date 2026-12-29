@@ -662,3 +662,39 @@ def test_countdown_dialog_start_options_ui_defaults_and_selection(qapp):
         dlg.close()
         dlg.deleteLater()
         ctrl.stop(clear_overlay=False)
+
+
+def test_countdown_start_reentrancy_and_stopwatch_add_seconds_guard(qapp):
+    """Emergency stop inside start_triggered must not emit stale frames; stopwatch ignores add_seconds."""
+    ctrl = CountdownController()
+    frames: list[tuple[str, int]] = []
+    statuses: list[tuple[str, str]] = []
+    ctrl.frame_ready.connect(lambda t, l, _img: frames.append((t, l)))
+    ctrl.status_changed.connect(lambda st, txt: statuses.append((st, txt)))
+
+    def _abort_on_start(_clear: bool, _act: str, _cid) -> None:
+        ctrl.emergency_stop()
+
+    ctrl.start_triggered.connect(_abort_on_start)
+    try:
+        ctrl.arm_or_start(
+            CountdownConfig(mode="duration", duration_sec=20, start_action="go_next")
+        )
+        assert ctrl.state() == "IDLE"
+        assert frames == []
+        assert statuses[-1][0] == "IDLE"
+
+        # Stopwatch paused: add_seconds must be a no-op (must not render paused_remaining=10s)
+        ctrl.start_triggered.disconnect(_abort_on_start)
+        frames.clear()
+        statuses.clear()
+        ctrl.arm_or_start(CountdownConfig(mode="stopwatch"))
+        ctrl.pause_toggle()
+        assert ctrl.state() == "PAUSED"
+        frames_before = len(frames)
+        status_before = statuses[-1]
+        ctrl.add_seconds(10)
+        assert len(frames) == frames_before
+        assert statuses[-1] == status_before
+    finally:
+        ctrl.stop(clear_overlay=False)

@@ -541,14 +541,24 @@ class SectionSequencer:
         """True when the cue really has sections (one section is just the whole cue)."""
         return len(self.sections) >= 2
 
-    def update_live_sections(self, sections: Sequence[CueSection], eff_end: float | None = None) -> None:
+    def update_live_sections(
+        self,
+        sections: Sequence[CueSection],
+        eff_end: float | None = None,
+        *,
+        current_pos_sec: float | None = None,
+    ) -> None:
         """Hot-reload loop/skip flags mid-playback without losing current index.
 
         If the operator marks the playing section as *skip*, the sequencer leaves it
         at once (next playable section, or the last playable one so the cue closes
         at its boundary).  A skipped section must never keep playing just because it
-        was already active when the flag changed.
+        was already active when the flag changed.  When *current_pos_sec* is given
+        and sections are newly activated or their count changes, re-aligns
+        ``current_index`` to the section covering the current playhead.
         """
+        was_active = self.active
+        prev_len = len(self.sections)
         if eff_end is not None:
             e_end = float(eff_end)
             if math.isfinite(e_end) and e_end > self.cue_in:
@@ -561,11 +571,28 @@ class SectionSequencer:
             self.released_index = None
             return
         prev_index = self.current_index
-        self.current_index = min(self.current_index, len(self.sections) - 1)
-        if self.released_index is not None and (
-            self.released_index >= len(self.sections) or self.current_index != prev_index
+        if (
+            current_pos_sec is not None
+            and math.isfinite(float(current_pos_sec))
+            and (not was_active or len(self.sections) != prev_len)
         ):
-            self.released_index = None
+            aligned = self.section_index_for_time(float(current_pos_sec))
+            if aligned is not None:
+                self.current_index = aligned
+                if not was_active or aligned != prev_index:
+                    self.iteration = 0
+                    self.released_index = None
+            else:
+                self.current_index = len(self.sections) - 1
+                self.iteration = 0
+                self.released_index = None
+                return
+        else:
+            self.current_index = min(self.current_index, len(self.sections) - 1)
+            if self.released_index is not None and (
+                self.released_index >= len(self.sections) or self.current_index != prev_index
+            ):
+                self.released_index = None
         cur = self.sections[self.current_index]
         if cur.skip:
             nxt = self._next_playable_index(self.current_index + 1)
@@ -614,7 +641,7 @@ class SectionSequencer:
             return None
         for idx, sec in enumerate(self.sections):
             sec_end = sec.end if sec.end is not None else self.eff_end
-            if sec_end >= position:
+            if position < sec_end:
                 nxt = self._next_playable_index(idx)
                 if nxt is not None:
                     return nxt

@@ -132,3 +132,28 @@ def test_forced_flag_does_not_survive_an_empty_list(window):
     _make_live(window, 0)
     window._on_go()
     assert window._fired == []
+
+
+def test_exclusive_group_blocks_only_while_descendants_run(window):
+    from models.cue import Cue, CueStatus, MediaType
+
+    grp = Cue(name="Exclusive Scene", media_type=MediaType.GROUP, file_path="", cue_id=9300, exclusive=True)
+    child = _cue(10, parent_id=9300)
+    next_cue = _cue(11)
+    window._cues = [grp, child, next_cue]
+
+    # Empty or finished group container staying LIVE must NOT lock out GO permanently
+    grp.status = CueStatus.LIVE
+    child.status = CueStatus.LOADED
+    window._on_go()
+    assert len(window._fired) == 1
+
+    # While a child is LIVE, the exclusive group blocks manual GO
+    child.status = CueStatus.LIVE
+    window._on_go()
+    assert len(window._fired) == 1
+
+    # Once the child finishes, GO is allowed again even though the container badge stays LIVE
+    child.status = CueStatus.LOADED
+    window._on_go()
+    assert len(window._fired) == 2

@@ -32,12 +32,10 @@ from PySide6.QtCore import (
     QEvent,
     QObject,
     QPointF,
-    QRunnable,
     Qt,
     QThreadPool,
     QTimer,
     QUrl,
-    Signal,
 )
 from PySide6.QtGui import (
     QColor,
@@ -46,7 +44,6 @@ from PySide6.QtGui import (
     QImage,
     QKeyEvent,
     QMatrix4x4,
-    QPainterPath,
     QPolygonF,
     QScreen,
     QTransform,
@@ -64,20 +61,35 @@ from ui.layout_math import (
     stage_image_max_edge,
 )
 from ui.output_common import (
+    EXTERNAL_WINDOW_FLAGS,
+    SIMULATED_FLAG_MASK,
+    TITLE_LIVE_OUTPUT,
+    TITLE_SIMULATED_MONITOR,
+    ImagePrewarmRunnable,
     apply_polygon_mask_to_image,
+    build_image_cache_key,
     build_surface_mask_image,
-    build_surface_mask_path,
+    cancel_single_shot_timer,
+    clone_surface_map,
     compute_canvas_size,
+    compute_output_resolution,
     default_simulated_geometry,
-    disconnect_signal,
+    handle_output_key_press,
+    has_valid_simulated_geometry,
+    is_geometry_on_any_screen,
     is_valid_screen,
+    is_wayland_platform,
+    lookup_surface,
+    resolve_span_screens,
     safe_duration,
     safe_finite_float,
     safe_opacity,
+    set_fade_clocks_paused,
     simulated_monitor_flags,
     stop_timer_entry,
     surface_needs_mask,
     sync_simulated_transient_parent,
+    union_screen_geometry,
 )
 from ui.tappo_pattern import (
     BLACK_TAPPO_TOKEN,
@@ -112,38 +124,6 @@ def _ensure_qml_types_registered() -> None:
 
 _safe_duration = safe_duration
 _safe_opacity = safe_opacity
-
-
-class _ImagePrewarmSignals(QObject):
-    """Cross-thread delivery of background-decoded stage QImages."""
-
-    ready = Signal(int, object, object, object)  # (gen, img_key, QImage, worker)
-
-
-class _ImagePrewarmRunnable(QRunnable):
-    """Decode and prescale an upcoming stage image off the GUI thread."""
-
-    def __init__(
-        self,
-        gen: int,
-        img_key: tuple[str, int, int, int],
-        file_path: str,
-        max_edge: int,
-    ) -> None:
-        super().__init__()
-        self.setAutoDelete(False)
-        self.signals = _ImagePrewarmSignals()
-        self._gen = gen
-        self._img_key = img_key
-        self._file_path = file_path
-        self._max_edge = max_edge
-
-    def run(self) -> None:
-        try:
-            img = load_scaled_qimage(self._file_path, self._max_edge)
-        except Exception:  # noqa: BLE001 - background prewarm must never crash worker
-            img = QImage()
-        self.signals.ready.emit(self._gen, self._img_key, img, self)
 
 
 class QmlOutputWindow(QQuickView):
@@ -185,7 +165,7 @@ class QmlOutputWindow(QQuickView):
         self._image_prewarm_pool.setMaxThreadCount(1)
         self._prewarm_queue: deque[tuple[int, tuple[str, int, int, int], str, int]] = deque()
         self._prewarm_inflight: set[tuple[str, int, int, int]] = set()
-        self._active_prewarm_workers: set[_ImagePrewarmRunnable] = set()
+        self._active_prewarm_workers: set[ImagePrewarmRunnable] = set()
         self._prewarm_gen: int = 0
         self._calib_visible: bool = False
         self._active_calib_surface_id: str | None = None
@@ -310,14 +290,7 @@ class QmlOutputWindow(QQuickView):
         self._fallback_gen += 1
         timer = self._fallback_timer
         self._fallback_timer = None
-        if timer is not None:
-            try:
-                if timer.isActive():
-                    timer.stop()
-            except RuntimeError:
-                pass
-            disconnect_signal(getattr(timer, "timeout", None))
-            timer.deleteLater()
+        cancel_single_shot_timer(timer)
 
     # ── QWidget compatibility shims ───────────────────────────────────
 
@@ -1008,14 +981,7 @@ class QmlOutputWindow(QQuickView):
 
     def set_master_fades_paused(self, paused: bool) -> None:
         """Pause All: hold running layer opacity fades, then resume from the paused point."""
-        now = time.monotonic()
-        for clock in self._master_fade_clocks.values():
-            if paused and clock[1] is None:
-                clock[1] = now
-            elif not paused and clock[1] is not None:
-                if clock[0] is not None:
-                    clock[0] += now - clock[1]
-                clock[1] = None
+        set_fade_clocks_paused(self._master_fade_clocks, paused)
 
     # ── Static Images, Mirrored Frames & Layer Fades (Step 3) ─────────
 
@@ -1158,11 +1124,7 @@ class QmlOutputWindow(QQuickView):
         self._update_tappo_visibility()
 
     def _image_cache_key(self, file_path: str, max_edge: int) -> tuple[str, int, int, int]:
-        try:
-            st = os.stat(file_path)
-            return (file_path, st.st_mtime_ns, st.st_size, max_edge)
-        except OSError:
-            return (file_path, 0, 0, max_edge)
+        return build_image_cache_key(file_path, max_edge)
 
     def _store_cached_image(self, img_key: tuple[str, int, int, int], img: QImage) -> None:
         if img.isNull():
@@ -1183,7 +1145,7 @@ class QmlOutputWindow(QQuickView):
             if img_key in self._image_cache:
                 self._prewarm_inflight.discard(img_key)
                 continue
-            worker = _ImagePrewarmRunnable(gen, img_key, file_path, max_edge)
+            worker = ImagePrewarmRunnable(gen, img_key, file_path, max_edge)
             worker.signals.ready.connect(
                 self._on_image_prewarmed,
                 Qt.ConnectionType.QueuedConnection,
@@ -1197,7 +1159,7 @@ class QmlOutputWindow(QQuickView):
         gen: int,
         img_key: tuple[str, int, int, int],
         img: QImage,
-        worker: _ImagePrewarmRunnable,
+        worker: ImagePrewarmRunnable,
     ) -> None:
         self._active_prewarm_workers.discard(worker)
         if gen == self._prewarm_gen:
@@ -1738,11 +1700,6 @@ class QmlOutputWindow(QQuickView):
         slice_y = float(win_h) * safe_finite_float(surf.y, 0.0) + geom.vis_y
         return geom, slice_x, slice_y, QMatrix4x4()
 
-    @staticmethod
-    def _build_surface_mask_path(surf: SurfaceDefinition, w: float, h: float) -> QPainterPath:
-        """Build alpha cutout path for ELLIPSE or HOLE surface masks."""
-        return build_surface_mask_path(surf, w, h)
-
     def _build_surface_mask_image(self, surf: SurfaceDefinition, w: float, h: float) -> QImage:
         """Build (with bounded 8-entry LRU cache) the alpha mask QImage for *surf*."""
         return build_surface_mask_image(surf, w, h, self._surface_mask_cache, max_entries=8)
@@ -1776,12 +1733,7 @@ class QmlOutputWindow(QQuickView):
 
     def set_surfaces(self, surfaces: list[SurfaceDefinition]) -> None:
         """Update active virtual surfaces list and dynamically re-map all live layers."""
-        new_map: dict[str, SurfaceDefinition] = {}
-        for s in surfaces:
-            new_map[s.surface_id] = s.clone()
-        if DEFAULT_SURFACE_ID not in new_map:
-            new_map[DEFAULT_SURFACE_ID] = create_default_surface()
-        self._surfaces = new_map
+        self._surfaces = clone_surface_map(surfaces)
 
         for layer in (1, 2, 3):
             self._reapply_video_layout(layer)
@@ -1795,13 +1747,7 @@ class QmlOutputWindow(QQuickView):
 
     def get_surface(self, surface_id: str | None) -> SurfaceDefinition:
         """Retrieve surface by ID with fallback to default full screen."""
-        if not surface_id:
-            surface_id = DEFAULT_SURFACE_ID
-        return (
-            self._surfaces.get(surface_id)
-            or self._surfaces.get(DEFAULT_SURFACE_ID)
-            or create_default_surface()
-        )
+        return lookup_surface(self._surfaces, surface_id)
 
     def set_calibration_guides_visible(
         self,
@@ -1841,7 +1787,7 @@ class QmlOutputWindow(QQuickView):
         """
         if not self._is_valid_screen(screen):
             return
-        if (QGuiApplication.platformName() or "").lower().startswith("wayland"):
+        if is_wayland_platform():
             self.setScreen(screen)
             self.showFullScreen()
             return
@@ -1895,14 +1841,10 @@ class QmlOutputWindow(QQuickView):
             if self.isVisible() and self.transientParent() is not None:
                 self.hide()
             self._sync_transient_parent()
-            self.setFlags(
-                Qt.WindowType.FramelessWindowHint
-                | Qt.WindowType.WindowStaysOnTopHint
-                | Qt.WindowType.Window
-            )
+            self.setFlags(EXTERNAL_WINDOW_FLAGS)
             self._bind_to_screen(valid_screen)
             self._sync_transient_parent()
-            self.setTitle("BlindCue – Live Output")
+            self.setTitle(TITLE_LIVE_OUTPUT)
             self.setCursor(QCursor(Qt.CursorShape.BlankCursor))
             if valid_screen is not None:
                 self._show_fullscreen_on(valid_screen)
@@ -1918,7 +1860,7 @@ class QmlOutputWindow(QQuickView):
             self.setFlags(simulated_monitor_flags(always_on_top=self._simulated_on_top))
             self._bind_to_screen(valid_screen)
             self._sync_transient_parent()
-            self.setTitle("BlindCue – Live Output [Monitor Simulato]")
+            self.setTitle(TITLE_SIMULATED_MONITOR)
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
             dgeo = default_simulated_geometry(valid_screen)
             if dgeo is not None:
@@ -1943,7 +1885,7 @@ class QmlOutputWindow(QQuickView):
         was_visible = self.isVisible()
         was_fullscreen = self.isFullScreen()
         saved_geo = self.geometry()
-        has_valid_geo = saved_geo.width() >= 160 and saved_geo.height() >= 90
+        has_valid_geo = has_valid_simulated_geometry(saved_geo)
 
         if not was_fullscreen:
             if was_visible:
@@ -1951,7 +1893,7 @@ class QmlOutputWindow(QQuickView):
             self.setFlags(simulated_monitor_flags(always_on_top=self._simulated_on_top))
             self._bind_to_screen(self._target_screen)
             self._sync_transient_parent()
-            self.setTitle("BlindCue – Live Output [Monitor Simulato]")
+            self.setTitle(TITLE_SIMULATED_MONITOR)
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
             if has_valid_geo:
                 self.setGeometry(saved_geo)
@@ -1989,28 +1931,18 @@ class QmlOutputWindow(QQuickView):
         self._target_screen = target
 
         saved_geo = self.geometry()
-        has_valid_geo = saved_geo.width() >= 160 and saved_geo.height() >= 90
-        screens = QGuiApplication.screens()
-        on_any_screen = (
-            not screens
-            or (QGuiApplication.platformName() or "").lower().startswith("wayland")
-            or any(s.geometry().intersects(saved_geo) for s in screens)
-        )
+        has_valid_geo = has_valid_simulated_geometry(saved_geo)
+        on_any_screen = is_geometry_on_any_screen(saved_geo)
 
         if not self.isFullScreen():
             expected_flags = simulated_monitor_flags(always_on_top=self._simulated_on_top)
-            flag_mask = (
-                Qt.WindowType.FramelessWindowHint
-                | Qt.WindowType.WindowStaysOnTopHint
-                | Qt.WindowType.WindowCloseButtonHint
-            )
-            if (self.flags() & flag_mask) != (expected_flags & flag_mask):
+            if (self.flags() & SIMULATED_FLAG_MASK) != (expected_flags & SIMULATED_FLAG_MASK):
                 if self.isVisible():
                     self.hide()
                 self.setFlags(expected_flags)
             self._bind_to_screen(target)
             self._sync_transient_parent()
-            self.setTitle("BlindCue – Live Output [Monitor Simulato]")
+            self.setTitle(TITLE_SIMULATED_MONITOR)
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
             if has_valid_geo and on_any_screen:
                 self.setGeometry(saved_geo)
@@ -2053,7 +1985,7 @@ class QmlOutputWindow(QQuickView):
             return
         if not self._is_valid_screen(target):
             return
-        if (QGuiApplication.platformName() or "").lower().startswith("wayland"):
+        if is_wayland_platform():
             if self.screen() == target:
                 return
         elif target.geometry().contains(self.frameGeometry().center()):
@@ -2090,18 +2022,12 @@ class QmlOutputWindow(QQuickView):
 
     def enter_span_mode(self, screens: list[QScreen] | None = None) -> bool:
         """Map the output window as a single canvas over *screens*."""
-        if screens is None:
-            primary = QGuiApplication.primaryScreen()
-            screens = [s for s in QGuiApplication.screens() if s != primary]
-
-        targets = [s for s in screens if self._is_valid_screen(s)]
+        targets = resolve_span_screens(screens)
         if not targets:
             logger.warning("[OUTPUT-QML] Span richiesto ma nessuno schermo esterno disponibile")
             return False
 
-        combined_geo = targets[0].geometry()
-        for s in targets[1:]:
-            combined_geo = combined_geo.united(s.geometry())
+        combined_geo = union_screen_geometry(targets)
 
         self._span_screens = list(targets)
         self._target_screen = targets[0]
@@ -2109,11 +2035,7 @@ class QmlOutputWindow(QQuickView):
         if self.isVisible() and self.transientParent() is not None:
             self.hide()
         self._sync_transient_parent()
-        self.setFlags(
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.Window
-        )
+        self.setFlags(EXTERNAL_WINDOW_FLAGS)
         self._bind_to_screen(targets[0])
         self._sync_transient_parent()
         # Leave fullscreen before setting an explicit geometry: while fullscreen,
@@ -2145,19 +2067,13 @@ class QmlOutputWindow(QQuickView):
 
     def get_output_resolution(self) -> tuple[int, int]:
         """Return the effective resolution (w, h) in pixels of the projector output."""
-        if self.width() > 100 and self.height() > 100:
-            return self._canvas_size()
-        valid_span = self.spanned_screens()
-        if valid_span:
-            geo = valid_span[0].geometry()
-            for s in valid_span[1:]:
-                geo = geo.united(s.geometry())
-            return geo.width(), geo.height()
-        scr = self.current_target_screen()
-        if scr is not None:
-            geo = scr.geometry()
-            return geo.width(), geo.height()
-        return 1920, 1080
+        return compute_output_resolution(
+            self.width(),
+            self.height(),
+            self._canvas_size,
+            self.spanned_screens(),
+            self.current_target_screen(),
+        )
 
     def toggle_fullscreen(self) -> None:
         """Toggle fullscreen mode on the current screen."""
@@ -2168,7 +2084,7 @@ class QmlOutputWindow(QQuickView):
             self.setFlags(simulated_monitor_flags(always_on_top=self._simulated_on_top))
             self._bind_to_screen(target)
             self._sync_transient_parent()
-            self.setTitle("BlindCue – Live Output [Monitor Simulato]")
+            self.setTitle(TITLE_SIMULATED_MONITOR)
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
             self.showNormal()
         else:
@@ -2176,15 +2092,11 @@ class QmlOutputWindow(QQuickView):
                 self.hide()
             if self.transientParent() is not None:
                 self.setTransientParent(None)
-            self.setFlags(
-                Qt.WindowType.FramelessWindowHint
-                | Qt.WindowType.WindowStaysOnTopHint
-                | Qt.WindowType.Window
-            )
+            self.setFlags(EXTERNAL_WINDOW_FLAGS)
             self._bind_to_screen(target)
             if self.transientParent() is not None:
                 self.setTransientParent(None)
-            self.setTitle("BlindCue – Live Output")
+            self.setTitle(TITLE_LIVE_OUTPUT)
             self.setCursor(QCursor(Qt.CursorShape.BlankCursor))
             if target is not None:
                 self._show_fullscreen_on(target)
@@ -2262,22 +2174,13 @@ class QmlOutputWindow(QQuickView):
     def keyPressEvent(self, event: QKeyEvent) -> None:
         """F7 toggles calibration guides; F11 toggles fullscreen on preview;
         Esc exits fullscreen on preview (never closes external output)."""
-        if event.key() == Qt.Key.Key_F7:
-            self.toggle_calibration_guides()
-            event.accept()
-            return
-        if event.key() == Qt.Key.Key_F11:
-            if not self._is_external:
-                self.toggle_fullscreen()
-            event.accept()
-            return
-        if event.key() == Qt.Key.Key_Escape:
-            if not self._is_external:
-                if self.isFullScreen():
-                    self.toggle_fullscreen()
-                event.accept()
-                return
-            event.ignore()
+        if handle_output_key_press(
+            event,
+            is_external=self._is_external,
+            is_fullscreen=self.isFullScreen(),
+            toggle_calibration_guides=self.toggle_calibration_guides,
+            toggle_fullscreen=self.toggle_fullscreen,
+        ):
             return
         super().keyPressEvent(event)
 

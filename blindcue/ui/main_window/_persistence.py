@@ -257,7 +257,9 @@ class _PersistenceMixin:
         except Exception as exc:  # noqa: BLE001 - a broken settings backend must not block the UI
             logger.warning("[PROJECT] Cannot read recent projects: %s", exc)
             return []
-        paths = [str(p) for p in (raw or []) if isinstance(p, str) and p.strip()]
+        if not isinstance(raw, (list, tuple)):
+            return []
+        paths = [str(p) for p in raw if isinstance(p, str) and p.strip()]
         return paths[: self._RECENT_PROJECTS_LIMIT]
 
     @staticmethod

@@ -484,13 +484,6 @@ class WaveformWidget(QWidget):
 
     # ── Mouse Hit-Testing & Interaction ───────────────────────────────
 
-    def _hit_test_target(self, x: float, y: float) -> str:
-        """Compatibility helper returning 'IN', 'OUT', or 'PLAYHEAD' for top-level handle tests."""
-        kind, _idx = self._hit_test_detailed(x, y)
-        if kind in ("IN", "OUT"):
-            return kind
-        return "PLAYHEAD"
-
     def _hit_test_detailed(self, x: float, y: float) -> tuple[str, int]:
         """Priority hit test: Point > Fade Pallini > IN/OUT > Section Dividers > Envelope Line > Playhead."""
         if self._duration_sec <= 0:

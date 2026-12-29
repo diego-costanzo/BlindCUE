@@ -1278,3 +1278,232 @@ def test_show_reset_disarms_armed_countdown_and_output_image_stops_video_fade(qa
             obj.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         QCoreApplication.processEvents()
+
+
+def test_v304_outgoing_eof_and_duplicate_post_preserve_pending_pre(live_harness, tmp_path):
+    """Outgoing cue EOF/error while a replacement waits in PRE must not hijack the layer; duplicate EOF keeps POST."""
+    mw = live_harness["main_win"]
+    lp1 = live_harness["live_players"][1]
+    ctrl = live_harness["controller"]
+    scheduler = live_harness["scheduler"]
+
+    f1 = _make_dummy_media(tmp_path, "out_a.wav")
+    f2 = _make_dummy_media(tmp_path, "unrelated_next.wav")
+    f3 = _make_dummy_media(tmp_path, "replacement_pre.wav")
+
+    cue_a = Cue(
+        cue_id=301,
+        name="Outgoing A",
+        file_path=f1,
+        media_type=MediaType.AUDIO,
+        layer=1,
+        post_delay=1.5,
+        follow_mode=FollowMode.AUTO_FOLLOW.value,
+    )
+    cue_next = Cue(
+        cue_id=302,
+        name="Auto-Follow Next",
+        file_path=f2,
+        media_type=MediaType.AUDIO,
+        layer=1,
+    )
+    cue_b = Cue(
+        cue_id=303,
+        name="Replacement PRE B",
+        file_path=f3,
+        media_type=MediaType.AUDIO,
+        layer=1,
+        pre_delay=0.12,
+    )
+    mw._cues = [cue_a, cue_next, cue_b]
+    mw._refresh_cue_list()
+
+    # 1. Start cue_a, then schedule cue_b in PRE on Layer 1
+    mw.cue_fired.emit(cue_a)
+    mw.cue_fired.emit(cue_b)
+    pre_before = scheduler.pending_for_layer(1, "PRE")
+    assert pre_before is not None
+    gen_b = ctrl["layer_fire_gen"][1]
+
+    # 2. Outgoing cue_a hits EOF before cue_b's PRE finishes:
+    #    must retire cue_a quietly without scheduling POST or firing cue_next
+    lp1.signals.eof_reached.emit()
+    assert cue_a.status == CueStatus.LOADED
+    assert 1 not in ctrl["active_live_cues"]
+    assert scheduler.pending_for_layer(1, "POST") is None
+    assert scheduler.pending_for_layer(1, "PRE") is pre_before
+    assert ctrl["layer_fire_gen"][1] == gen_b
+    assert cue_next.status != CueStatus.LIVE
+    assert mw._live_clocks.cue_time(cue_b.cue_id) is not None
+
+    # 3. cue_b launches normally when its PRE expires
+    assert _wait_until(lambda: ctrl["active_live_cues"].get(1) is cue_b, timeout_sec=1.0)
+    assert cue_b.status == CueStatus.LIVE
+
+    # 4. Duplicate EOF while already in POST delay must NOT reset the POST timer
+    cue_b.post_delay = 0.5
+    lp1.signals.eof_reached.emit()
+    post_win = scheduler.pending_for_layer(1, "POST")
+    assert post_win is not None
+    scheduler.step_for_test(0.25)
+    elapsed_mid = post_win.elapsed_sec
+    assert elapsed_mid >= 0.24
+    lp1.signals.eof_reached.emit()
+    assert scheduler.pending_for_layer(1, "POST") is post_win
+    assert post_win.elapsed_sec == elapsed_mid
+
+
+def test_v304_launch_failure_reverts_exclusive_live_status(live_harness, tmp_path, monkeypatch):
+    """Exception inside _launch_cue_now must revert CueStatus.LIVE so an exclusive cue never locks GO."""
+    mw = live_harness["main_win"]
+    lp1 = live_harness["live_players"][1]
+    ctrl = live_harness["controller"]
+
+    bad_cue = Cue(
+        cue_id=310,
+        name="Exclusive Failing",
+        file_path=_make_dummy_media(tmp_path, "bad.wav"),
+        media_type=MediaType.AUDIO,
+        layer=1,
+        exclusive=True,
+    )
+    ok_cue = Cue(
+        cue_id=311,
+        name="Fallback Track",
+        file_path=_make_dummy_media(tmp_path, "ok.wav"),
+        media_type=MediaType.AUDIO,
+        layer=1,
+    )
+    mw._cues = [bad_cue, ok_cue]
+    mw._go_guard_ms = 0
+    mw._refresh_cue_list()
+
+    orig_load = lp1.load
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("simulated decoder failure")
+
+    monkeypatch.setattr(lp1, "load", _boom)
+    mw._fire_cue_chain(0)
+
+    assert bad_cue.status == CueStatus.LOADED
+    assert 1 not in ctrl["active_live_cues"]
+    assert mw._exclusive_blocker() is None
+
+    # Subsequent manual GO must work without Ctrl+Space
+    monkeypatch.setattr(lp1, "load", orig_load)
+    mw._on_go()
+    assert ctrl["active_live_cues"].get(1) is ok_cue
+    assert ok_cue.status == CueStatus.LIVE
+
+
+def test_v304_pause_silence_collision_and_panic_clears_clocks_and_go_guard(live_harness, tmp_path):
+    """Silenced layer during Global Pause must not resume; Panic clears LiveClocks & Go Guard immediately."""
+    mw = live_harness["main_win"]
+    lp1 = live_harness["live_players"][1]
+    ctrl = live_harness["controller"]
+
+    c1 = Cue(
+        cue_id=320,
+        name="Track 1",
+        file_path=_make_dummy_media(tmp_path, "t1.wav"),
+        media_type=MediaType.AUDIO,
+        layer=1,
+    )
+    c2 = Cue(
+        cue_id=321,
+        name="Waiting Track 2",
+        file_path=_make_dummy_media(tmp_path, "t2.wav"),
+        media_type=MediaType.AUDIO,
+        layer=1,
+        pre_delay=5.0,
+    )
+    stop_c1 = Cue(
+        cue_id=322,
+        name="Stop C1",
+        file_path="",
+        media_type=MediaType.ACTION,
+        action_spec={"kind": ACTION_STOP, "target": ACTION_TARGET_CUES, "cue_ids": [320]},
+    )
+    mw._cues = [c1, c2, stop_c1]
+    mw._go_guard_ms = 400
+    mw._refresh_cue_list()
+
+    # Start c1, pause globally, schedule c2 in PRE, then silence c1 via ACTION_STOP
+    mw._on_go()
+    assert ctrl["active_live_cues"][1] is c1
+    ctrl["set_global_paused"](True)
+    assert 1 in ctrl["paused_layers_by_global"]
+
+    mw.cue_fired.emit(c2)
+    mw.cue_fired.emit(stop_c1)
+    assert 1 in ctrl["fading_layers"]
+    assert 1 not in ctrl["paused_layers_by_global"]
+
+    play_calls_before = lp1.play_calls
+    ctrl["set_global_paused"](False)
+    assert lp1.play_calls == play_calls_before
+
+    # Panic must immediately empty LiveClocks and reset Go Guard so an immediate retry GO fires
+    mw._on_panic()
+    assert mw._live_clocks.is_empty()
+    assert mw._last_go_at is None
+    mw._cue_list.setCurrentRow(0)
+    mw._on_go()
+    assert ctrl["active_live_cues"].get(1) is c1
+
+
+def test_v304_simultaneous_chain_ending_on_group_sets_standby_and_live_rows(live_harness, tmp_path):
+    """A SIMULTANEOUS chain ending on a GROUP advances standby past the group and refreshes child LIVE rows."""
+    from ui.cue_table import ROLE_IS_LIVE
+
+    mw = live_harness["main_win"]
+    mw._go_guard_ms = 0
+
+    c_lead = Cue(
+        cue_id=330,
+        name="Lead",
+        file_path=_make_dummy_media(tmp_path, "lead.wav"),
+        media_type=MediaType.AUDIO,
+        layer=1,
+        follow_mode=FollowMode.SIMULTANEOUS.value,
+    )
+    grp = Cue(
+        cue_id=331,
+        name="Scene Group",
+        file_path="",
+        media_type=MediaType.GROUP,
+        group_mode=GroupMode.SIMULTANEOUS.value,
+    )
+    g1 = Cue(
+        cue_id=332,
+        name="Child 1",
+        file_path=_make_dummy_media(tmp_path, "g1.wav"),
+        media_type=MediaType.AUDIO,
+        layer=2,
+        parent_id=331,
+    )
+    g2 = Cue(
+        cue_id=333,
+        name="Child 2",
+        file_path=_make_dummy_media(tmp_path, "g2.wav"),
+        media_type=MediaType.AUDIO,
+        layer=3,
+        parent_id=331,
+    )
+    after = Cue(
+        cue_id=334,
+        name="Next Scene",
+        file_path=_make_dummy_media(tmp_path, "after.wav"),
+        media_type=MediaType.AUDIO,
+        layer=1,
+    )
+    mw._cues = [c_lead, grp, g1, g2, after]
+    mw._refresh_cue_list(keep_selection=False, select_row=0)
+    mw.set_live_mode(True)
+
+    mw._on_go()
+    assert mw._go_target_index() == 4  # standby must land on 'Next Scene', NOT 'Child 1'
+    table = mw._live_show_panel.live_table
+    assert bool(table.item(2, 0).data(ROLE_IS_LIVE)) is True
+    assert bool(table.item(3, 0).data(ROLE_IS_LIVE)) is True

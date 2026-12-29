@@ -173,10 +173,6 @@ def _write_wav_bytes_atomic(path: Path, wav_bytes: bytes) -> None:
         raise
 
 
-def _write_wav(path: Path, samples: list[float]) -> None:
-    _write_wav_bytes_atomic(path, _encode_wav_bytes(samples))
-
-
 def _synth_samples(kind: str, *, sample_rate: int = _SAMPLE_RATE) -> list[float]:
     params = _SFX_PARAMS.get(kind)
     if params is None:

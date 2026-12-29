@@ -90,7 +90,14 @@ class _BaseCuePlayer(QObject):
             return self._end_ms / 1000.0
         if self._duration_sec > 0:
             return self._duration_sec
-        return max(self._start_ms / 1000.0 + 0.1, 600.0)
+        fallback = max(self._start_ms / 1000.0 + 0.1, 600.0)
+        if self._sections_cfg:
+            max_sec = max(
+                max(float(s.start), float(s.end) if s.end is not None else 0.0)
+                for s in self._sections_cfg
+            )
+            fallback = max(fallback, max_sec + 1.0)
+        return fallback
 
     def _effective_loop_crossfade_sec(self) -> float:
         if not self._is_looping or self._loop_fade_sec <= 0.0 or self._sequencer.active:

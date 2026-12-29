@@ -49,23 +49,33 @@ def extract_audio_buffer_peaks(buf: Any) -> tuple[float, float]:
         if ch <= 0 or int(buf.frameCount()) <= 0:
             return 0.0, 0.0
         sf = fmt.sampleFormat()
-        raw = bytes(buf.data())
-        if not raw:
+        raw_obj = buf.data()
+        if not raw_obj:
+            return 0.0, 0.0
+        try:
+            raw_view = memoryview(raw_obj).cast("B")
+        except TypeError:
+            raw_bytes = bytes(raw_obj)
+            if not raw_bytes:
+                return 0.0, 0.0
+            raw_view = memoryview(raw_bytes)
+        raw_len = len(raw_view)
+        if raw_len == 0:
             return 0.0, 0.0
         if sf == QAudioFormat.SampleFormat.Float:
-            usable = len(raw) - (len(raw) % 4)
-            arr = np.frombuffer(raw[:usable], dtype=np.float32)
+            usable = raw_len - (raw_len % 4)
+            arr = np.frombuffer(raw_view[:usable], dtype=np.float32)
             scale = 1.0
         elif sf == QAudioFormat.SampleFormat.Int16:
-            usable = len(raw) - (len(raw) % 2)
-            arr = np.frombuffer(raw[:usable], dtype=np.int16)
+            usable = raw_len - (raw_len % 2)
+            arr = np.frombuffer(raw_view[:usable], dtype=np.int16)
             scale = 1.0 / 32768.0
         elif sf == QAudioFormat.SampleFormat.Int32:
-            usable = len(raw) - (len(raw) % 4)
-            arr = np.frombuffer(raw[:usable], dtype=np.int32)
+            usable = raw_len - (raw_len % 4)
+            arr = np.frombuffer(raw_view[:usable], dtype=np.int32)
             scale = 1.0 / 2147483648.0
         elif sf == QAudioFormat.SampleFormat.UInt8:
-            arr = np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0
+            arr = np.frombuffer(raw_view, dtype=np.uint8).astype(np.float32) - 128.0
             scale = 1.0 / 128.0
         else:
             return 0.0, 0.0
@@ -73,15 +83,16 @@ def extract_audio_buffer_peaks(buf: Any) -> tuple[float, float]:
         if n_frames <= 0:
             return 0.0, 0.0
         frames = arr[: n_frames * ch].reshape(n_frames, ch)
-        # Estimate peak + RMS blend so sustained music and crisp transients both read naturally
-        ch0 = frames[:, 0].astype(np.float32, copy=False) * scale
-        pk_l = float(np.max(np.abs(ch0)))
-        rms_l = float(np.sqrt(np.mean(ch0 * ch0)))
+        # Estimate peak + RMS blend so sustained music and crisp transients both read naturally.
+        # Scale the two scalar stats instead of multiplying the whole PCM array every 20 ms.
+        ch0 = frames[:, 0].astype(np.float32, copy=False)
+        pk_l = float(np.max(np.abs(ch0))) * scale
+        rms_l = float(np.sqrt(np.mean(ch0 * ch0))) * scale
         lvl_l = max(pk_l, min(1.0, rms_l * 1.414))
         if ch > 1:
-            ch1 = frames[:, 1].astype(np.float32, copy=False) * scale
-            pk_r = float(np.max(np.abs(ch1)))
-            rms_r = float(np.sqrt(np.mean(ch1 * ch1)))
+            ch1 = frames[:, 1].astype(np.float32, copy=False)
+            pk_r = float(np.max(np.abs(ch1))) * scale
+            rms_r = float(np.sqrt(np.mean(ch1 * ch1))) * scale
             lvl_r = max(pk_r, min(1.0, rms_r * 1.414))
         else:
             lvl_r = lvl_l
@@ -119,6 +130,7 @@ class TestPlayer(_BaseCuePlayer):
         self._last_audio_buf_ts: float = 0.0
         self._meter_level_l: float = 0.0
         self._meter_level_r: float = 0.0
+        self._audio: QAudioOutput | None = None
         self._audio_buffer_output: Any | None = None
 
         self._driver_timer = QTimer(self)
@@ -163,7 +175,16 @@ class TestPlayer(_BaseCuePlayer):
         """Assign preview / pre-viz audio device (e.g. Headphones / PFL monitor)."""
         self._audio_device = device
         if self._audio is not None and device is not None and not device.isNull():
-            self._audio.setDevice(device)
+            try:
+                self._audio.setDevice(device)
+            except (RuntimeError, OSError, TypeError, ValueError) as exc:
+                logger.warning("[TEST] Could not switch preview audio device: %s", exc)
+            # Re-apply mute/gain immediately on the new audio sink so a hot-plug
+            # never unmutes PFL audio into the room by accident.
+            if self._is_muted:
+                self._enforce_mute()
+            elif hasattr(self, "_player"):
+                self._apply_envelope_at(self._player.position() / 1000.0)
         logger.info("[TEST] Preview audio device assigned: %s", device.description() if device and not device.isNull() else "Default")
 
     def set_mute(self, is_muted: bool) -> None:
@@ -263,17 +284,54 @@ class TestPlayer(_BaseCuePlayer):
             self._show_base_opacity_for_cut()
         self._ensure_driver_timer()
 
+    def _sync_native_loop_mode(self) -> None:
+        """Align QtMultimedia's native loop count with active sections and loop settings."""
+        if not hasattr(self, "_player"):
+            return
+        if self._sequencer.active or not self._is_looping:
+            self._player.setLoops(QMediaPlayer.Loops.Once)
+        elif self._loop_count <= 0:
+            self._player.setLoops(QMediaPlayer.Loops.Infinite)
+        else:
+            self._player.setLoops(self._loop_count)
+
     def _refresh_sections(self) -> None:
         """Re-normalise sections mid-preview and leave a section just marked as skip."""
+        was_active = self._sequencer.active
         before = self._sequencer.current_index
-        self._sequencer.update_live_sections(self._sections_cfg, self._effective_end_sec())
-        if self._sequencer.active and self._sequencer.current_index != before:
-            target_ms = round(self._sequencer.active_start_sec() * 1000)
-            self._boundary_armed = False
-            self._player.setPosition(target_ms)
-            # Keep the section bar in sync when a section is skipped mid-preview.
+        cur_pos_sec = (
+            self._player.position() / 1000.0
+            if (hasattr(self, "_player") and not self.is_idle())
+            else None
+        )
+        self._sequencer.update_live_sections(
+            self._sections_cfg,
+            self._effective_end_sec(),
+            current_pos_sec=cur_pos_sec,
+        )
+        if was_active != self._sequencer.active:
+            self._sync_native_loop_mode()
+        if not self._sequencer.active:
+            if was_active:
+                self._boundary_armed = True
+                self.signals.section_changed.emit(-1)
+            return
+        if self._sequencer.last_playable_index() is None:
+            if self.is_playing():
+                self._handle_eof()
+            return
+        if self._sequencer.current_index != before or not was_active:
+            target_sec = self._sequencer.active_start_sec()
+            if cur_pos_sec is None or self._sequencer.current_index != before or target_sec > cur_pos_sec + 0.02:
+                if not was_active and cur_pos_sec is not None and target_sec <= cur_pos_sec + 0.02:
+                    self._boundary_armed = True
+                else:
+                    target_ms = round(target_sec * 1000)
+                    self._boundary_armed = False
+                    self._player.setPosition(target_ms)
+            # Keep the section bar in sync when a section is skipped or newly split mid-preview.
             self.signals.section_changed.emit(self._sequencer.current_index)
-        elif self._sequencer.active:
+        else:
             self._boundary_armed = True
 
     def jump_to_section(self, section_index: int) -> float | None:
@@ -426,20 +484,25 @@ class TestPlayer(_BaseCuePlayer):
                     self._player.setPosition(round(target_sec * 1000))
             return
 
-        if self._end_ms is not None and pos_ms >= self._end_ms - 18:
-            if self._is_looping:
-                self._current_loop_iteration += 1
-                if self._loop_count > 0 and self._current_loop_iteration >= self._loop_count:
-                    self._handle_eof()
+        if self._end_ms is not None:
+            if not self._boundary_armed:
+                if pos_ms >= self._end_ms - 18:
                     return
-                xfade = self._effective_loop_crossfade_sec()
-                if xfade > 0.01:
-                    self.signals.loop_crossfade_started.emit(xfade)
-                self._last_loop_pos_ms = self._start_ms
-                self._player.setPosition(self._start_ms)
-                self._boundary_armed = False
-            else:
-                self._handle_eof()
+                self._boundary_armed = True
+            if pos_ms >= self._end_ms - 18:
+                if self._is_looping:
+                    self._current_loop_iteration += 1
+                    if self._loop_count > 0 and self._current_loop_iteration >= self._loop_count:
+                        self._handle_eof()
+                        return
+                    xfade = self._effective_loop_crossfade_sec()
+                    if xfade > 0.01:
+                        self.signals.loop_crossfade_started.emit(xfade)
+                    self._last_loop_pos_ms = self._start_ms
+                    self._player.setPosition(self._start_ms)
+                    self._boundary_armed = False
+                else:
+                    self._handle_eof()
 
     def _handle_eof(self) -> None:
         self._finished = True
@@ -562,6 +625,21 @@ class TestPlayer(_BaseCuePlayer):
                     self._player.play()
             elif not self._is_looping:
                 self._handle_eof()
+            elif self._end_ms is None and self._loop_count > 0:
+                # Native Qt finite loop reached EndOfMedia after all iterations.
+                self._handle_eof()
+            else:
+                self._current_loop_iteration += 1
+                if self._loop_count > 0 and self._current_loop_iteration >= self._loop_count:
+                    self._handle_eof()
+                else:
+                    xfade = self._effective_loop_crossfade_sec()
+                    if xfade > 0.01:
+                        self.signals.loop_crossfade_started.emit(xfade)
+                    self._last_loop_pos_ms = self._start_ms
+                    self._boundary_armed = False
+                    self._player.setPosition(self._start_ms)
+                    self._player.play()
 
     def _on_playback_state_changed(self, state: QMediaPlayer.PlaybackState) -> None:
         if state == QMediaPlayer.PlaybackState.PlayingState:
@@ -650,13 +728,14 @@ class TestPlayer(_BaseCuePlayer):
                     if target is not None and target * 1000.0 > pos_ms + 20:
                         pos_ms = round(target * 1000)
                         self._player.setPosition(pos_ms)
+            if self._sequencer.active and self._sequencer.last_playable_index() is None:
+                self._handle_eof()
+                return
             self._anchor_pos_ms = pos_ms
             self._anchor_wall_ts = time.monotonic()
             self._last_emitted_pos_sec = -1.0
             self._finished = False
             self._boundary_armed = True
-            self._anchor_pos_ms = pos_ms
-            self._anchor_wall_ts = time.monotonic()
             self._apply_envelope_at(pos_ms / 1000.0)
             self._player.play()
             self._ensure_driver_timer()
@@ -687,6 +766,8 @@ class TestPlayer(_BaseCuePlayer):
         self._enforce_mute()
         self._finished = False
         self._boundary_armed = True
+        self._current_loop_iteration = 0
+        self._last_loop_pos_ms = 0
         try:
             self._player.stop()
             logger.debug("[TEST] stop()")
@@ -748,15 +829,7 @@ class TestPlayer(_BaseCuePlayer):
                 self._loop_fade_sec = max(0.0, min(10.0, float(loop_fade)))
             self._current_loop_iteration = 0
             self._last_loop_pos_ms = 0
-            if self._sequencer.active:
-                self._player.setLoops(QMediaPlayer.Loops.Once)
-                return
-            if not loop:
-                self._player.setLoops(QMediaPlayer.Loops.Once)
-            elif loop_count <= 0:
-                self._player.setLoops(QMediaPlayer.Loops.Infinite)
-            else:
-                self._player.setLoops(loop_count)
+            self._sync_native_loop_mode()
             self._ensure_driver_timer()
         except Exception as exc:  # noqa: BLE001 - failsafe preview media
             logger.error("[TEST] set_loop() failed: %s", exc)

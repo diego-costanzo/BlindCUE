@@ -73,57 +73,6 @@ from ui.hold_button import ElidedButton, HoldProgressButton
 from ui.live_status_panel import LiveStatusPanel, _fmt_mmss
 from ui.theme import CLR_GO, get_active_theme
 
-_LINK_ICONS = {
-    FollowMode.MANUAL.value: "⏹",
-    FollowMode.AUTO_FOLLOW.value: "⤵",
-    FollowMode.SIMULTANEOUS.value: "⇉",
-}
-
-
-def format_cue_timing_summary(cue: Cue, known_duration_sec: float = 0.0) -> str:
-    """Return a compact, single-line Pre-Delay / Duration / Post-Delay / Link string."""
-    parts: list[str] = []
-    if cue.pre_delay > 0:
-        parts.append(f"Pre +{cue.pre_delay:.1f}s")
-
-    if cue.media_type == MediaType.GROUP:
-        mode_tag = {
-            "SIMULTANEOUS": "Simultaneo",
-            "SEQUENCE": "Sequenziale",
-            "STEP": "Passo-Passo",
-            "RANDOM": "Random",
-            "LOOP": "Loop Scena",
-        }.get(getattr(cue, "group_mode", "STEP"), getattr(cue, "group_mode", "STEP"))
-        parts.append(f"📁 {mode_tag}")
-    elif cue.media_type == MediaType.IMAGE:
-        if cue.hold_time <= 0:
-            dur_str = "∞"
-        elif cue.hold_time < 10.0:
-            dur_str = f"{cue.hold_time:.1f}s"
-        else:
-            dur_str = _fmt_mmss(cue.hold_time)
-        parts.append(dur_str)
-    elif cue.media_type == MediaType.ACTION:
-        act_d = action_duration(cue.action_spec)
-        parts.append(f"⚡ {act_d:.1f}s" if act_d > 0 else "⚡")
-    else:
-        raw_dur = 0.0
-        if cue.out_point is not None and cue.out_point > cue.in_point:
-            raw_dur = cue.out_point - cue.in_point
-        elif known_duration_sec > 0:
-            raw_dur = max(0.0, known_duration_sec - cue.in_point)
-        dur_str = _fmt_mmss(raw_dur) if raw_dur > 0 else "--:--"
-        if cue.loop:
-            dur_str = f"{dur_str} 🔁"
-        parts.append(dur_str)
-
-    if cue.post_delay > 0:
-        parts.append(f"Post +{cue.post_delay:.1f}s")
-
-    link_ico = _LINK_ICONS.get(cue.follow_mode, "⏹")
-    return " · ".join(parts) + f"  {link_ico}"
-
-
 DOUBLE_CLICK_FIRES_KEY = "live/double_click_fires"
 
 
@@ -725,7 +674,7 @@ class LiveCueRowDelegate(QStyledItemDelegate):
             painter.drawText(l_rect, Qt.AlignmentFlag.AlignCenter, layer_txt)
 
             tag_font = QFont(opt.font)
-            tag_font.setPointSize(8.5)
+            tag_font.setPointSizeF(8.5)
             tag_font.setBold(True)
             painter.setFont(tag_font)
 

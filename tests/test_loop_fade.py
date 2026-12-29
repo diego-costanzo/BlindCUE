@@ -471,3 +471,375 @@ def test_live_player_starts_driver_timer_on_async_playing_state(qapp):
         assert lp._driver_timer.isActive() is False
     finally:
         lp.shutdown()
+
+
+# ── V3-05: Loop crossfade audio/fade/pause/EOF & hot-update regressions ──
+
+
+def test_first_loop_crossfade_does_not_apply_fade_in_to_incoming_deck(qapp, tmp_path) -> None:
+    """During iter 0 -> 1 crossfade on a cue with fade_in > 0, incoming deck must NOT be attenuated by fade_in."""
+    import math
+    import time
+
+    from PySide6.QtCore import QUrl
+
+    media = tmp_path / "pad.wav"
+    media.write_bytes(b"RIFF")
+    url = QUrl.fromLocalFile(str(media))
+
+    class _Audio:
+        def __init__(self) -> None:
+            self.vol = 1.0
+
+        def setVolume(self, v: float) -> None:
+            self.vol = float(v)
+
+        def volume(self) -> float:
+            return self.vol
+
+    class _Deck:
+        def __init__(self) -> None:
+            self.src = url
+            self.pos = 0
+            self.state = QMediaPlayer.PlaybackState.PlayingState
+            self.status = QMediaPlayer.MediaStatus.BufferedMedia
+            self.loops = QMediaPlayer.Loops.Once
+
+        def source(self):
+            return self.src
+
+        def setSource(self, u):
+            self.src = u
+
+        def position(self):
+            return self.pos
+
+        def setPosition(self, ms):
+            self.pos = ms
+
+        def playbackState(self):
+            return self.state
+
+        def mediaStatus(self):
+            return self.status
+
+        def setLoops(self, val):
+            self.loops = val
+
+        def play(self):
+            self.state = QMediaPlayer.PlaybackState.PlayingState
+
+        def pause(self):
+            self.state = QMediaPlayer.PlaybackState.PausedState
+
+        def stop(self):
+            self.state = QMediaPlayer.PlaybackState.StoppedState
+
+    lp = LivePlayer()
+    try:
+        d0, a0 = _Deck(), _Audio()
+        d1, a1 = _Deck(), _Audio()
+        lp._player, lp._audio = d0, a0
+        lp._standby_player, lp._standby_audio = d1, a1
+        lp._active_deck = 0
+        lp._file_path = str(media)
+        lp._duration_sec = 10.0
+        lp.configure_automation(base_volume=1.0, fade_in=4.0, fade_out=0.0, loop_fade=2.0)
+        lp.set_loop(True, 0, loop_fade=2.0)
+
+        # Enter crossfade from iter 0 at t=8.0s; incoming deck starts at t=0.0s (still inside 4s fade_in!)
+        d0.pos = 8500
+        d1.pos = 500
+        assert lp._start_loop_crossfade(2.0) is True
+        lp._loop_xfade_t0 = time.monotonic() - 1.0  # midpoint u = 0.5
+        d1.pos = 500
+        lp._step_loop_crossfade()
+
+        expected_mid = math.sqrt(0.5)
+        assert a0.vol == pytest.approx(expected_mid, abs=0.03)
+        assert a1.vol == pytest.approx(expected_mid, abs=0.03), "incoming loop deck must not dip from fade_in"
+    finally:
+        lp.shutdown()
+
+
+def test_fade_out_and_pause_resume_during_loop_crossfade(qapp, tmp_path) -> None:
+    """fade_out() ramps both overlapping decks smoothly; pause/resume skips an already-ended outgoing deck."""
+    import time
+
+    from PySide6.QtCore import QCoreApplication, QUrl
+
+    media = tmp_path / "loop_xfade.wav"
+    media.write_bytes(b"RIFF")
+    url = QUrl.fromLocalFile(str(media))
+
+    class _Audio:
+        def __init__(self, v: float = 0.0) -> None:
+            self.vol = v
+
+        def setVolume(self, v: float) -> None:
+            self.vol = float(v)
+
+        def volume(self) -> float:
+            return self.vol
+
+    class _Deck:
+        def __init__(self) -> None:
+            self.src = url
+            self.pos = 0
+            self.state = QMediaPlayer.PlaybackState.PlayingState
+            self.status = QMediaPlayer.MediaStatus.BufferedMedia
+            self.play_calls = 0
+
+        def source(self):
+            return self.src
+
+        def setSource(self, u):
+            self.src = u
+
+        def position(self):
+            return self.pos
+
+        def setPosition(self, ms):
+            self.pos = ms
+
+        def playbackState(self):
+            return self.state
+
+        def mediaStatus(self):
+            return self.status
+
+        def setLoops(self, _val):
+            pass
+
+        def play(self):
+            self.play_calls += 1
+            self.state = QMediaPlayer.PlaybackState.PlayingState
+
+        def pause(self):
+            self.state = QMediaPlayer.PlaybackState.PausedState
+
+        def stop(self):
+            self.state = QMediaPlayer.PlaybackState.StoppedState
+
+    lp = LivePlayer()
+    try:
+        d0, a0 = _Deck(), _Audio(0.4)
+        d1, a1 = _Deck(), _Audio(0.9)
+        lp._player, lp._audio = d0, a0
+        lp._standby_player, lp._standby_audio = d1, a1
+        lp._active_deck = 0
+        lp._file_path = str(media)
+        lp._loop_xfade_active = True
+        lp._loop_xfade_out_deck = 0
+        lp._loop_xfade_in_deck = 1
+        lp._loop_xfade_t0 = time.monotonic() - 0.5
+        lp._loop_xfade_dur = 2.0
+
+        # Outgoing deck already ended, incoming deck still plays: is_playing() must be True
+        d0.status = QMediaPlayer.MediaStatus.EndOfMedia
+        d0.state = QMediaPlayer.PlaybackState.StoppedState
+        d1.state = QMediaPlayer.PlaybackState.PlayingState
+        assert lp.is_playing() is True
+
+        # Pause and resume must NOT restart d0 (at EndOfMedia), but must resume d1 and driver timer
+        lp.pause()
+        assert lp.is_paused() is True
+        lp.play()
+        assert d0.play_calls == 0
+        assert d1.play_calls == 1
+        assert lp._driver_timer.isActive() is True
+
+        # fade_out() during crossfade must ramp d1 down from 0.9 instead of hard-cutting it to 0.0
+        a0.vol = 0.3
+        a1.vol = 0.9
+        done: list[bool] = []
+        lp.fade_out(0.15, stop_after=False, callback=lambda: done.append(True))
+        assert a1.vol > 0.5, "incoming deck must not be hard-cut on fade_out start"
+
+        deadline = time.monotonic() + 1.0
+        while not done and time.monotonic() < deadline:
+            QCoreApplication.processEvents()
+            time.sleep(0.01)
+        assert done == [True]
+        assert a0.vol == pytest.approx(0.0, abs=1e-6)
+        assert a1.vol == pytest.approx(0.0, abs=1e-6)
+    finally:
+        lp.shutdown()
+
+
+def test_finite_loop_emits_eof_on_end_of_media_and_end_ms_latch_blocks_double_count(qapp) -> None:
+    """Finite loops emit EOF at EndOfMedia; stale position reports at _end_ms never burn iterations."""
+
+    class _Deck:
+        def __init__(self) -> None:
+            self.pos = 0
+            self.state = QMediaPlayer.PlaybackState.PlayingState
+            self.status = QMediaPlayer.MediaStatus.BufferedMedia
+            self.loops = QMediaPlayer.Loops.Once
+
+        def position(self):
+            return self.pos
+
+        def setPosition(self, ms):
+            self.pos = ms
+
+        def playbackState(self):
+            return self.state
+
+        def mediaStatus(self):
+            return self.status
+
+        def setLoops(self, val):
+            self.loops = val
+
+        def play(self):
+            self.state = QMediaPlayer.PlaybackState.PlayingState
+
+        def pause(self):
+            self.state = QMediaPlayer.PlaybackState.PausedState
+
+        def stop(self):
+            self.state = QMediaPlayer.PlaybackState.StoppedState
+
+    class _Audio:
+        def __init__(self) -> None:
+            self.vol = 1.0
+
+        def setVolume(self, v: float) -> None:
+            self.vol = float(v)
+
+        def volume(self) -> float:
+            return self.vol
+
+        def setMuted(self, _m: bool) -> None:
+            pass
+
+    lp = LivePlayer()
+    tp = TestPlayer()
+    try:
+        # 1. LivePlayer finite whole-file loop (loop_count=3, end_ms=None) emits EOF on EndOfMedia
+        d_live, a_live = _Deck(), _Audio()
+        lp._player, lp._audio = d_live, a_live
+        lp._active_deck = 0
+        live_eofs: list[bool] = []
+        lp.signals.eof_reached.connect(lambda: live_eofs.append(True))
+
+        lp.set_loop(True, loop_count=3, loop_fade=0.0)
+        lp._on_deck_status(0, QMediaPlayer.MediaStatus.EndOfMedia)
+        assert live_eofs == [True]
+
+        # 2. LivePlayer finite loop with loop_fade > 0 on last iteration emits EOF on EndOfMedia
+        live_eofs.clear()
+        lp._finished = False
+        lp._boundary_armed = True
+        lp.set_loop(True, loop_count=2, loop_fade=0.8)
+        lp._current_loop_iteration = 1
+        lp._on_deck_status(0, QMediaPlayer.MediaStatus.EndOfMedia)
+        assert live_eofs == [True]
+
+        # 3. LivePlayer _end_ms loop ignores stale position reports before seek lands
+        live_eofs.clear()
+        lp._finished = False
+        lp._boundary_armed = True
+        lp._end_ms = 5000
+        d_live.state = QMediaPlayer.PlaybackState.PlayingState
+        lp.set_loop(True, loop_count=3, loop_fade=0.0)
+        lp._check_boundaries(4990)
+        assert lp._current_loop_iteration == 1
+        lp._check_boundaries(4995)  # stale pre-seek report must not burn iteration 2
+        assert lp._current_loop_iteration == 1
+        assert live_eofs == []
+        lp._check_boundaries(100)   # seek landed -> re-arm
+        lp._check_boundaries(4990)
+        assert lp._current_loop_iteration == 2
+        assert live_eofs == []
+        lp._check_boundaries(100)
+        lp._check_boundaries(4990)
+        assert live_eofs == [True]
+
+        # 4. TestPlayer finite whole-file loop emits EOF + _end_ms latch prevents double count
+        d_test, a_test = _Deck(), _Audio()
+        tp._player, tp._audio = d_test, a_test
+        test_eofs: list[bool] = []
+        tp.signals.eof_reached.connect(lambda: test_eofs.append(True))
+
+        tp.set_loop(True, loop_count=2, loop_fade=0.0)
+        tp._on_media_status_changed(QMediaPlayer.MediaStatus.EndOfMedia)
+        assert test_eofs == [True]
+
+        test_eofs.clear()
+        tp._finished = False
+        tp._boundary_armed = True
+        tp._end_ms = 4000
+        tp.set_loop(True, loop_count=2, loop_fade=0.0)
+        d_test.state = QMediaPlayer.PlaybackState.PlayingState
+        tp._check_boundaries(3990)
+        assert tp._current_loop_iteration == 1
+        tp._check_boundaries(3995)  # stale pre-seek report must not end loop early
+        assert tp._current_loop_iteration == 1
+        assert test_eofs == []
+    finally:
+        lp.shutdown()
+        tp.shutdown()
+
+
+def test_hot_update_applies_immediately_syncs_loop_fade_and_set_volume_respects_fade_in(qapp) -> None:
+    """hot_update_automation updates plain/paused cues immediately, syncs setLoops, and set_volume respects fade_in."""
+
+    class _Deck:
+        def __init__(self) -> None:
+            self.pos = 500
+            self.state = QMediaPlayer.PlaybackState.PlayingState
+            self.loops = QMediaPlayer.Loops.Once
+
+        def position(self):
+            return self.pos
+
+        def playbackState(self):
+            return self.state
+
+        def setLoops(self, val):
+            self.loops = val
+
+        def stop(self):
+            self.state = QMediaPlayer.PlaybackState.StoppedState
+
+    class _Audio:
+        def __init__(self) -> None:
+            self.vol = 1.0
+
+        def setVolume(self, v: float) -> None:
+            self.vol = float(v)
+
+        def volume(self) -> float:
+            return self.vol
+
+    lp = LivePlayer()
+    try:
+        d0, a0 = _Deck(), _Audio()
+        lp._player, lp._audio = d0, a0
+        lp._active_deck = 0
+        lp._duration_sec = 10.0
+        opacities: list[float] = []
+        lp.set_opacity_callback(opacities.append)
+
+        # Plain video cue (no fade, no points -> driver timer inactive): hot_update must apply immediately
+        lp.configure_automation(is_video=True, base_volume=0.8, base_opacity=1.0)
+        lp.hot_update_automation(base_volume=0.35, base_opacity=0.5)
+        assert a0.vol == pytest.approx(0.35)
+        assert opacities[-1] == pytest.approx(0.5)
+
+        # Changing loop_fade from >0 back to 0.0 while looping must restore native Infinite loop
+        lp.set_loop(True, loop_count=0, loop_fade=1.0)
+        assert d0.loops == QMediaPlayer.Loops.Once
+        lp.hot_update_automation(loop_fade=0.0)
+        assert d0.loops == QMediaPlayer.Loops.Infinite
+
+        # set_volume() mid fade-in must NOT spike volume to 100%
+        lp.set_loop(False, 0, loop_fade=0.0)
+        lp.configure_automation(is_video=False, base_volume=1.0, fade_in=5.0, fade_curve="linear")
+        d0.pos = 500  # 10% into 5.0s linear fade-in
+        lp.set_volume(80)
+        assert a0.vol == pytest.approx(0.08, abs=0.01)
+    finally:
+        lp.shutdown()

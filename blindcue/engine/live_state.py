@@ -13,6 +13,9 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Any
+
+ALL_RUNTIME_LAYERS: tuple[int, ...] = (1, 2, 3, 4, 5, 6)
 
 PHASE_PRE = "PRE"
 PHASE_POST = "POST"
@@ -111,6 +114,22 @@ class LiveClocks:
         self._layers.pop(layer, None)
         self._waits.pop(layer, None)
 
+    def clear_playing(self, layer: int) -> None:
+        """Drop only the playing clock on *layer*, keeping any pending Pre-Delay wait."""
+        self._layers.pop(layer, None)
+
+    def clear_waiting(self, layer: int) -> None:
+        """Drop only a pending Pre-Delay wait on *layer*, keeping what plays there."""
+        self._waits.pop(layer, None)
+        clock = self._layers.get(layer)
+        if clock is not None and clock.phase == PHASE_PRE:
+            if clock.timed:
+                clock.phase = ""
+                clock.wait_elapsed = 0.0
+                clock.wait_total = 0.0
+            else:
+                self._layers.pop(layer, None)
+
     def clear_all(self) -> None:
         self._layers.clear()
         self._waits.clear()
@@ -186,3 +205,115 @@ def ends_soon(t: CueTime) -> bool:
         and t.remaining is not None
         and t.remaining <= WARN_BEFORE_END_SEC
     )
+
+
+class LiveRuntimeState:
+    """Cohesive per-layer runtime state shared across live playback transitions.
+
+    Owns the mutable dictionaries and sets wired inside ``wire_live_controller``
+    so every transition (launch, exit, layer clear, error, mode change,
+    blackout, panic) updates all correlated fields in one place without leaving
+    orphaned keys behind.
+    """
+
+    def __init__(self, layers: tuple[int, ...] = ALL_RUNTIME_LAYERS) -> None:
+        self.layers: tuple[int, ...] = layers
+        self.active_live_cues: dict[int, Any] = {}
+        self.layer_fire_gen: dict[int, int] = {layer: 0 for layer in layers}
+        self.active_cue_gen: dict[int, int] = {}
+        self.live_durations: dict[int, float] = {layer: 0.0 for layer in layers}
+        self.live_positions: dict[int, float] = {layer: 0.0 for layer in layers}
+        self.live_image_envelopes: dict[int, dict[str, Any]] = {}
+        self.paused_layers_by_global: set[int] = set()
+        self.fading_layers: set[int] = set()
+
+    def bump_generation(self, slot: int) -> int:
+        """Increment and return the generation counter for *slot* (layer or action slot)."""
+        nxt = self.layer_fire_gen.get(slot, 0) + 1
+        self.layer_fire_gen[slot] = nxt
+        return nxt
+
+    def bump_all_generations(
+        self, *, include_action_slots: bool = True, exclude_layers: set[int] | None = None
+    ) -> None:
+        """Invalidate pending callbacks on runtime layers (and optionally action slots)."""
+        skip = exclude_layers or set()
+        slots = set(self.layers)
+        if include_action_slots:
+            slots.update(self.layer_fire_gen.keys())
+        for slot in slots:
+            if slot in skip:
+                continue
+            self.layer_fire_gen[slot] = self.layer_fire_gen.get(slot, 0) + 1
+
+    def begin_launch(
+        self,
+        layer: int,
+        cue: Any,
+        gen: int,
+        *,
+        duration: float = 0.0,
+        position: float = 0.0,
+    ) -> None:
+        """Record *cue* going live on *layer* at generation *gen*."""
+        self.fading_layers.discard(layer)
+        self.paused_layers_by_global.discard(layer)
+        self.active_live_cues[layer] = cue
+        self.active_cue_gen[layer] = gen
+        self.live_durations[layer] = _finite_nonneg(duration)
+        self.live_positions[layer] = _finite_nonneg(position)
+        self.live_image_envelopes.pop(layer, None)
+
+    def clear_active_layer(
+        self,
+        layer: int,
+        *,
+        bump_gen: bool = False,
+        expected_cue_id: int | None = None,
+        clear_fading: bool = True,
+    ) -> Any | None:
+        """Clear runtime state for *layer* and return the removed active cue (if any).
+
+        When *expected_cue_id* is given, ``active_live_cues[layer]`` is popped
+        only if its ``cue_id`` matches so a replacement cue on the same layer
+        is never clobbered.
+        """
+        if bump_gen:
+            self.bump_generation(layer)
+        self.live_image_envelopes.pop(layer, None)
+        self.paused_layers_by_global.discard(layer)
+        if clear_fading:
+            self.fading_layers.discard(layer)
+        active = self.active_live_cues.get(layer)
+        removed = None
+        if active is not None and (expected_cue_id is None or active.cue_id == expected_cue_id):
+            removed = self.active_live_cues.pop(layer, None)
+            self.active_cue_gen.pop(layer, None)
+            self.live_durations[layer] = 0.0
+            self.live_positions[layer] = 0.0
+        elif active is None:
+            self.active_cue_gen.pop(layer, None)
+            self.live_durations[layer] = 0.0
+            self.live_positions[layer] = 0.0
+        return removed
+
+    def has_running_image_envelopes(self) -> bool:
+        """True when at least one live image envelope is active and not paused."""
+        return any("paused_at" not in entry for entry in self.live_image_envelopes.values())
+
+    def reset_all(self) -> list[Any]:
+        """Hard-reset every runtime layer and action generation (Blackout / Panic).
+
+        Returns the list of previously active cues.
+        """
+        prev = list(self.active_live_cues.values())
+        self.bump_all_generations(include_action_slots=True)
+        self.active_live_cues.clear()
+        self.active_cue_gen.clear()
+        self.live_image_envelopes.clear()
+        self.paused_layers_by_global.clear()
+        self.fading_layers.clear()
+        for layer in self.layers:
+            self.live_durations[layer] = 0.0
+            self.live_positions[layer] = 0.0
+        return prev

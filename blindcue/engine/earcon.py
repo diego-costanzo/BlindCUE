@@ -61,12 +61,20 @@ class EarconManager:
         self._audio_device = device
         if device is None or device.isNull():
             logger.debug("EarconMonitor: ignoring null/missing monitor audio device")
+            for sound in self._sounds.values():
+                if hasattr(sound, "stop"):
+                    try:
+                        sound.stop()
+                    except (RuntimeError, OSError, TypeError, ValueError, AttributeError):
+                        pass
             return
         for sound in self._sounds.values():
             if hasattr(sound, "setAudioDevice"):
                 try:
+                    if hasattr(sound, "isPlaying") and sound.isPlaying():
+                        sound.stop()
                     sound.setAudioDevice(device)
-                except (RuntimeError, TypeError, AttributeError) as exc:
+                except (RuntimeError, OSError, TypeError, ValueError, AttributeError) as exc:
                     logger.warning("Failed to route earcon to monitor device: %s", exc)
 
     def _init_sounds(self) -> None:

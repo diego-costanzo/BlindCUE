@@ -350,3 +350,59 @@ def test_runtime_limits_respect_low_core_budget():
     assert worker_thread_limit("performance", cores=2) == 1
     assert worker_thread_limit("performance", cores=4) == 2
     assert worker_thread_limit("eco", cores=8) == 1
+
+
+def test_follows_on_its_own_matches_groups_and_released_loop():
+    grp_seq = _cue(10, "SEQ", media_type=MediaType.GROUP, group_mode=GroupMode.SEQUENCE)
+    s1 = _cue(11, "S1", parent_id=10)
+    s2 = _cue(12, "S2", parent_id=10)
+    assert ShowEngine.follows_on_its_own([grp_seq, s1, s2], s1) is True
+    assert ShowEngine.follows_on_its_own([grp_seq, s1, s2], s2) is False
+
+    grp_loop = _cue(20, "LOOP", media_type=MediaType.GROUP, group_mode=GroupMode.LOOP)
+    l1 = _cue(21, "L1", parent_id=20)
+    l2 = _cue(22, "L2", parent_id=20)
+    assert ShowEngine.follows_on_its_own([grp_loop, l1, l2], l2) is True
+    assert ShowEngine.follows_on_its_own([grp_loop, l1, l2], l2, released_groups={20}) is False
+    assert ShowEngine.follows_on_its_own([grp_loop, l1, l2], l1, released_groups={20}) is True
+    # Released loop with no matching children in list must never claim auto-follow
+    orphan = _cue(23, "Orphan", parent_id=20)
+    assert ShowEngine.follows_on_its_own([grp_loop], orphan, released_groups={20}) is False
+
+
+def test_live_runtime_state_and_clocks_selective_clear():
+    from engine.live_state import PHASE_PRE, LiveClocks, LiveRuntimeState
+
+    state = LiveRuntimeState()
+    c1 = _cue(1, "A", layer=1)
+    g1 = state.bump_generation(1)
+    state.begin_launch(1, c1, g1, duration=12.0, position=1.5)
+    state.live_image_envelopes[2] = {"cue": _cue(2, "Img"), "paused_at": 1.0}
+    assert state.has_running_image_envelopes() is False
+    state.live_image_envelopes[3] = {"cue": _cue(3, "ImgRun")}
+    assert state.has_running_image_envelopes() is True
+
+    # Reset bumps both runtime layers and action slots (>= 1000)
+    action_gen_before = state.bump_generation(1042)
+    prev = state.reset_all()
+    assert prev == [c1]
+    assert state.active_live_cues == {}
+    assert state.live_image_envelopes == {}
+    assert state.layer_fire_gen[1042] == action_gen_before + 1
+    assert state.live_durations[1] == 0.0 and state.live_positions[1] == 0.0
+
+    # Selective clock clearing keeps PRE wait when playing cue ends, and vice versa
+    clocks = LiveClocks()
+    clocks.start(1, 10, timed=True, duration=30.0)
+    clocks.phase(1, 11, PHASE_PRE, 1.0, 4.0)
+    clocks.clear_playing(1)
+    assert clocks.cue_time(10) is None
+    assert clocks.cue_time(11) is not None and clocks.cue_time(11).phase == PHASE_PRE
+
+    clocks.clear_all()
+    clocks.start(1, 10, timed=True, duration=30.0)
+    clocks.progress(1, 5.0, start=0.0, end=30.0)
+    clocks.phase(1, 10, PHASE_PRE, 1.0, 4.0)  # same cue re-scheduled in PRE
+    clocks.clear_waiting(1)
+    t_after = clocks.cue_time(10)
+    assert t_after is not None and t_after.phase == "" and t_after.remaining == 25.0

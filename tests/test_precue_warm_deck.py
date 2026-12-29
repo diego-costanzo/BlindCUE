@@ -714,3 +714,209 @@ def test_standby_warm_sync_retriggers_on_crop_and_group_child_change(tmp_path):
     child.scale = 1.6
     sync()
     assert warmed[-1] == (32, 1.6, 1.0)
+
+
+# ── V3-05: Warm Deck resilience (stop, in-place rewrite, re-sync, leading skip, audio device) ──
+
+
+def test_stop_clears_loop_state_so_warm_deck_recovers_immediately(qapp, tmp_path) -> None:
+    """stop() must reset _is_looping and setLoops(Once) so Warm Deck works right after Blackout/Panic."""
+    f1 = tmp_path / "loop_track.wav"
+    f2 = tmp_path / "next_track.wav"
+    f1.write_bytes(b"RIFF1")
+    f2.write_bytes(b"RIFF2")
+
+    lp = LivePlayer()
+    try:
+        d0, _a0, d1, _a1 = _attach_fake_dual_decks(lp)
+        lp.set_loop(True, 0, loop_fade=0.0)
+        assert lp._is_looping is True
+        assert d0.loops == QMediaPlayer.Loops.Infinite
+
+        lp.stop()
+        assert lp._is_looping is False
+        assert lp._loop_count == 0
+        assert lp._loop_fade_sec == 0.0
+        assert d0.loops == QMediaPlayer.Loops.Once
+        assert d1.loops == QMediaPlayer.Loops.Once
+
+        # Warm Deck must accept the next cue immediately without needing another set_loop(False).
+        assert lp.warm_cue(str(f2), 1.25) is True
+        assert lp._warm_file_path == str(f2.resolve())
+        assert lp._warm_in_ms == 1250
+    finally:
+        lp.shutdown()
+
+
+def test_warm_deck_reloads_when_file_modified_in_place(qapp, tmp_path) -> None:
+    """Overwriting a warm-loaded file in-place must invalidate both warm_cue() and warm-swap in load()."""
+    media = tmp_path / "mutable.wav"
+    media.write_bytes(b"version-1")
+
+    lp = LivePlayer()
+    try:
+        d0, _a0, d1, _a1 = _attach_fake_dual_decks(lp)
+        assert lp.warm_cue(str(media), 0.5) is True
+        d1.status = QMediaPlayer.MediaStatus.LoadedMedia
+        lp._on_deck_status(1, QMediaPlayer.MediaStatus.LoadedMedia)
+        assert lp._standby_ready is True
+        src_calls_before = len(d1.set_source_calls)
+
+        # Rewrite file at the same path with different size (and bumped mtime)
+        media.write_bytes(b"version-2-longer-payload")
+        st = media.stat()
+        os.utime(media, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+
+        # load() must refuse stale warm-swap and cold-load fresh file on Deck 0
+        lp.load(str(media), start=0.5)
+        assert lp._active_deck == 0
+        assert len(d0.set_source_calls) >= 1
+
+        # Re-warming the same path after another in-place change must reload Deck 1
+        assert lp.warm_cue(str(media), 0.5) is True
+        d1.status = QMediaPlayer.MediaStatus.LoadedMedia
+        lp._on_deck_status(1, QMediaPlayer.MediaStatus.LoadedMedia)
+        src_calls_after_first = len(d1.set_source_calls)
+
+        media.write_bytes(b"version-3-even-longer-payload")
+        st2 = media.stat()
+        os.utime(media, ns=(st2.st_atime_ns, st2.st_mtime_ns + 2_000_000_000))
+        assert lp.warm_cue(str(media), 0.5) is True
+        assert len(d1.set_source_calls) > src_calls_after_first
+        assert src_calls_after_first >= src_calls_before
+    finally:
+        lp.shutdown()
+
+
+def test_warm_sync_recovers_after_invalidation_and_honours_leading_skip(qapp, tmp_path) -> None:
+    """create_standby_warm_sync re-warms after external invalidation and targets first non-skipped section."""
+    from main import create_standby_warm_sync, effective_cue_start_sec
+
+    media = tmp_path / "sections.wav"
+    media.write_bytes(b"RIFF_SECTIONS")
+
+    cue = Cue(
+        cue_id=41,
+        name="WithLeadingSkip",
+        media_type=MediaType.AUDIO,
+        file_path=str(media),
+        in_point=0.0,
+        layer=1,
+        sections=[
+            CueSection(label="A", start=0.0, end=8.0, skip=True),
+            CueSection(label="B", start=8.0, end=20.0, skip=False),
+        ],
+    )
+    assert effective_cue_start_sec(cue) == pytest.approx(8.0)
+
+    lp = LivePlayer()
+    try:
+        _d0, _a0, d1, _a1 = _attach_fake_dual_decks(lp)
+        sync = create_standby_warm_sync(
+            cues_fn=lambda: [cue],
+            go_target_index_fn=lambda: 0,
+            active_live_cues={},
+            live_players={1: lp},
+            effective_layer_fn=lambda c: c.layer,
+            waiting_layers_fn=set,
+            fading_layers_set=set(),
+        )
+
+        # First sync warms Deck 1 at 8.0s (first non-skipped section), not 0.0s
+        sync()
+        assert lp._warm_file_path == str(media.resolve())
+        assert lp._warm_in_ms == 8000
+
+        # External invalidation (e.g. Blackout / Panic / audio device switch) clears warm state
+        lp.invalidate_warm_cue()
+        assert lp._warm_file_path is None
+
+        # Next sync must detect the invalidated warm_state_key() and re-warm immediately
+        sync()
+        assert lp._warm_file_path == str(media.resolve())
+        assert lp._warm_in_ms == 8000
+
+        # Mark ready and verify load(..., initial_seek=8.0) performs warm-swap while keeping _start_ms=0
+        d1.status = QMediaPlayer.MediaStatus.LoadedMedia
+        lp._on_deck_status(1, QMediaPlayer.MediaStatus.LoadedMedia)
+        lp.load(str(media), start=cue.in_point, end=cue.out_point, initial_seek=8.0)
+        assert lp._active_deck == 1
+        assert lp._start_ms == 0
+        assert d1.position() == 8000
+    finally:
+        lp.shutdown()
+
+
+def test_audio_device_switch_invalidates_warm_deck_and_preserves_test_mute(qapp, tmp_path) -> None:
+    """Switching Master audio invalidates paused warm deck; switching PFL device keeps TestPlayer muted."""
+    from engine.player_test import TestPlayer
+
+    class _Dev:
+        def __init__(self, dev_id: bytes, desc: str) -> None:
+            self._id = dev_id
+            self._desc = desc
+
+        def id(self) -> bytes:
+            return self._id
+
+        def description(self) -> str:
+            return self._desc
+
+        def isNull(self) -> bool:
+            return False
+
+    class _DevAudio(_FakeAudio):
+        def __init__(self, vol: float = 1.0) -> None:
+            super().__init__(vol)
+            self.device = None
+            self.muted = False
+
+        def setDevice(self, dev) -> None:
+            self.device = dev
+            # Simulate a backend sink resetting mute/volume on device switch
+            self.muted = False
+            self.vol = 1.0
+
+        def setMuted(self, muted: bool) -> None:
+            self.muted = bool(muted)
+
+    media = tmp_path / "dev_switch.wav"
+    media.write_bytes(b"RIFF")
+    dev_a = _Dev(b"dev-a", "PA A")
+    dev_b = _Dev(b"dev-b", "PA B")
+
+    lp = LivePlayer()
+    tp = TestPlayer()
+    try:
+        d0, a0 = _FakeDeck(), _DevAudio(0.6)
+        d1, a1 = _FakeDeck(), _DevAudio(0.0)
+        lp._player, lp._audio = d0, a0
+        lp._standby_player, lp._standby_audio = d1, a1
+        lp._active_deck = 0
+        lp._base_volume = 0.6
+        d0.state = QMediaPlayer.PlaybackState.PlayingState
+        d0.pos = 1000
+
+        lp.set_audio_device(dev_a)
+        assert lp.warm_cue(str(media), 0.0) is True
+        assert lp._warm_file_path is not None
+
+        # Switching to a different Master device invalidates the paused warm deck and restores active gain
+        lp.set_audio_device(dev_b)
+        assert lp._warm_file_path is None
+        assert a0.device is dev_b
+        assert a1.device is dev_b
+        assert a0.vol == pytest.approx(0.6)
+        assert a1.vol == 0.0
+
+        # TestPlayer muted by default must remain muted after a PFL device switch
+        tp_audio = _DevAudio(0.0)
+        tp._audio = tp_audio
+        assert tp.is_muted() is True
+        tp.set_audio_device(dev_b)
+        assert tp_audio.device is dev_b
+        assert tp_audio.muted is True
+        assert tp_audio.vol == 0.0
+    finally:
+        lp.shutdown()
+        tp.shutdown()

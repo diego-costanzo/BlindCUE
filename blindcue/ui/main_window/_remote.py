@@ -478,28 +478,8 @@ class _RemoteMixin:
             self._live_clock_timer.stop()
 
     def _hands_over_by_itself(self, cue: Cue) -> bool:
-        """The end of *cue* starts the next one without a GO (as main.py decides).
-
-        Auto-GO, or a child of a "Cascata" / "Loop Scena" group; the last
-        child of a released Loop Scena does not (the scene ends there), and
-        the last child of a "Cascata" group only hands over when the child
-        or parent group explicitly has Auto-GO.
-        """
-        if cue.follow_mode == FollowMode.AUTO_FOLLOW.value:
-            return True
-        parent = ShowEngine.group_parent(self._cues, cue)
-        if parent is None:
-            return False
-        mode = getattr(parent, "group_mode", "")
-        if mode == GroupMode.LOOP.value and parent.cue_id in self._released_groups:
-            kids = ShowEngine.children_of(self._cues, parent.cue_id)
-            return not (kids and kids[-1].cue_id == cue.cue_id)
-        if mode == GroupMode.SEQUENCE.value:
-            kids = ShowEngine.children_of(self._cues, parent.cue_id)
-            if kids and kids[-1].cue_id == cue.cue_id:
-                return parent.follow_mode == FollowMode.AUTO_FOLLOW.value
-            return bool(kids)
-        return mode == GroupMode.LOOP.value
+        """The end of *cue* starts the next one without a GO (delegated to ShowEngine)."""
+        return ShowEngine.follows_on_its_own(self._cues, cue, self._released_groups)
 
     def _set_live_fractions(self, fractions: dict[int, tuple[float, bool]]) -> None:
         """Played bar in the name cell of the design list (see _populate_cue_row)."""
@@ -548,6 +528,23 @@ class _RemoteMixin:
         for sp in self._for_each_status_panel():
             sp.reset_layer(layer)
         self._live_clocks.clear(layer)
+
+    def _clear_playing_clock(self, layer: int) -> None:
+        """Drop only the playing clock on *layer*, keeping any pending Pre-Delay wait."""
+        self._live_clocks.clear_playing(layer)
+
+    def _clear_waiting_clock(self, layer: int) -> None:
+        """Drop only a pending Pre-Delay wait clock on *layer*, keeping what plays there."""
+        self._live_clocks.clear_waiting(layer)
+
+    def _clear_all_live_clocks(self) -> None:
+        """Clear all live clocks, time cells and progress bars immediately (Blackout/Panic/Fade All)."""
+        self._live_clocks.clear_all()
+        if hasattr(self, "_live_clock_timer"):
+            self._live_clock_timer.stop()
+        if hasattr(self, "_live_show_panel"):
+            self._live_show_panel.set_live_times({})
+        self._set_live_fractions({})
 
     def promote_cue_to_live(self, cue: Cue) -> None:
         """Promote a cue to LIVE status once its Pre-Delay completes."""

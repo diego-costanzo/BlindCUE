@@ -9,20 +9,38 @@ from __future__ import annotations
 
 import math
 import os
+import time
 import warnings
 from collections import OrderedDict
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import shiboken6
-from models.surface import MaskType, SurfaceDefinition, SurfaceMode
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from models.surface import (
+    DEFAULT_SURFACE_ID,
+    MaskType,
+    SurfaceDefinition,
+    SurfaceMode,
+    create_default_surface,
+)
+from PySide6.QtCore import (
+    QObject,
+    QPointF,
+    QRect,
+    QRectF,
+    QRunnable,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QBrush,
     QColor,
     QFont,
     QGuiApplication,
     QImage,
+    QKeyEvent,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -36,7 +54,21 @@ from PySide6.QtGui import (
 from ui.layout_math import (
     blur_alpha_mask,
     feathered_mask_image,
+    load_scaled_qimage,
     polygon_path_from_normalized,
+)
+
+TITLE_LIVE_OUTPUT = "BlindCue – Live Output"
+TITLE_SIMULATED_MONITOR = "BlindCue – Live Output [Monitor Simulato]"
+EXTERNAL_WINDOW_FLAGS = (
+    Qt.WindowType.FramelessWindowHint
+    | Qt.WindowType.WindowStaysOnTopHint
+    | Qt.WindowType.Window
+)
+SIMULATED_FLAG_MASK = (
+    Qt.WindowType.FramelessWindowHint
+    | Qt.WindowType.WindowStaysOnTopHint
+    | Qt.WindowType.WindowCloseButtonHint
 )
 
 
@@ -108,6 +140,68 @@ def stop_timer_entry(timer_map: dict[int, QTimer], layer: int) -> None:
         old_timer.deleteLater()
 
 
+def cancel_single_shot_timer(timer: QTimer | None) -> None:
+    """Stop, disconnect and schedule deletion of a standalone QTimer."""
+    if timer is None:
+        return
+    try:
+        if timer.isActive():
+            timer.stop()
+    except RuntimeError:
+        pass
+    disconnect_signal(getattr(timer, "timeout", None))
+    timer.deleteLater()
+
+
+def set_fade_clocks_paused(
+    clocks: dict[int, list[float | None]],
+    paused: bool,
+    now: float | None = None,
+) -> None:
+    """Freeze or resume running per-layer fade clocks for Pause All."""
+    ts = time.monotonic() if now is None else now
+    for clock in clocks.values():
+        if paused and clock[1] is None:
+            clock[1] = ts
+        elif not paused and clock[1] is not None:
+            if clock[0] is not None:
+                clock[0] += ts - clock[1]
+            clock[1] = None
+
+
+def build_image_cache_key(file_path: str, max_edge: int) -> tuple[str, int, int, int]:
+    """Build a stat-fingerprinted cache key for a prescaled stage image."""
+    try:
+        st = os.stat(file_path)
+        return (file_path, st.st_mtime_ns, st.st_size, max_edge)
+    except OSError:
+        return (file_path, 0, 0, max_edge)
+
+
+def clone_surface_map(surfaces: list[SurfaceDefinition]) -> dict[str, SurfaceDefinition]:
+    """Clone *surfaces* into an id-keyed dict, ensuring DEFAULT_SURFACE_ID exists."""
+    new_map: dict[str, SurfaceDefinition] = {}
+    for s in surfaces:
+        new_map[s.surface_id] = s.clone()
+    if DEFAULT_SURFACE_ID not in new_map:
+        new_map[DEFAULT_SURFACE_ID] = create_default_surface()
+    return new_map
+
+
+def lookup_surface(
+    surfaces: dict[str, SurfaceDefinition],
+    surface_id: str | None,
+) -> SurfaceDefinition:
+    """Retrieve a surface by ID, falling back to DEFAULT_SURFACE_ID."""
+    key = surface_id or DEFAULT_SURFACE_ID
+    return surfaces.get(key) or surfaces.get(DEFAULT_SURFACE_ID) or create_default_surface()
+
+
+def is_wayland_platform() -> bool:
+    """Return True when the active Qt platform plugin is Wayland."""
+    return (QGuiApplication.platformName() or "").lower().startswith("wayland")
+
+
 def is_valid_screen(screen: QScreen | None) -> bool:
     """Return True when *screen* is alive and currently registered with Qt."""
     if screen is None:
@@ -115,6 +209,86 @@ def is_valid_screen(screen: QScreen | None) -> bool:
     if isinstance(screen, QScreen):
         return shiboken6.isValid(screen) and screen in QGuiApplication.screens()
     return True
+
+
+def resolve_span_screens(screens: list[QScreen] | None) -> list[QScreen]:
+    """Resolve and validate the target screens for span mode."""
+    if screens is None:
+        primary = QGuiApplication.primaryScreen()
+        screens = [s for s in QGuiApplication.screens() if s != primary]
+    return [s for s in screens if is_valid_screen(s)]
+
+
+def union_screen_geometry(screens: list[QScreen]) -> QRect:
+    """Return the bounding union geometry of a non-empty list of screens."""
+    combined = screens[0].geometry()
+    for s in screens[1:]:
+        combined = combined.united(s.geometry())
+    return combined
+
+
+def compute_output_resolution(
+    width: int,
+    height: int,
+    canvas_size_fn: Callable[[], tuple[int, int]],
+    spanned_screens: list[QScreen],
+    target_screen: QScreen | None,
+) -> tuple[int, int]:
+    """Return the effective projector output resolution (w, h) in pixels."""
+    if width > 100 and height > 100:
+        return canvas_size_fn()
+    if spanned_screens:
+        geo = union_screen_geometry(spanned_screens)
+        return geo.width(), geo.height()
+    if target_screen is not None:
+        geo = target_screen.geometry()
+        return geo.width(), geo.height()
+    return 1920, 1080
+
+
+def has_valid_simulated_geometry(geo: QRect) -> bool:
+    """Return True when a saved Simulated Monitor geometry has a usable size."""
+    return geo.width() >= 160 and geo.height() >= 90
+
+
+def is_geometry_on_any_screen(geo: QRect) -> bool:
+    """Return True when *geo* intersects at least one active screen (or on Wayland)."""
+    screens = QGuiApplication.screens()
+    return (
+        not screens
+        or is_wayland_platform()
+        or any(s.geometry().intersects(geo) for s in screens)
+    )
+
+
+def handle_output_key_press(
+    event: QKeyEvent,
+    *,
+    is_external: bool,
+    is_fullscreen: bool,
+    toggle_calibration_guides: Callable[[], Any],
+    toggle_fullscreen: Callable[[], Any],
+) -> bool:
+    """Handle F7/F11/Escape on both output backends. Returns True if consumed."""
+    key = event.key()
+    if key == Qt.Key.Key_F7:
+        toggle_calibration_guides()
+        event.accept()
+        return True
+    if key == Qt.Key.Key_F11:
+        if not is_external:
+            toggle_fullscreen()
+        event.accept()
+        return True
+    if key == Qt.Key.Key_Escape:
+        if not is_external:
+            if is_fullscreen:
+                toggle_fullscreen()
+            event.accept()
+            return True
+        event.ignore()
+        return True
+    return False
 
 
 def compute_canvas_size(width: int, height: int, is_external: bool) -> tuple[int, int]:
@@ -661,3 +835,35 @@ def sync_simulated_transient_parent(
             window_handle.setTransientParent(owner)
     elif window_handle.transientParent() is not None:
         window_handle.setTransientParent(None)
+
+
+class ImagePrewarmSignals(QObject):
+    """Cross-thread delivery of background-decoded stage QImages."""
+
+    ready = Signal(int, object, object, object)  # (gen, img_key, QImage, worker)
+
+
+class ImagePrewarmRunnable(QRunnable):
+    """Decode and prescale an upcoming stage image off the GUI thread."""
+
+    def __init__(
+        self,
+        gen: int,
+        img_key: tuple[str, int, int, int],
+        file_path: str,
+        max_edge: int,
+    ) -> None:
+        super().__init__()
+        self.setAutoDelete(False)
+        self.signals = ImagePrewarmSignals()
+        self._gen = gen
+        self._img_key = img_key
+        self._file_path = file_path
+        self._max_edge = max_edge
+
+    def run(self) -> None:
+        try:
+            img = load_scaled_qimage(self._file_path, self._max_edge)
+        except Exception:  # noqa: BLE001 - background prewarm must never crash worker
+            img = QImage()
+        self.signals.ready.emit(self._gen, self._img_key, img, self)

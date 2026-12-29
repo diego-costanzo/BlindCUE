@@ -92,27 +92,6 @@ def firewall_hint_parts(
     )
 
 
-def firewall_hint_html(
-    web_port: int,
-    osc_port: int,
-    *,
-    platform: str | None = None,
-    has_firewalld: bool | None = None,
-    has_ufw: bool | None = None,
-) -> str:
-    """Return a single-string HTML firewall hint (kept for compatibility/tests)."""
-    desc, cmd = firewall_hint_parts(
-        web_port,
-        osc_port,
-        platform=platform,
-        has_firewalld=has_firewalld,
-        has_ufw=has_ufw,
-    )
-    if cmd:
-        return f"🧱 {desc} <code>{cmd}</code>"
-    return f"🧱 {desc}"
-
-
 class RemoteControlDialog(QDialog):
     """Setup, PIN Security, and Live Monitor dialog for LAN Web Remote, Director Monitor, and OSC automation."""
 

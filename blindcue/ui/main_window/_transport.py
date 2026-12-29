@@ -54,11 +54,35 @@ def read_fade_all_sec() -> float:
 
 class _TransportMixin:
     def _exclusive_blocker(self) -> Cue | None:
-        """The live cue marked exclusive that refuses a manual GO, if any."""
-        return next(
-            (c for c in self._cues if getattr(c, "exclusive", False) and c.status == CueStatus.LIVE),
-            None,
-        )
+        """The live cue marked exclusive that refuses a manual GO, if any.
+
+        A ``MediaType.GROUP`` container keeps ``CueStatus.LIVE`` after its
+        children finish, so an exclusive group blocks GO only while at least
+        one descendant is actually live or waiting in a PRE/POST phase.
+        """
+        tags = getattr(self, "_live_phase_tags", {}) or {}
+
+        def _has_running_descendant(group_id: int, visited: set[int]) -> bool:
+            if group_id in visited:
+                return False
+            visited.add(group_id)
+            for child in ShowEngine.children_of(self._cues, group_id):
+                if child.media_type == MediaType.GROUP:
+                    if _has_running_descendant(child.cue_id, visited):
+                        return True
+                elif child.status == CueStatus.LIVE or child.cue_id in tags:
+                    return True
+            return False
+
+        for cue in self._cues:
+            if not getattr(cue, "exclusive", False) or cue.status != CueStatus.LIVE:
+                continue
+            if cue.media_type == MediaType.GROUP:
+                if _has_running_descendant(cue.cue_id, set()):
+                    return cue
+                continue
+            return cue
+        return None
 
     def _manual_go_allowed(self) -> bool:
         """Gate shared by every manual GO: exclusive cue first, then the double-GO guard.
@@ -170,7 +194,7 @@ class _TransportMixin:
         self._played_ids.add(cue.cue_id)
         self._fire_seq += 1
         self._fired_at[cue.cue_id] = self._fire_seq
-        if cue.parent_id in self._released_groups:
+        if cue.parent_id is not None and cue.parent_id in self._released_groups:
             # A released Loop Scena never comes back to its first child by
             # itself: starting that child again starts the loop again.
             kids = ShowEngine.children_of(self._cues, cue.parent_id)
@@ -229,11 +253,13 @@ class _TransportMixin:
         )
         prev_standby_row = self._go_target_index() if self._live_mode else -1
         self._live_show_panel.notify_first_go()
+        extra_dirty_rows: set[int] = set()
         for c_idx in chain:
             cue = self._cues[c_idx]
             self._note_fired(cue)
             if cue.media_type == MediaType.GROUP:
                 self._fire_group_child(cue, depth=0)
+                extra_dirty_rows.update(range(c_idx, block_end(self._cues, c_idx) + 1))
                 self._current_index = c_idx
                 logger.info("[GO] Fired chained group #%d: %s", cue.cue_id, cue)
                 continue
@@ -250,20 +276,35 @@ class _TransportMixin:
 
         first_cue = self._cues[start_idx]
         ref = format_cue_ref(start_idx, first_cue)
-        next_idx = last_fired_idx + 1
         fired_cue = self._cues[last_fired_idx]
-        if (ShowEngine.group_mode_of(self._cues, fired_cue) == GroupMode.LOOP.value
-                and fired_cue.parent_id not in self._released_groups):
-            # Loop Scena: the standby returns to the first element instead of
-            # falling past the container once the last child has fired
-            # (not after a release: then the scene ends and the show goes on).
-            kids = ShowEngine.children_of(self._cues, fired_cue.parent_id)
-            inside = next_idx < len(self._cues) and any(
-                kid is self._cues[next_idx] for kid in kids)
-            if kids and not inside:
-                next_idx = next(
-                    (i for i, c in enumerate(self._cues) if c is kids[0]), next_idx)
-        if held_row > last_fired_idx and held_row < len(self._cues):
+        last_block_end = block_end(self._cues, last_fired_idx)
+        if fired_cue.media_type == MediaType.GROUP:
+            kids = ShowEngine.children_of(self._cues, fired_cue.cue_id)
+            g_mode = getattr(fired_cue, "group_mode", GroupMode.STEP.value)
+            if not kids:
+                next_idx = last_fired_idx + 1
+            elif g_mode in (GroupMode.SIMULTANEOUS.value, GroupMode.RANDOM.value, GroupMode.LOOP.value):
+                next_idx = last_block_end + 1
+                if g_mode == GroupMode.LOOP.value and next_idx >= len(self._cues):
+                    next_idx = self._cues.index(kids[0])
+            elif len(kids) > 1:
+                next_idx = self._cues.index(kids[1])
+            else:
+                next_idx = last_block_end + 1
+        else:
+            next_idx = last_fired_idx + 1
+            if (ShowEngine.group_mode_of(self._cues, fired_cue) == GroupMode.LOOP.value
+                    and fired_cue.parent_id not in self._released_groups):
+                # Loop Scena: the standby returns to the first element instead of
+                # falling past the container once the last child has fired
+                # (not after a release: then the scene ends and the show goes on).
+                kids = ShowEngine.children_of(self._cues, fired_cue.parent_id)
+                inside = next_idx < len(self._cues) and any(
+                    kid is self._cues[next_idx] for kid in kids)
+                if kids and not inside:
+                    next_idx = next(
+                        (i for i, c in enumerate(self._cues) if c is kids[0]), next_idx)
+        if held_row > last_block_end and held_row < len(self._cues):
             next_idx = held_row  # an Auto-GO never pulls the GO pointer back
         # An action cue has already written what it did on the status line.
         is_action = first_cue.media_type == MediaType.ACTION
@@ -287,7 +328,7 @@ class _TransportMixin:
 
         if self._live_mode:
             self._live_design_dirty = True
-            dirty_rows = set(prev_live_rows) | set(chain) | {target_standby_idx}
+            dirty_rows = set(prev_live_rows) | set(chain) | extra_dirty_rows | {target_standby_idx}
             if 0 <= prev_standby_row < len(self._cues):
                 dirty_rows.add(prev_standby_row)
             if not self._sync_live_rows_fast(dirty_rows, target_standby_idx):
@@ -425,6 +466,9 @@ class _TransportMixin:
                     target_standby_idx = next_idx
                 else:
                     target_standby_idx = self._go_target_index()
+
+        if not self._live_mode and self._live_resume_id is not None and depth == 0 and 0 <= target_standby_idx < len(self._cues):
+            self._live_resume_id = self._cues[target_standby_idx].cue_id
 
         if self._live_mode and depth == 0:
             self._live_design_dirty = True
@@ -587,6 +631,10 @@ class _TransportMixin:
     def _on_blackout(self) -> None:
         if hasattr(self, "_earcon_mgr"):
             self._earcon_mgr.play_stop()
+        self._last_go_at = None
+        sel = self._selected_cue()
+        if sel is not None and sel.status == CueStatus.LIVE:
+            self.set_live_section_index(sel.cue_id, -1)
         self._live_phase_tags.clear()
         self._output.show_fallback()
         if getattr(self, "_output_b", None) is not None:
@@ -595,6 +643,7 @@ class _TransportMixin:
         self._refresh_cue_list()
         for sp in self._for_each_status_panel():
             sp.reset_all_layers()
+        self._clear_all_live_clocks()
         self.set_global_paused(False, silent=True)
         self.blackout_requested.emit()
         self._live_fast_standby_row = None
@@ -638,11 +687,16 @@ class _TransportMixin:
         first_stopped = self._stopped_manual_go_index()
         if hasattr(self, "_earcon_mgr"):
             self._earcon_mgr.play_stop()
+        self._last_go_at = None
+        sel = self._selected_cue()
+        if sel is not None and sel.status == CueStatus.LIVE:
+            self.set_live_section_index(sel.cue_id, -1)
         self._live_phase_tags.clear()
         ShowEngine.demote_all_live(self._cues)
         self._refresh_cue_list()
         for sp in self._for_each_status_panel():
             sp.reset_all_layers()
+        self._clear_all_live_clocks()
         self.set_global_paused(False, silent=True)
         self.fade_all_requested.emit(seconds)
         self._standby_on_first_stopped(first_stopped)
@@ -655,11 +709,16 @@ class _TransportMixin:
     def _on_panic(self) -> None:
         """Immediate 0ms PANIC hard cut across every active player, delay timer, and output layer."""
         first_stopped = self._stopped_manual_go_index()
+        self._last_go_at = None
+        sel = self._selected_cue()
+        if sel is not None and sel.status == CueStatus.LIVE:
+            self.set_live_section_index(sel.cue_id, -1)
         self._live_phase_tags.clear()
         ShowEngine.demote_all_live(self._cues)
         self._refresh_cue_list()
         for sp in self._for_each_status_panel():
             sp.reset_all_layers()
+        self._clear_all_live_clocks()
         self.set_global_paused(False, silent=True)
         self.panic_requested.emit()
         self._output.panic_blackout()

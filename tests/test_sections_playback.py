@@ -235,3 +235,78 @@ class TestBoundaryLatch:
         finally:
             player._driver_timer.stop()
             player.shutdown()
+
+
+class TestV305LiveSectionHotUpdates:
+    def test_section_index_for_time_exact_boundary_picks_next_section(self) -> None:
+        seq = SectionSequencer()
+        seq.configure(
+            [
+                CueSection(label="A", start=0.0, end=10.0, loops=2),
+                CueSection(label="B", start=10.0, end=20.0, loops=1),
+            ],
+            0.0,
+            20.0,
+        )
+        assert seq.section_index_for_time(9.99) == 0
+        assert seq.section_index_for_time(10.0) == 1
+        assert seq.section_index_for_time(20.0) == 1
+
+    def test_hot_update_clears_adds_and_all_skips_sections_cleanly(self, qt_app) -> None:
+        from engine.player_live import LivePlayer
+
+        class _LiveDeck(_StubDeck):
+            def __init__(self) -> None:
+                super().__init__()
+                self.loops = QMediaPlayer.Loops.Once
+
+            def setLoops(self, val) -> None:
+                self.loops = val
+
+            def stop(self) -> None:
+                pass
+
+        player = LivePlayer()
+        try:
+            deck = _LiveDeck()
+            audio = _StubAudio()
+            player._player = deck  # type: ignore[assignment]
+            player._audio = audio  # type: ignore[assignment]
+            player._active_deck = 0
+            player._duration_sec = 30.0
+
+            sec_events: list[int] = []
+            eof_events: list[bool] = []
+            player.signals.section_changed.connect(sec_events.append)
+            player.signals.eof_reached.connect(lambda: eof_events.append(True))
+
+            # 1. Start with loop=True + sections; clearing sections live must deactivate sequencer and restore Infinite loop
+            player.configure_automation(sections=_abc())
+            player.set_loop(True, 0)
+            assert player._sequencer.active is True
+            assert deck.loops == QMediaPlayer.Loops.Once
+
+            player.hot_update_automation(sections=[])
+            assert player._sequencer.active is False
+            assert deck.loops == QMediaPlayer.Loops.Infinite
+            assert sec_events[-1] == -1
+
+            # 2. Adding sections while playhead is already at 22s aligns current_index to section C (2), not A (0)
+            deck.pos = 22000
+            player.hot_update_automation(sections=_abc())
+            assert player._sequencer.active is True
+            assert player._sequencer.current_index == 2
+            assert deck.loops == QMediaPlayer.Loops.Once
+            assert deck.pos == 22000
+
+            # 3. Marking ALL sections as skip=True closes the cue instead of playing the last skipped section
+            all_skipped = [
+                CueSection(label="A", start=0.0, end=10.0, skip=True),
+                CueSection(label="B", start=10.0, end=20.0, skip=True),
+                CueSection(label="C", start=20.0, end=None, skip=True),
+            ]
+            player.hot_update_automation(sections=all_skipped)
+            assert eof_events == [True]
+        finally:
+            player._driver_timer.stop()
+            player.shutdown()

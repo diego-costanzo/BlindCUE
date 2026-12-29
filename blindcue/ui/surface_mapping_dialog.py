@@ -175,12 +175,6 @@ class SurfaceCanvasWidget(QWidget):
         crect = self._get_canvas_rect()
         return QPointF(crect.x() + nx * crect.width(), crect.y() + ny * crect.height())
 
-    def _canvas_to_norm(self, pt: QPointF) -> tuple[float, float]:
-        crect = self._get_canvas_rect()
-        nx = (pt.x() - crect.x()) / max(1.0, crect.width())
-        ny = (pt.y() - crect.y()) / max(1.0, crect.height())
-        return max(0.0, min(1.0, nx)), max(0.0, min(1.0, ny))
-
     def _snap_norm(self, val: float) -> float:
         """Snap value to 0.0, 0.25, 0.3333, 0.5, 0.6667, 0.75, 1.0 if close."""
         if not self._snap_grid:
@@ -1386,7 +1380,7 @@ class SurfaceMappingDialog(QDialog):
 
         while self.coord_lay.count():
             item = self.coord_lay.takeAt(0)
-            if w := item.widget():
+            if item is not None and (w := item.widget()) is not None:
                 w.setParent(None)
                 if w not in (
                     self.spin_rx, self.spin_ry, self.spin_rw, self.spin_rh,
