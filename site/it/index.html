@@ -4,9 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
-  <title>BlindCUE — Software Regia Audio/Video Gratuito e Open Source (Alternativa a QLab per Linux, Windows e macOS)</title>
-  <meta name="description" content="BlindCUE è un cue player audio/video gratuito e open source per teatro, danza, concerti ed eventi dal vivo. Alternativa leggera a QLab per Linux (Wayland), Windows 10/11 e macOS con motore GPU Qt Quick, doppio proiettore indipendente (6 layer), video mapping keystone e telecomando LAN (Web + OSC).">
-  <meta name="keywords" content="BlindCUE, software regia audio video teatro, cue player gratis, alternativa QLab Linux, alternativa QLab Windows, programma spettacoli dal vivo, doppio proiettore teatro, video mapping keystone open source, regia teatro open source, telecomando OSC">
+  <title>BlindCUE v0.3.0 — Software Regia Audio/Video Gratuito e Open Source (Alternativa a QLab per Linux, Windows e macOS)</title>
+  <meta name="description" content="BlindCUE v0.3.0 è un cue player audio/video gratuito e open source per teatro, danza, concerti ed eventi dal vivo. Alternativa leggera a QLab per Linux (Wayland), Windows 10/11 e macOS con motore GPU Qt Quick, doppio proiettore indipendente (6 layer), fade audio/opacità separati, timer con SFX, editor testi animati, video mapping keystone e telecomando LAN (Web + OSC).">
+  <meta name="keywords" content="BlindCUE, software regia audio video teatro, cue player gratis, alternativa QLab Linux, alternativa QLab Windows, programma spettacoli dal vivo, doppio proiettore teatro, fade audio video separati, timer countdown palco, video mapping keystone open source, regia teatro open source, telecomando OSC">
   <meta name="author" content="Diego Costanzo">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <meta name="theme-color" content="#080d14">
@@ -14,25 +14,27 @@
   <link rel="canonical" href="https://diego-costanzo.github.io/BlindCUE/it/">
   <link rel="alternate" hreflang="it" href="https://diego-costanzo.github.io/BlindCUE/it/">
   <link rel="alternate" hreflang="en" href="https://diego-costanzo.github.io/BlindCUE/">
+  <link rel="alternate" hreflang="pl" href="https://diego-costanzo.github.io/BlindCUE/pl/">
   <link rel="alternate" hreflang="x-default" href="https://diego-costanzo.github.io/BlindCUE/">
   <link rel="icon" href="../assets/logo.jpg" type="image/jpeg">
 
   <!-- Open Graph -->
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="BlindCUE">
-  <meta property="og:title" content="BlindCUE — Cue Player Audio/Video Gratuito e Open Source per Spettacoli dal Vivo">
-  <meta property="og:description" content="Alternativa leggera e open source a QLab per Linux, Windows e macOS. Console di regia separata, uscita palco GPU pulita, doppio proiettore (6 layer) e telecomando LAN.">
+  <meta property="og:title" content="BlindCUE v0.3.0 — Cue Player Audio/Video Gratuito e Open Source per Spettacoli dal Vivo">
+  <meta property="og:description" content="Alternativa leggera e open source a QLab per Linux, Windows e macOS. Doppio proiettore (6 layer), fade audio/opacità separati, timer con SFX, editor testi animati e telecomando LAN + OSC.">
   <meta property="og:url" content="https://diego-costanzo.github.io/BlindCUE/it/">
   <meta property="og:image" content="https://diego-costanzo.github.io/BlindCUE/assets/screenshot-live-dual.jpg">
   <meta property="og:image:width" content="1440">
   <meta property="og:image:height" content="765">
   <meta property="og:locale" content="it_IT">
   <meta property="og:locale:alternate" content="en_US">
+  <meta property="og:locale:alternate" content="pl_PL">
 
   <!-- Twitter -->
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="BlindCUE — Software Regia Audio/Video Open Source (Alternativa QLab)">
-  <meta name="twitter:description" content="Cue player gratuito e open source per teatro, danza, concerti ed eventi su Linux, Windows e macOS.">
+  <meta name="twitter:title" content="BlindCUE v0.3.0 — Software Regia Audio/Video Open Source (Alternativa QLab)">
+  <meta name="twitter:description" content="Cue player gratuito e open source per teatro, danza, concerti ed eventi su Linux (Wayland), Windows e macOS. 849 test automatici + stress test live da 360 cue.">
   <meta name="twitter:image" content="https://diego-costanzo.github.io/BlindCUE/assets/screenshot-live-dual.jpg">
 
   <link rel="stylesheet" href="../assets/style.css">
@@ -44,13 +46,15 @@
     "@type": "SoftwareApplication",
     "name": "BlindCUE",
     "alternateName": "BlindCue",
-    "softwareVersion": "0.2.1",
+    "softwareVersion": "0.3.0",
+    "dateModified": "2026-12-31",
     "inLanguage": "it",
-    "description": "Cue player audio/video gratuito e open source per spettacoli dal vivo: teatro, danza, concerti ed eventi. Alternativa leggera a QLab per Linux (Wayland), Windows e macOS.",
+    "description": "Cue player audio/video gratuito e open source per spettacoli dal vivo: teatro, danza, concerti ed eventi. Alternativa leggera a QLab per Linux (Wayland), Windows 10/11 e macOS.",
     "applicationCategory": "MultimediaApplication",
     "operatingSystem": "Linux (Wayland), Windows 10, Windows 11, macOS",
     "url": "https://diego-costanzo.github.io/BlindCUE/it/",
     "downloadUrl": "https://github.com/diego-costanzo/BlindCUE/releases/latest",
+    "releaseNotes": "https://github.com/diego-costanzo/BlindCUE/releases/latest",
     "image": "https://diego-costanzo.github.io/BlindCUE/assets/logo.jpg",
     "screenshot": [
       "https://diego-costanzo.github.io/BlindCUE/assets/screenshot-live-dual.jpg",
@@ -60,7 +64,29 @@
     "codeRepository": "https://github.com/diego-costanzo/BlindCUE",
     "softwareRequirements": "Python 3.10+, Qt 6 (oppure installer Windows autonomo con FFmpeg incluso)",
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" },
-    "author": { "@type": "Person", "name": "Diego Costanzo", "url": "https://github.com/diego-costanzo" }
+    "author": { "@type": "Person", "name": "Diego Costanzo", "url": "https://github.com/diego-costanzo" },
+    "featureList": [
+      "Console di regia separata e uscita palco GPU zero-copy (Qt Quick / QML)",
+      "Tre layer per proiettore (sei layer su due proiettori indipendenti) con auto-ripristino hot-plug HDMI",
+      "Dissolvenze audio e opacità/video indipendenti con curve e inviluppi a keyframe separati",
+      "Cue audio, video, immagini, didascalie animate con 7 effetti motion, gruppi e Cue Azione",
+      "Loop continuo su doppio deck A/B (audio Equal-Power, video S-curve)",
+      "Sezioni virtuali A/B/C con loop N volte, vamp infinito, salto istantaneo e skip",
+      "Video mapping keystone a 4 angoli, maschere sfumate, forate e maschere alpha PNG",
+      "Timer/Countdown trasparente da palco con SFX tick/zero, trigger START/ZERO e salvataggio nello show",
+      "Telecomando Web LAN (QR + PIN), Monitor Regista specchio e server UDP OSC nativo",
+      "Scansione loudness EBU R128, normalizzazione non distruttiva e cuffia PFL separata",
+      "Manuale utente integrato in Italiano, Inglese e Polacco"
+    ]
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    "name": "BlindCUE",
+    "url": "https://diego-costanzo.github.io/BlindCUE/",
+    "inLanguage": ["en", "it", "pl"]
   }
   </script>
   <script type="application/ld+json">
@@ -81,7 +107,15 @@
         "name": "Può gestire due proiettori indipendenti contemporaneamente?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Sì. Collegando due schermi esterni oltre al monitor di regia, BlindCUE attiva la modalità Due uscite indipendenti: Proiettore A (3 layer) e Proiettore B (3 layer), fino a 6 contenuti simultanei con vista LIVE affiancata."
+          "text": "Sì. Collegando due schermi esterni oltre al monitor di regia, BlindCUE attiva la modalità Due uscite indipendenti: Proiettore A (3 layer) e Proiettore B (3 layer), fino a 6 contenuti simultanei con ripristino automatico su hot-plug HDMI e vista LIVE affiancata."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Posso regolare separatamente fade audio e fade video/opacità o creare testi animati?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Sì. Dalla versione 0.3.0 ogni cue video gestisce tempi e curve di dissolvenza indipendenti per audio e opacità visiva (lineare, logaritmica, S-curve) con inviluppi a keyframe, oltre a un editor di Cue di Testo con preset, trascinamento libero e 7 effetti motion slide/zoom."
         }
       },
       {
@@ -121,6 +155,7 @@
         <span>BlindCUE</span>
       </a>
       <div class="nav-links">
+        <a href="#novita">v0.3.0</a>
         <a href="#funzioni">Funzioni</a>
         <a href="#come">Come funziona</a>
         <a href="#screenshot">Screenshot</a>
@@ -131,23 +166,24 @@
         <div class="lang-switch" aria-label="Lingua">
           <a href="../" hreflang="en">EN</a>
           <span class="active">IT</span>
+          <a href="../pl/" hreflang="pl">PL</a>
         </div>
-        <a class="btn primary sm" href="https://github.com/diego-costanzo/BlindCUE/releases/latest">Scarica v0.2.1</a>
+        <a class="btn primary sm" href="https://github.com/diego-costanzo/BlindCUE/releases/latest">Scarica v0.3.0</a>
       </div>
     </div>
   </nav>
 
   <header class="hero">
     <div class="wrap">
-      <div class="pill-badge">v0.2.1 · Gratuito &amp; Open Source (MIT) · 100% Offline</div>
+      <div class="pill-badge">v0.3.0 · Gratuito &amp; Open Source (MIT) · 100% Offline</div>
       <h1>Il Cue Player Audio &amp; Video Open Source pensato per il Palco</h1>
       <p class="tagline">
         Gestisci teatro, danza, concerti ed eventi dal vivo con sangue freddo e comandi a prova di errore.
         Un'<strong>alternativa leggera a QLab</strong> per <strong>Linux (Wayland), Windows 10/11 e macOS</strong> —
-        console di regia separata, uscita GPU zero-copy, doppio proiettore indipendente e telecomando LAN.
+        console di regia separata, uscita GPU zero-copy, doppio proiettore indipendente, fade audio/opacità separati e telecomando LAN.
       </p>
       <div class="cta">
-        <a class="btn primary" href="https://github.com/diego-costanzo/BlindCUE/releases/latest">Scarica v0.2.1</a>
+        <a class="btn primary" href="https://github.com/diego-costanzo/BlindCUE/releases/latest">Scarica v0.3.0</a>
         <a class="btn" href="https://github.com/diego-costanzo/BlindCUE">Codice su GitHub</a>
         <a class="btn" href="https://github.com/diego-costanzo/BlindCUE/blob/main/docs/MANUAL.md">Manuale Utente</a>
       </div>
@@ -155,17 +191,32 @@
         <span class="os-chip">Windows 10 / 11 (Installer .exe)</span>
         <span class="os-chip">Linux (Wayland nativo)</span>
         <span class="os-chip">macOS (Apple Silicon &amp; Intel)</span>
-        <span class="os-chip">Python + Qt 6 + FFmpeg</span>
+        <span class="os-chip">849 Test Automatici · Collaudo Live 360 Cue</span>
       </div>
       <figure class="hero-shot">
-        <img src="../assets/screenshot-live-dual.jpg" alt="BlindCUE v0.2.1 Modalità LIVE con due proiettori indipendenti A e B affiancati" width="1440" height="765">
-        <figcaption>Modalità LIVE (F5) in v0.2.1 — Proiettore A e Proiettore B affiancati, badge fissi L3/L2/L1, blocco sicurezza layer e trasporto GO ad alto contrasto</figcaption>
+        <img src="../assets/screenshot-live-dual.jpg" alt="BlindCUE v0.3.0 Modalità LIVE con due proiettori indipendenti A e B affiancati" fetchpriority="high" width="1440" height="765">
+        <figcaption>Modalità LIVE (F5) in v0.3.0 — Proiettore A e Proiettore B affiancati, badge fissi L3/L2/L1, blocco sicurezza layer e trasporto GO ad alto contrasto</figcaption>
       </figure>
     </div>
   </header>
 
   <main>
-    <section id="cosa" class="alt">
+    <section id="novita" class="alt">
+      <div class="wrap">
+        <h2>Novità della versione 0.3.0</h2>
+        <p class="lead">
+          Un grande salto di stabilità e controllo da palco certificato da <strong>849 test automatici</strong>, verifiche stateful/mutation, corpus di media ostili e un <strong>collaudo live reale da 360 cue su doppio proiettore</strong>.
+        </p>
+        <div class="usecases">
+          <div class="uc"><strong>Fade Audio &amp; Opacità Separati</strong><span>Tempi, curve (log/S-curve/lineare) e inviluppi a keyframe indipendenti per audio e video/opacità su ogni cue.</span></div>
+          <div class="uc"><strong>Timer Live con SFX e Trigger</strong><span>Effetti audio locali tick/zero, azioni automatiche su START e ZERO e salvataggio della configurazione Timer direttamente nel file <code>.blindcue</code>.</span></div>
+          <div class="uc"><strong>Editor Cue di Testo Potenziato</strong><span>4 preset tipografici, posizionamento libero tramite trascinamento, ombre/bordi e 7 effetti motion slide/zoom in entrata e uscita.</span></div>
+          <div class="uc"><strong>Auto-Ripristino Hot-Plug HDMI</strong><span>Ripristino automatico di <code>DUAL</code>/<code>SPAN</code> quando un monitor scollegato rientra, preservando la mappatura A/B su Wayland.</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="cosa">
       <div class="wrap">
         <h2>Progettato perché il pubblico non veda mai il desktop</h2>
         <p class="lead">
@@ -178,12 +229,12 @@
           <div class="uc"><strong>Teatro &amp; Musical</strong><span>Effetti sonori, vamp in loop, cue sincronizzate, note di regia e checklist pre-spettacolo.</span></div>
           <div class="uc"><strong>Danza &amp; Performance</strong><span>Tagli IN/OUT al millisecondo, dissolvenze video incrociate, fondali su doppio proiettore.</span></div>
           <div class="uc"><strong>Concerti &amp; Festival</strong><span>6 layer 4K/FHD simultanei, video mapping keystone 4 angoli, loudness EBU R128 e Jam Mode.</span></div>
-          <div class="uc"><strong>Conferenze &amp; Eventi</strong><span>Overlay conto alla rovescia dedicato, didascalie live, telecomando su smartphone via QR + PIN.</span></div>
+          <div class="uc"><strong>Conferenze &amp; Eventi</strong><span>Overlay conto alla rovescia con SFX, sottopancia animati, telecomando su smartphone via QR + PIN.</span></div>
         </div>
       </div>
     </section>
 
-    <section id="perche">
+    <section id="perche" class="alt">
       <div class="wrap">
         <h2>Perché scegliere BlindCUE come alternativa a QLab?</h2>
         <p class="lead">
@@ -195,7 +246,7 @@
             <thead>
               <tr>
                 <th>Funzione</th>
-                <th>BlindCUE (v0.2.1)</th>
+                <th>BlindCUE (v0.3.0)</th>
                 <th>Player generici (VLC / PowerPoint)</th>
               </tr>
             </thead>
@@ -207,7 +258,7 @@
               </tr>
               <tr>
                 <td><strong>Layer simultanei e crossfade</strong></td>
-                <td><span class="ok">3 layer per schermo (6 con doppio proiettore)</span>, dissolvenze GPU e loop senza stacchi su doppio deck.</td>
+                <td><span class="ok">3 layer per schermo (6 con doppio proiettore)</span>, dissolvenze GPU, fade audio/opacità separati e loop doppio deck senza stacchi.</td>
                 <td>Una sola traccia; lampi neri tra un file e il successivo.</td>
               </tr>
               <tr>
@@ -217,7 +268,7 @@
               </tr>
               <tr>
                 <td><strong>Sicurezza live e controllo remoto</strong></td>
-                <td><span class="ok">PANIC 0 ms (Esc ×2), Fade All, Pausa Tutto, blocco layer, Web Remote (QR+PIN) e OSC</span>.</td>
+                <td><span class="ok">PANIC 0 ms (Esc ×2), Fade All, Pausa Tutto, blocco layer, auto-ripristino HDMI, Web Remote (QR+PIN) e OSC</span>.</td>
                 <td>Nessuna rete di sicurezza né telecomando da regia.</td>
               </tr>
               <tr>
@@ -231,7 +282,7 @@
       </div>
     </section>
 
-    <section id="funzioni" class="alt">
+    <section id="funzioni">
       <div class="wrap">
         <h2>Tutto ciò che serve in cabina di regia</h2>
         <p class="lead">Nessun runtime web pesante, nessun database, nessun servizio esterno — solo Python, Qt 6 e FFmpeg ottimizzati per lo spettacolo dal vivo.</p>
@@ -239,12 +290,12 @@
           <div class="card">
             <span class="icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg></span>
             <h3>GPU Zero-Copy &amp; 6 Layer</h3>
-            <p>Motore Qt Quick / QML accelerato in hardware. Sovrapponi Sfondo (L1), Principale (L2) e Overlay (L3) su uno schermo — oppure 6 layer indipendenti su due proiettori.</p>
+            <p>Motore Qt Quick / QML accelerato in hardware. Sovrapponi Sfondo (L1), Principale (L2) e Overlay (L3) su uno schermo — oppure 6 layer indipendenti su due proiettori con ripristino hot-plug.</p>
           </div>
           <div class="card green">
             <span class="icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg></span>
             <h3>Scaletta, Gruppi e Cue Azione</h3>
-            <p>Video, audio, foto, didascalie live, 5 modalità di gruppo (simultaneo, sequenziale, passo-passo, random, loop scena) e Cue Azione (fade, stop, volume, opacità, rilascio loop, note e checklist).</p>
+            <p>Video, audio, foto, didascalie live, 5 modalità di gruppo (simultaneo, sequenziale, passo-passo, random, loop scena) e 7 Cue Azione (fade, stop, volume, opacità, rilascio loop, note e checklist).</p>
           </div>
           <div class="card violet">
             <span class="icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg></span>
@@ -253,13 +304,13 @@
           </div>
           <div class="card">
             <span class="icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12h4l3-9 5 18 3-9h5"/></svg></span>
-            <h3>Sezioni Virtuali &amp; Inviluppi</h3>
-            <p>Dividi qualsiasi traccia in sezioni A/B/C con loop N volte, vamp infinito, salto istantaneo tra deck e skip — più curve di volume e opacità a keyframe.</p>
+            <h3>Sezioni Virtuali &amp; Doppi Inviluppi</h3>
+            <p>Dividi qualsiasi traccia in sezioni A/B/C con loop N volte, vamp infinito, salto istantaneo e skip — più dissolvenze e curve a keyframe indipendenti per audio e opacità.</p>
           </div>
           <div class="card violet">
             <span class="icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="3 6 19 3 21 19 5 21 3 6"/></svg></span>
             <h3>Video Mapping &amp; Maschere</h3>
-            <p>Keystone prospettico a 4 angoli (Quad), superfici rettangolari/ellittiche/poligonali, maschere sfumate e forate (invertite), ritaglio crop, zoom e rotazione live (<code>F7</code>).</p>
+            <p>Keystone prospettico a 4 angoli (Quad), superfici rettangolari/ellittiche/poligonali, maschere sfumate, forate (invertite) e maschere alpha PNG, ritaglio crop, zoom e rotazione live.</p>
           </div>
           <div class="card green">
             <span class="icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg></span>
@@ -268,24 +319,24 @@
           </div>
           <div class="card">
             <span class="icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
-            <h3>Timer Live &amp; Didascalie</h3>
-            <p>Overlay trasparente per conto alla rovescia, orologio o cronometro (5 stili, climax ultimi 10 s, effetti audio locali e auto-GO allo zero) più didascalie animate su Layer 3.</p>
+            <h3>Timer SFX &amp; Cue di Testo</h3>
+            <p>Overlay trasparente conto alla rovescia/orologio (5 stili, climax 10 s, effetti audio locali, trigger START/ZERO e salvataggio per show) più didascalie Layer 3 con 7 effetti motion.</p>
           </div>
           <div class="card">
             <span class="icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg></span>
             <h3>Telecomando Web LAN &amp; OSC</h3>
-            <p>Comanda lo spettacolo da smartphone o tablet tramite QR code + PIN a 6 cifre, tieni un monitor specchio in regia oppure collega controller hardware via UDP OSC.</p>
+            <p>Comanda lo spettacolo da smartphone o tablet tramite QR code + PIN a 6 cifre, tieni un Monitor Regista specchio via SSE oppure collega controller hardware via UDP OSC.</p>
           </div>
           <div class="card green">
             <span class="icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></span>
-            <h3>Rete di Sicurezza &amp; Pre-Warm</h3>
-            <p>PANIC 0 ms (<code>Esc ×2</code>), Dissolvi Tutto (<code>Shift+Esc</code>), protezione doppio GO, pre-caricamento immagini/media in background, autosave atomico, crash recovery e manuale integrato IT/EN/PL (<code>F1</code>).</p>
+            <h3>Rete di Sicurezza &amp; Warm Deck</h3>
+            <p>PANIC 0 ms (<code>Esc ×2</code>), Dissolvi Tutto (<code>Shift+Esc</code>), protezione doppio GO, pre-caricamento Warm Deck in background, autosave atomico, crash recovery e manuale integrato IT/EN/PL (<code>F1</code>).</p>
           </div>
         </div>
       </div>
     </section>
 
-    <section id="come">
+    <section id="come" class="alt">
       <div class="wrap">
         <h2>Come si prepara e si conduce uno spettacolo in 3 passi</h2>
         <p class="lead">BlindCUE divide nettamente la preparazione dalla serata in diretta, così in scena hai solo i comandi essenziali.</p>
@@ -293,12 +344,12 @@
           <div class="card">
             <span class="step-num">1</span>
             <h3>Costruisci la scaletta</h3>
-            <p>Trascina video, audio e foto nella scaletta. Imposta tagli IN/OUT, dissolvenze, volume, layer (L1–L3), didascalie o gruppi — i tuoi file originali non vengono mai modificati.</p>
+            <p>Trascina video, audio e foto nella scaletta. Imposta tagli IN/OUT, dissolvenze audio/opacità separate, volume, layer (L1–L3), testi animati o gruppi — i tuoi file originali non vengono mai modificati.</p>
           </div>
           <div class="card">
             <span class="step-num">2</span>
             <h3>Prova in sicurezza</h3>
-            <p>Controlla fotogrammi, forma d'onda e VU-meter stereo nell'anteprima Pre-Viz con cuffia PFL separata. Allinea proiettori, superfici, maschere e keystone con <code>F7</code>.</p>
+            <p>Controlla fotogrammi, forma d'onda e VU-meter stereo nell'anteprima Pre-Viz con cuffia PFL separata. Allinea proiettori, superfici, maschere, keystone e Timer live.</p>
           </div>
           <div class="card">
             <span class="step-num">3</span>
@@ -309,7 +360,7 @@
       </div>
     </section>
 
-    <section id="screenshot" class="alt">
+    <section id="screenshot">
       <div class="wrap">
         <h2>Screenshot</h2>
         <p class="lead">Fai clic su un'immagine per ingrandirla a schermo intero.</p>
@@ -326,14 +377,14 @@
       </div>
     </section>
 
-    <section id="installa">
+    <section id="installa" class="alt">
       <div class="wrap">
         <h2>Download e Installazione</h2>
         <p class="lead">Gratuito, installazione per il solo utente senza password di amministratore su Linux e macOS — e installer 1-click pronto su Windows.</p>
         <div class="install-grid">
           <div class="card green">
             <h3>Windows 10 / 11 (Consigliato)</h3>
-            <p>Scarica l'installer autonomo (<code>BlindCue-Setup-0.2.1.exe</code>) con Python, Qt 6 e FFmpeg già inclusi e pronti all'uso.</p>
+            <p>Scarica l'installer autonomo (<code>BlindCue-Setup-0.3.0.exe</code>) con Python, Qt 6 e FFmpeg già inclusi e pronti all'uso.</p>
             <p style="margin-top:14px;"><a class="btn primary sm" href="https://github.com/diego-costanzo/BlindCUE/releases/latest">Scarica Installer Windows</a></p>
           </div>
           <div class="card">
@@ -354,12 +405,12 @@ python3 setup.py</code></pre>
       </div>
     </section>
 
-    <section id="collaudo" class="alt">
+    <section id="collaudo">
       <div class="wrap">
         <h2>Collaudo e limiti trasparenti</h2>
         <p class="lead">
-          La versione <code>0.2.1</code> supera <strong>644 test automatici <code>pytest</code></strong> più stress test su hardware reale
-          a doppio schermo (TV + videoproiettore, 6 layer video 4K/FHD simultanei, loop crossfade doppio deck, quad keystone, maschere GPU, controllo OSC e sessioni oltre 35 minuti).
+          La versione <code>0.3.0</code> supera <strong>849 test automatici <code>pytest</code></strong> (inclusi test stateful con shrinking, oracoli numerici/WYSIWYG, media ostili e <code>80,8%</code> di mutation score) più uno <strong>stress test live reale da 360 cue su doppio schermo</strong>
+          (TV + proiettore, 6 layer 4K/FHD simultanei, 624 comandi OSC, <code>0</code> errori/stall, latenza GUI <code>~4,5 ms</code> e zero leak RAM/FD).
         </p>
         <div class="table-wrap">
           <table class="data">
@@ -369,17 +420,17 @@ python3 setup.py</code></pre>
             <tbody>
               <tr>
                 <td><strong>Sistemi operativi</strong></td>
-                <td><span class="ok">Linux (Wayland nativo)</span> collaudato a fondo su doppio proiettore reale con VA-API e PipeWire.</td>
+                <td><span class="ok">Linux (Wayland nativo)</span> collaudato a fondo su doppio proiettore reale con VA-API, PipeWire e auto-ripristino hot-plug HDMI.</td>
                 <td><span class="warn">Linux X11 non è supportato.</span> Windows 10/11 (installer pronto) e macOS funzionano, ma il collaudo multi-monitor sul campo è in crescita.</td>
               </tr>
               <tr>
                 <td><strong>Video e grafica</strong></td>
-                <td><span class="ok">H.264 MP4/MOV/MKV fino a 4K 8-bit</span>, 6 layer simultanei, crossfade GPU, quad keystone, maschere sfumate/forate, pre-warm immagini in background.</td>
+                <td><span class="ok">H.264 MP4/MOV/MKV fino a 4K 8-bit</span>, 6 layer simultanei, crossfade GPU, fade audio/opacità separati, quad keystone, maschere sfumate/forate/PNG, pre-warm Warm Deck.</td>
                 <td>Codec HEVC/H.265, VP9, ProRes, HDR 10-bit ed edge blending ottico tra due proiettori non sono ancora stati collaudati a fondo.</td>
               </tr>
               <tr>
                 <td><strong>Audio</strong></td>
-                <td><span class="ok">WAV, FLAC, MP3, OGG, AAC/M4A</span>; Master + cuffia PFL, loudness EBU R128, loop crossfade Equal-Power, sezioni virtuali.</td>
+                <td><span class="ok">WAV, FLAC, MP3, OGG, AAC/M4A</span>; Master + cuffia PFL, loudness EBU R128, loop crossfade Equal-Power, sezioni virtuali, SFX Countdown.</td>
                 <td>Per tagli IN/OUT e salti di sezione precisi al millisecondo preferisci WAV/FLAC (o MP3 CBR/Xing). Audio 5.1/7.1 non ancora testato su impianto esterno.</td>
               </tr>
             </tbody>
@@ -389,7 +440,7 @@ python3 setup.py</code></pre>
       </div>
     </section>
 
-    <section id="faq">
+    <section id="faq" class="alt">
       <div class="wrap">
         <h2>Domande frequenti (FAQ)</h2>
         <div class="faq">
@@ -399,7 +450,11 @@ python3 setup.py</code></pre>
           </details>
           <details>
             <summary>Può pilotare due proiettori indipendenti contemporaneamente?</summary>
-            <p>Sì. Collegando due schermi esterni oltre al monitor di regia, scegli <strong>Due uscite indipendenti</strong> in Dispositivi &amp; Hardware: avrai Proiettore A (L1–L3) e Proiettore B (L1–L3) affiancati in Modalità LIVE.</p>
+            <p>Sì. Collegando due schermi esterni oltre al monitor di regia, scegli <strong>Due uscite indipendenti</strong> in Dispositivi &amp; Hardware: avrai Proiettore A (L1–L3) e Proiettore B (L1–L3) affiancati in Modalità LIVE, con ripristino automatico in caso di hot-plug HDMI.</p>
+          </details>
+          <details>
+            <summary>Posso separare fade audio e fade opacità/video o creare testi animati?</summary>
+            <p>Sì. Dalla v0.3.0 ogni cue video dispone di durate e curve di dissolvenza indipendenti per audio e opacità (lineare, logaritmica, S-curve), inviluppi a keyframe separati e un editor Cue di Testo con preset, posizionamento libero e 7 effetti motion slide/zoom.</p>
           </details>
           <details>
             <summary>Funziona completamente offline in un teatro senza Wi-Fi?</summary>
@@ -411,7 +466,7 @@ python3 setup.py</code></pre>
           </details>
           <details>
             <summary>Come posso contribuire, tradurre o fare un fork?</summary>
-            <p>Leggi <a href="https://github.com/diego-costanzo/BlindCUE/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a> e <a href="https://github.com/diego-costanzo/BlindCUE/blob/main/docs/ARCHITECTURE.md">docs/ARCHITECTURE.md</a>. L'intera suite di test headless gira con un solo comando (<code>QT_QPA_PLATFORM=offscreen pytest -q tests/</code>).</p>
+            <p>Leggi <a href="https://github.com/diego-costanzo/BlindCUE/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a> e <a href="https://github.com/diego-costanzo/BlindCUE/blob/main/docs/ARCHITECTURE.md">docs/ARCHITECTURE.md</a>. L'intera suite di 849 test headless gira con un solo comando (<code>QT_QPA_PLATFORM=offscreen pytest -q tests/</code>).</p>
           </details>
         </div>
       </div>
@@ -421,7 +476,7 @@ python3 setup.py</code></pre>
   <footer>
     <div class="wrap">
       <p>
-        <strong>BlindCUE v0.2.1</strong> — Software libero con <a href="https://github.com/diego-costanzo/BlindCUE/blob/main/LICENSE">Licenza MIT</a>,
+        <strong>BlindCUE v0.3.0</strong> — Software libero con <a href="https://github.com/diego-costanzo/BlindCUE/blob/main/LICENSE">Licenza MIT</a>,
         creato da <a href="https://github.com/diego-costanzo">Diego Costanzo</a>.
       </p>
       <p>
@@ -429,7 +484,8 @@ python3 setup.py</code></pre>
         <a href="https://github.com/diego-costanzo/BlindCUE/releases">Release e Download</a> ·
         <a href="https://github.com/diego-costanzo/BlindCUE/blob/main/docs/MANUAL.md">Manuale Utente</a> ·
         <a href="https://github.com/diego-costanzo/BlindCUE/blob/main/CONTRIBUTING.md">Contribuisci / Fork</a> ·
-        <a href="../" hreflang="en">English Version</a>
+        <a href="../" hreflang="en">English</a> ·
+        <a href="../pl/" hreflang="pl">Polski</a>
       </p>
       <p>
         QLab è un marchio registrato di Figure 53, LLC. BlindCUE è un progetto open source indipendente, non affiliato né sponsorizzato da Figure 53, LLC.
@@ -437,7 +493,7 @@ python3 setup.py</code></pre>
     </div>
   </footer>
 
-  <dialog class="lightbox" id="lb" aria-label="Anteprima immagine">
+  <dialog class="lightbox" id="lb" closedby="any" aria-label="Anteprima immagine">
     <img id="lb-img" src="" alt="">
     <div class="lb-bar">
       <span id="lb-cap"></span>
@@ -457,7 +513,14 @@ python3 setup.py</code></pre>
       });
     });
     document.getElementById('lb-close').addEventListener('click', () => lb.close());
-    lb.addEventListener('click', e => { if (e.target === lb) lb.close(); });
+    if (!('closedBy' in HTMLDialogElement.prototype)) {
+      lb.addEventListener('click', e => {
+        if (e.target !== lb) return;
+        const r = lb.getBoundingClientRect();
+        const inside = r.top <= e.clientY && e.clientY <= r.top + r.height && r.left <= e.clientX && e.clientX <= r.left + r.width;
+        if (!inside) lb.close();
+      });
+    }
   </script>
 </body>
 </html>
