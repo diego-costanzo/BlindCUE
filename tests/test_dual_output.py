@@ -573,3 +573,153 @@ def test_v307_device_settings_dialog_skips_redundant_mode_reapply(monkeypatch):
         assert mode_calls == [], "Unchanged DUAL mode must not be re-applied on Apply"
     finally:
         dlg.close()
+
+
+# ── Auto-restore hot-plug DUAL / SPAN ─────────────────────────────────
+
+def test_hotplug_unplug_replug_b_auto_restores_dual_and_ab_mapping(monkeypatch):
+    """Unplugging projector B falls back to SINGLE on A; replugging B restores DUAL (A=TV, B=Proj)."""
+    tv, proj = _FakeScreen("HDMI-TV"), _FakeScreen("HDMI-PROJ")
+    _patch_screens(monkeypatch, [tv, proj])
+    mgr = DeviceManager()
+    win_a = _FakeOutputWindow()
+    win_b = _FakeOutputWindow()
+    mgr.register_output_window(win_a)
+    mgr.register_secondary_output_window(win_b)
+    assert mgr.set_output_screen("A", tv) is True
+    assert mgr.set_output_screen("B", proj) is True
+    assert mgr.set_output_mode(OutputMode.DUAL.value) is True
+
+    events: list[str] = []
+    mgr.output_mode_changed.connect(events.append)
+
+    # Unplug B -> fallback to SINGLE on TV
+    _patch_screens(monkeypatch, [tv])
+    mgr._on_screens_changed()
+    assert mgr.get_output_mode() == OutputMode.SINGLE.value
+    assert mgr.get_suspended_output_mode() == OutputMode.DUAL.value
+    assert win_b.hidden is True
+    assert events[-1] == OutputMode.SINGLE.value
+
+    # Replug B -> auto-restore DUAL with A=TV, B=PROJ
+    _patch_screens(monkeypatch, [tv, proj])
+    mgr._on_screens_changed()
+    assert mgr.get_output_mode() == OutputMode.DUAL.value
+    assert mgr.get_suspended_output_mode() is None
+    assert mgr.get_output_screen("A") is tv
+    assert mgr.get_output_screen("B") is proj
+    assert win_a.configured[-1][0] is tv
+    assert win_b.configured[-1][0] is proj
+    assert events[-1] == OutputMode.DUAL.value
+
+
+def test_hotplug_unplug_replug_a_preserves_tv_and_projector_roles(monkeypatch):
+    """Unplugging A moves output temporarily to B; replugging A restores A=TV and B=Proj."""
+    tv, proj = _FakeScreen("HDMI-TV"), _FakeScreen("HDMI-PROJ")
+    _patch_screens(monkeypatch, [tv, proj])
+    mgr = DeviceManager()
+    win_a = _FakeOutputWindow()
+    win_b = _FakeOutputWindow()
+    mgr.register_output_window(win_a)
+    mgr.register_secondary_output_window(win_b)
+    assert mgr.set_output_screen("A", tv) is True
+    assert mgr.set_output_screen("B", proj) is True
+    assert mgr.set_output_mode(OutputMode.DUAL.value) is True
+
+    # Unplug TV (A) -> fallback to SINGLE on Projector
+    _patch_screens(monkeypatch, [proj])
+    mgr._on_screens_changed()
+    assert mgr.get_output_mode() == OutputMode.SINGLE.value
+    assert mgr.get_output_screen("A") is proj
+    assert win_b.hidden is True
+
+    # Replug TV (A) -> DUAL restored with TV back on A and Projector back on B
+    _patch_screens(monkeypatch, [tv, proj])
+    mgr._on_screens_changed()
+    assert mgr.get_output_mode() == OutputMode.DUAL.value
+    assert mgr.get_output_screen("A") is tv
+    assert mgr.get_output_screen("B") is proj
+    assert win_a.configured[-1][0] is tv
+    assert win_b.configured[-1][0] is proj
+
+
+def test_hotplug_unplug_both_and_replug_one_by_one_restores_dual(monkeypatch):
+    """Unplugging both external screens keeps DUAL suspended until both return."""
+    tv, proj = _FakeScreen("HDMI-TV"), _FakeScreen("HDMI-PROJ")
+    _patch_screens(monkeypatch, [tv, proj])
+    mgr = DeviceManager()
+    win_a = _FakeOutputWindow()
+    win_b = _FakeOutputWindow()
+    mgr.register_output_window(win_a)
+    mgr.register_secondary_output_window(win_b)
+    assert mgr.set_output_screen("A", tv) is True
+    assert mgr.set_output_screen("B", proj) is True
+    assert mgr.set_output_mode(OutputMode.DUAL.value) is True
+
+    # Unplug B, then unplug A too
+    _patch_screens(monkeypatch, [tv])
+    mgr._on_screens_changed()
+    assert mgr.get_output_mode() == OutputMode.SINGLE.value
+    assert mgr.get_suspended_output_mode() == OutputMode.DUAL.value
+
+    _patch_screens(monkeypatch, [])
+    mgr._on_screens_changed()
+    assert mgr.get_output_mode() == OutputMode.SINGLE.value
+    assert mgr.get_suspended_output_mode() == OutputMode.DUAL.value
+
+    # Replug only TV -> stays SINGLE, still waiting for B
+    _patch_screens(monkeypatch, [tv])
+    mgr._on_screens_changed()
+    assert mgr.get_output_mode() == OutputMode.SINGLE.value
+    assert mgr.get_suspended_output_mode() == OutputMode.DUAL.value
+
+    # Replug Projector -> auto-restore DUAL
+    _patch_screens(monkeypatch, [tv, proj])
+    mgr._on_screens_changed()
+    assert mgr.get_output_mode() == OutputMode.DUAL.value
+    assert mgr.get_output_screen("A") is tv
+    assert mgr.get_output_screen("B") is proj
+
+
+def test_hotplug_explicit_single_cancels_auto_restore(monkeypatch):
+    """If the operator explicitly chooses SINGLE after an unplug, replug must stay in SINGLE."""
+    tv, proj = _FakeScreen("HDMI-TV"), _FakeScreen("HDMI-PROJ")
+    _patch_screens(monkeypatch, [tv, proj])
+    mgr = DeviceManager()
+    win_a = _FakeOutputWindow()
+    win_b = _FakeOutputWindow()
+    mgr.register_output_window(win_a)
+    mgr.register_secondary_output_window(win_b)
+    assert mgr.set_output_mode(OutputMode.DUAL.value) is True
+
+    _patch_screens(monkeypatch, [tv])
+    mgr._on_screens_changed()
+    assert mgr.get_suspended_output_mode() == OutputMode.DUAL.value
+
+    # Operator explicitly commits to SINGLE
+    assert mgr.set_output_mode(OutputMode.SINGLE.value) is True
+    assert mgr.get_suspended_output_mode() is None
+
+    # Replugging projector must NOT override the operator's choice
+    _patch_screens(monkeypatch, [tv, proj])
+    mgr._on_screens_changed()
+    assert mgr.get_output_mode() == OutputMode.SINGLE.value
+
+
+def test_hotplug_driver_exception_does_not_arm_auto_restore(monkeypatch):
+    """A driver failure during DUAL apply falls back to SINGLE without arming auto-restore."""
+    tv, proj = _FakeScreen("HDMI-TV"), _FakeScreen("HDMI-PROJ")
+    _patch_screens(monkeypatch, [tv, proj])
+    mgr = DeviceManager()
+    win_a = _FakeOutputWindow()
+    win_b = _FakeOutputWindow()
+    mgr.register_output_window(win_a)
+    mgr.register_secondary_output_window(win_b)
+
+    def _boom(*_args, **_kwargs) -> None:
+        raise RuntimeError("Driver rejected secondary output")
+
+    win_b.configure_screen = _boom
+    assert mgr.set_output_mode(OutputMode.DUAL.value) is False
+    assert mgr.get_output_mode() == OutputMode.SINGLE.value
+    assert mgr.get_suspended_output_mode() is None

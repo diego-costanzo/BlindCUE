@@ -1850,13 +1850,23 @@ class QmlOutputWindow(QQuickView):
         If is_external=False (single monitor test), opens as a clean 16:9 preview window."""
         self._screen_config_gen += 1
         gen = self._screen_config_gen
+        prev_screen = self._target_screen if self._is_valid_screen(self._target_screen) else None
         valid_screen = screen if self._is_valid_screen(screen) else None
         self._is_external = is_external
         self._target_screen = valid_screen
         self._span_screens = []
 
         if is_external:
-            if self.isVisible() and self.transientParent() is not None:
+            # On Wayland an already-fullscreen xdg_toplevel may stay pinned to
+            # its old wl_output unless unmapped before re-binding to a different
+            # monitor; avoid hiding when the screen is unchanged (zero flicker).
+            moving_wayland_output = (
+                is_wayland_platform()
+                and valid_screen is not None
+                and prev_screen is not None
+                and prev_screen != valid_screen
+            )
+            if self.isVisible() and (self.transientParent() is not None or moving_wayland_output):
                 self.hide()
             self._sync_transient_parent()
             self.setFlags(EXTERNAL_WINDOW_FLAGS)

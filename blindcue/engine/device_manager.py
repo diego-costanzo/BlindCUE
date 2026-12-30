@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, TypeGuard
 
 import shiboken6
 from models.cue import normalize_output_target
@@ -76,6 +76,10 @@ class DeviceManager(QObject):
         self._output_b_screen: QScreen | None = None
         self._profile_preference: str = PROFILE_AUTO
         self._output_mode: str = OutputMode.SINGLE.value
+        # Operator-chosen multi-display mode temporarily suspended by a
+        # display unplug; auto-restored when the missing display returns
+        # (unless the operator explicitly switches mode in the meantime).
+        self._suspended_output_mode: str | None = None
 
         # Registered consumers
         self._live_players: list[Any] = []
@@ -142,7 +146,7 @@ class DeviceManager(QObject):
                 logger.debug("[DEVICE-MGR] audioOutputsChanged signal connect failed: %s", exc)
 
         app = QGuiApplication.instance()
-        if app is not None:
+        if isinstance(app, QGuiApplication):
             try:
                 app.screenAdded.connect(self._on_screens_changed)
                 app.screenRemoved.connect(self._on_screens_changed)
@@ -254,7 +258,7 @@ class DeviceManager(QObject):
         return self._monitor_device
 
     @staticmethod
-    def _is_valid_screen(screen: Any) -> bool:
+    def _is_valid_screen(screen: Any) -> TypeGuard[QScreen]:
         """Return True when *screen* is non-None and its underlying C++ QScreen is alive."""
         if screen is None:
             return False
@@ -322,13 +326,18 @@ class DeviceManager(QObject):
         return (dev_id, name) if (dev_id or name) else None
 
     @staticmethod
+    def _audio_device_id_bytes(device: QAudioDevice) -> bytes:
+        raw: Any = device.id()
+        return bytes(raw.data()) if hasattr(raw, "data") else bytes(raw)
+
+    @staticmethod
     def _store_audio_choice(role: str, device: QAudioDevice | None) -> None:
         settings = QSettings("BlindCue", "BlindCue")
         if device is None or device.isNull():
             settings.remove(f"audio/{role}_id")
             settings.remove(f"audio/{role}_name")
         else:
-            settings.setValue(f"audio/{role}_id", bytes(device.id()).hex())
+            settings.setValue(f"audio/{role}_id", DeviceManager._audio_device_id_bytes(device).hex())
             settings.setValue(f"audio/{role}_name", device.description())
 
     @staticmethod
@@ -339,7 +348,7 @@ class DeviceManager(QObject):
         dev_id, name = choice
         if dev_id:
             for dev in devices:
-                if bytes(dev.id()).hex() == dev_id:
+                if DeviceManager._audio_device_id_bytes(dev).hex() == dev_id:
                     return dev
         if name:
             for dev in devices:
@@ -404,7 +413,7 @@ class DeviceManager(QObject):
         """
         logger.info("[DEVICE-MGR] Audio outputs hardware change detected!")
         devs = self.get_available_audio_devices()
-        dev_ids = {bytes(d.id()) for d in devs}
+        dev_ids = {self._audio_device_id_bytes(d) for d in devs}
         missing_before = dict(self._audio_missing)
 
         for role, current, setter in (
@@ -415,7 +424,11 @@ class DeviceManager(QObject):
             wanted = self.find_audio_device(choice, devs) if choice is not None else None
             if wanted is not None:
                 self._audio_missing.pop(role, None)
-                if current is None or current.isNull() or bytes(current.id()) != bytes(wanted.id()):
+                if (
+                    current is None
+                    or current.isNull()
+                    or self._audio_device_id_bytes(current) != self._audio_device_id_bytes(wanted)
+                ):
                     logger.info("[DEVICE-MGR] Remembered %s audio '%s' is connected again", role,
                                 wanted.description())
                     setter(wanted)
@@ -423,7 +436,7 @@ class DeviceManager(QObject):
             if choice is not None:
                 self._audio_missing[role] = choice[1] or choice[0]
             if (
-                (current is not None and not current.isNull() and bytes(current.id()) not in dev_ids)
+                (current is not None and not current.isNull() and self._audio_device_id_bytes(current) not in dev_ids)
                 or (devs and (current is None or current.isNull()))
             ):
                 logger.warning("[DEVICE-MGR] %s audio device unavailable/changed! Falling back to default.",
@@ -445,7 +458,7 @@ class DeviceManager(QObject):
     def get_available_screens() -> list[QScreen]:
         """Return list of currently connected screens."""
         app = QGuiApplication.instance()
-        if app is None:
+        if not isinstance(app, QGuiApplication):
             return []
         return [s for s in app.screens() if DeviceManager._is_valid_screen(s)]
 
@@ -459,7 +472,7 @@ class DeviceManager(QObject):
         """
         externals = self.get_external_screens()
         if not externals:
-            primary = QGuiApplication.primaryScreen()
+            primary: QScreen | None = QGuiApplication.primaryScreen()
             if not self._is_valid_screen(primary):
                 primary = None
             self._output_a_screen = primary
@@ -615,11 +628,15 @@ class DeviceManager(QObject):
         """Return the active output routing mode: ``single``, ``span`` or ``dual``."""
         return self._output_mode
 
+    def get_suspended_output_mode(self) -> str | None:
+        """Return the multi-display mode waiting to auto-restore after an unplug."""
+        return self._suspended_output_mode
+
     @staticmethod
     def get_external_screens() -> list[QScreen]:
         """Return every screen that is not the primary/director display."""
         app = QGuiApplication.instance()
-        if app is None:
+        if not isinstance(app, QGuiApplication):
             return []
         primary = app.primaryScreen()
         return [
@@ -640,7 +657,7 @@ class DeviceManager(QObject):
                 "almeno un proiettore esterno."
             )
         app = QGuiApplication.instance()
-        platform_name = (app.platformName() if app is not None else "").lower()
+        platform_name = (app.platformName() if isinstance(app, QGuiApplication) else "").lower()
         if platform_name.startswith("wayland") and len(externals) > 1:
             return (
                 "Su Wayland un'unica finestra che copre due uscite può essere "
@@ -698,6 +715,7 @@ class DeviceManager(QObject):
             logger.warning("[DEVICE-MGR] Doppia uscita non disponibile: servono due schermi esterni")
             return False
 
+        self._suspended_output_mode = None
         self._output_mode = resolved
         if not self._apply_output_mode():
             logger.warning("[DEVICE-MGR] Impossibile applicare la modalità '%s'", resolved)
@@ -708,12 +726,39 @@ class DeviceManager(QObject):
         self.output_mode_changed.emit(resolved)
         return True
 
-    def _fallback_to_single(self, reason: str) -> None:
+    def _fallback_to_single(self, reason: str, *, remember_for_restore: bool = False) -> None:
         """Switch back to single output so a projector is never left black."""
+        prev_mode = self._output_mode
+        if remember_for_restore and prev_mode in (OutputMode.DUAL.value, OutputMode.SPAN.value):
+            self._suspended_output_mode = prev_mode
+        else:
+            self._suspended_output_mode = None
         logger.warning("[DEVICE-MGR] %s: ritorno a uscita singola", reason)
         self._output_mode = OutputMode.SINGLE.value
         self._apply_output_mode()
         self.output_mode_changed.emit(self._output_mode)
+
+    def _try_restore_suspended_mode(self) -> bool:
+        """Auto-restore DUAL or SPAN once the required external screen(s) return."""
+        suspended = self._suspended_output_mode
+        if suspended == OutputMode.DUAL.value and self.is_dual_available():
+            target_mode = OutputMode.DUAL.value
+        elif suspended == OutputMode.SPAN.value and self.is_span_available():
+            target_mode = OutputMode.SPAN.value
+        else:
+            return False
+
+        logger.info(
+            "[DEVICE-MGR] Schermo esterno ripristinato: ritorno automatico a '%s'",
+            target_mode,
+        )
+        self._suspended_output_mode = None
+        self._output_mode = target_mode
+        if not self._apply_output_mode():
+            return True
+        if self._output_mode == target_mode:
+            self.output_mode_changed.emit(target_mode)
+        return True
 
     def _hide_secondary_output(self) -> None:
         window = self._secondary_output_window
@@ -741,6 +786,7 @@ class DeviceManager(QObject):
         self._output_apply_gen += 1
         apply_gen = self._output_apply_gen
         fallback_reason: str | None = None
+        fallback_remember = False
         ok = True
         try:
             if self._output_mode == OutputMode.DUAL.value:
@@ -748,6 +794,7 @@ class DeviceManager(QObject):
                 secondary = self._secondary_output_window
                 if len(screens) < 2 or secondary is None:
                     fallback_reason = "Doppia uscita non disponibile"
+                    fallback_remember = secondary is not None and len(screens) < 2
                     ok = False
                 else:
                     try:
@@ -815,7 +862,7 @@ class DeviceManager(QObject):
             self._applying_output_mode = False
 
         if fallback_reason is not None:
-            self._fallback_to_single(fallback_reason)
+            self._fallback_to_single(fallback_reason, remember_for_restore=fallback_remember)
         if self._screens_recheck_pending:
             self._screens_recheck_pending = False
             self._on_screens_changed()
@@ -836,15 +883,24 @@ class DeviceManager(QObject):
         self._resolve_output_screens()
         if self._output_mode == OutputMode.DUAL.value:
             if not self.is_dual_available():
-                self._fallback_to_single("Doppia uscita persa: schermo esterno rimosso")
+                self._fallback_to_single(
+                    "Doppia uscita persa: schermo esterno rimosso",
+                    remember_for_restore=True,
+                )
             else:
                 self._apply_output_mode()
         elif self._output_mode == OutputMode.SPAN.value:
             if not self.is_span_available():
-                self._fallback_to_single("Span perso: nessuno schermo esterno")
+                self._fallback_to_single(
+                    "Span perso: nessuno schermo esterno",
+                    remember_for_restore=True,
+                )
             else:
                 self._apply_output_mode()
-        elif self._output_mode == OutputMode.SINGLE.value:
+        elif (
+            self._output_mode == OutputMode.SINGLE.value
+            and not self._try_restore_suspended_mode()
+        ):
             # Follow the projector that was just plugged or unplugged.
             self._apply_output_mode()
         self.screens_changed.emit()
@@ -858,7 +914,7 @@ class DeviceManager(QObject):
     def get_effective_profile(self) -> str:
         """Resolved profile (``auto`` is expanded to a concrete profile)."""
         info = evaluate_hardware_profile(self._profile_preference)
-        return info["profile"]
+        return str(info["profile"])
 
     def get_profile_info(self) -> dict:
         """Full hardware evaluation dict (profile, limits, reasons)."""

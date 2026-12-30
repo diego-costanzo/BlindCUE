@@ -74,6 +74,7 @@ blindcue/
 │   └── project_manager.py      # .blindcue JSON, scrittura atomica, autosave, crash recovery
 ├── engine/                     # Tutto ciò che produce audio/video o calcola tempo
 │   ├── show_engine.py          # ★ Macchina a stati pura (zero Qt)
+│   ├── live_state.py           # ★ Micro-struttura Qt-free dello stato live (LiveRuntimeState, LiveClocks)
 │   ├── show_scheduler.py       # Pre/Post-Delay, pausa globale, tick monotonic 33 ms
 │   ├── envelope.py             # Curve di fade, keyframe, SectionSequencer
 │   ├── player_live.py          # LivePlayer: deck A/B, envelope a 50 Hz, sezioni
@@ -161,7 +162,7 @@ Regole da rispettare:
 8. **Una cue su B non sparisce mai.** `resolve_output_target(output_target, dual_active)` è la fonte di verità: con il dual spento restituisce `"A"`, così una cue assegnata a B viene proiettata sul proiettore unico invece di finire in una finestra nascosta. Ogni chiamata a `runtime_layer`, `_effective_layer`, `_runtime_slot`, `promote_to_live`, `demote_live_on_layer`, `clear_layer` e `detect_layer_conflicts` deve passare `dual_active` coerente con la modalità corrente (`MainWindow._dual_output_active` / `DeviceManager.get_output_mode()`). Quando il dual viene disattivato, gli eventuali layer 4-6 ancora live o in `PRE` vengono fermati (declassando eventuali gruppi orfani e pulendo countdown/guide su B), il Warm Deck di standby viene risincronizzato e l'evento è segnalato in barra di stato.
 9. **I proiettori sono scelti esplicitamente, mai indovinati.** `DeviceManager._resolve_output_screens()` assegna gli schermi esterni alle uscite: nessun proiettore esterno → tutto sul monitor di regia; un proiettore → solo uscita A; due o più → A e B, con l'assegnazione salvata in `QSettings("output/screen_a"/"output/screen_b")` solo su scelta esplicita o prima inizializzazione (così uno stacco/riattacco HDMI temporaneo non scambia A e B). L'operatore può scambiare A e B dal pannello dei layer (`LiveStatusPanel.set_output_monitors` → `output_screen_changed` → `MainWindow._on_output_screen_selected` → `DeviceManager.set_output_screen`). `get_dual_screens()` usa sempre l'assegnazione manuale finché entrambi gli schermi restano collegati.
 10. **La cuffia PFL richiede una seconda scheda audio.** `DeviceManager.has_multiple_audio_outputs()` conta le uscite esposte dal sistema operativo. Con una sola uscita il selettore cuffia va disattivato (il pre-ascolto finirebbe sull'impianto di sala); il rilevamento avviene a ogni apertura del dialogo e su `audioOutputsChanged`.
-11. **Anti-rientranza su hot-plug e `processEvents()`.** Nei percorsi non-Wayland di `_show_fullscreen_on()` (`OutputWindow` / `QmlOutputWindow`), `QCoreApplication.processEvents()` usa sempre `QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents` (bloccando `GO`/`PANIC`/clic rientranti) ed è protetto dal contatore generazionale `_screen_config_gen` contro riconfigurazioni annidate anche sullo stesso `QScreen`. Analogamente `DeviceManager._apply_output_mode()` deferisce eventuali `_on_screens_changed()` rientranti a fine apply, evitando di mappare l'uscita B su uno schermo appena rimosso.
+11. **Anti-rientranza su hot-plug, auto-restore `DUAL`/`SPAN` e `processEvents()`.** Nei percorsi non-Wayland di `_show_fullscreen_on()` (`OutputWindow` / `QmlOutputWindow`), `QCoreApplication.processEvents()` usa sempre `QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents` (bloccando `GO`/`PANIC`/clic rientranti) ed è protetto dal contatore generazionale `_screen_config_gen` contro riconfigurazioni annidate anche sullo stesso `QScreen`; su Wayland `QmlOutputWindow.configure_screen()` esegue `hide()` solo al cambio effettivo di schermo esterno per forzare il re-map `xdg_toplevel` senza flicker quando lo schermo non cambia. Analogamente `DeviceManager._apply_output_mode()` deferisce eventuali `_on_screens_changed()` rientranti a fine apply, evitando di mappare l'uscita B su uno schermo appena rimosso. Quando un distacco fisico causa il fallback temporaneo da `dual`/`span` a `single`, `DeviceManager` memorizza la modalità sospesa in `_suspended_output_mode` e la ripristina automaticamente al ricollegamento dello schermo (preservando la mappatura salvata A/B), salvo scelta manuale esplicita dell'operatore o errore driver.
 
 ### Output Engine: Qt Quick / RHI Zero-Copy e fallback raster
 
@@ -410,9 +411,10 @@ Un cue `MediaType.GROUP` è una **cartella**, non un media. Quando un figlio va 
 
 1. **Nessun widget toccato da un thread worker.** Sempre segnale → slot sul thread GUI.
 2. **Nessun `sleep` nel thread GUI.** Attese = `QTimer` o `ShowScheduler`.
-3. **Timer sempre con `parent=`**, e fermati in `closeEvent`.
+3. **Timer sempre con `parent=`**, e fermati in `closeEvent` (e messi in pausa quando il pannello è nascosto: es. `LiveShowPanel._clock_timer`, `CountdownDialog._ui_clock_timer`, `StudioPreviewMonitor._loop_ghost_timer`).
 4. **Nessun `preexec_fn`**: è documentato come insicuro nei programmi multi-thread (BlindCue è sempre threaded). Si usa `nice` esterno.
 5. **Nessun `eval`/`exec`/`pickle` su dati esterni.** La persistenza è JSON puro.
+6. **Worker cancellabili e throttle LIVE (`V3-11`)**: i worker `QThreadPool` (`WaveformAnalyzer`, `LoudnessScanner`, `DynamicsOptimizer`, `ExactFrameProbe`, `PreviewFrameProbe`) espongono `cancel_event`/`cancel()` e terminano i processi `ffmpeg`/`ffprobe` tramite `_reap_subprocess()` (terminate → wait → kill prima di chiudere le pipe); `ShowRuntimeGuard.on_live_mode_enter()` limita `analysis_pool` a `1` worker durante `LIVE`, e `New`/`Open`/shutdown annullano i worker attivi con `analysis_pool.waitForDone(1500)`.
 
 ---
 
@@ -529,6 +531,11 @@ pytest -q tests/test_show_engine_pure.py          # motore puro, millisecondi
 | `test_security_active.py` | Sicurezza attiva | XSS, DoS HTTP, traversal/symlink, rate-limit |
 | `test_fuzz_invariants.py` | Fuzzing a seed fisso | Invarianti di stato su sequenze casuali, parser JSON/OSC ostili |
 | `test_leak_soak_headless.py` | Soak / leak | 100 cicli GO→PANIC e 20 apri/chiudi progetto senza crescita di timer, thread, FD |
+| `test_v3_cross_module_collisions.py` | Collisioni multi-modulo V3 | Interazioni live, Action Cues, Undo, Dual→Single, Web/OSC, throttle worker `LIVE` e timer nascosti |
+| `test_v4_data_oracles.py` | Oracoli numerici & WYSIWYG | Round-trip `.blindcue`, parità `envelope`↔`LivePlayer`↔`TestPlayer`, convergenza geometrica Pre-Viz/Raster/QML, parità stato regia↔Web/SSE |
+| `test_v4_07_mutation_guards.py` | Mutation guards | Guardie ad alta precisione sui 7 moduli puri critici (mutation score `≥ 80%`) |
+| `test_v4_stateful_invariants.py` | Macchina a stati stateful | Sequenze casuali multi-comando con shrinking automatico e verifica invarianti dopo ogni transizione |
+| `test_v4_hostile_media.py` | Corpus media ostili | Video VFR/ruotati/troncati, audio 5.1/96 kHz/silenzio/corrotti, immagini 8K/EXIF/0-byte, `.blindcue` corrotti |
 
 ### Come scrivere un test
 
