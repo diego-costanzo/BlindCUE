@@ -192,11 +192,11 @@ Te same trzy tryby są pod listą cue (przyciski <b>Stop / Auto-GO / Razem</b>).
 <!-- ================================================================== -->
 <h2><a name="przejscia"></a>5. Przejścia<!--IF:crossfade-->, przenikanie<!--/IF:crossfade-->, efekty i obraz</h2>
 <p><img src="img/pl/05_inspector_photo_picture.png" width="520"></p>
-<h3>Przejścia (pojawianie i wygaszanie)</h3>
+<h3>Przejścia (niezależne Audio i Krycie)</h3>
 <ul>
-<li>Karta <b>Audio → 2 · Przejścia</b>: <b>Fade In</b> (pojawianie z czerni / ciszy)
-i <b>Fade Out</b> (wygaszanie do czerni / ciszy) w sekundach. Działa dla wideo, audio
-i zdjęć.</li>
+<li>Karta <b>Audio → 2 · Przejścia Audio</b>: <b>Fade In</b> i <b>Fade Out</b> dźwięku w sekundach (tylko Audio i Wideo).</li>
+<li>Karta <b>Wideo · zdjęcie → 5 · Przejścia Krycia</b>: wizualne <b>Fade In</b> i <b>Fade Out</b> w sekundach (tylko Wideo i Zdjęcia).</li>
+<li>W panelu <b>Timeline – Cięcia i Automatyzacje</b> wybierz <b>Głośność</b> lub <b>Krycie</b>: uchwyty Fade IN/OUT, krzywa i punkty działają niezależnie dla wybranego kanału.</li>
 <li>Kształt narastania wybierzesz pod przebiegiem: <b>Fade: Logarytmiczna</b>
 (najbardziej naturalna dla dźwięku), <b>Łagodna krzywa S</b> albo <b>Liniowa</b>.</li>
 </ul>
@@ -208,7 +208,7 @@ bez czarnej przerwy – zdjęcie w zdjęcie, zdjęcie w film, film w film.</p>
 <li>Zaznacz cue, który ma <b>wejść</b> (np. drugie zdjęcie).</li>
 <li>Karta <b>Wideo · zdjęcie → 4 · Przenikanie</b> → pole <b>Przenikanie</b>:
 wpisz czas, np. <b>2 s</b>.</li>
-<li>Ustaw temu cue <b>Fade In = 0</b> (przenikanie zastępuje pojawianie z czerni).</li>
+<li>Ustaw temu cue <b>Fade In Krycia = 0</b> (przenikanie zastępuje pojawianie z czerni).</li>
 <li>Oba cue muszą być na <b>tej samej warstwie</b> (zwykle L1). Przy GO obraz, który był
 na tej warstwie, płynnie przejdzie w nowy.</li>
 </ol>
@@ -251,14 +251,14 @@ zawsze respektuje <b>rzeczywistą długość</b> pliku (<code>0 s = Koniec pliku
 odświeża podgląd na dokładnej klatce cięcia bez przyciemnienia przez fade. Najwygodniej: kliknij na osi
 Timeline, potem <b>IN na głowicy</b> (<kbd>I</kbd>) lub <b>OUT na głowicy</b> (<kbd>O</kbd>).
 <b>Reset IN/OUT</b> przywraca cały plik.</li>
-<li><b>⏱ Minutnik i Odliczanie Live</b> (przycisk <b>⏱ Timer</b> na dolnym pasku) – przezroczysta nakładka na Wyjście A lub B
-z <b>3 trybami</b> (<b>Zegar systemowy</b> np. Sylwester <code>00:00:00</code> pojawiający się automatycznie <i>N</i> s przed,
-<b>Odliczanie</b> z Pauzą/<code>+30 s</code> i <b>Stoper</b> <code>00:00 →</code>), <b>5 stylami</b>
+<li><b>⏱ Minutnik i Odliczanie Live</b> (przycisk <b>⏱ Timer</b> na dolnym pasku) – konsola w 5 krokach z przezroczystą nakładką na Wyjście A lub B,
+<b>3 trybami</b> (<b>Dokładna godzina</b> np. Sylwester <code>00:00:00</code> pojawiająca się automatycznie <i>N</i> s przed,
+<b>Odliczanie</b> z szybkimi presetami oraz Pauzą/<code>−10 s</code>/<code>+30 s</code> i <b>Stoper</b> <code>00:00 →</code>), <b>5 stylami</b>
 (Nowoczesny, LED, Pierścień, Analogowy, Pasek sceniczny), <b>pozycjonowaniem w 9 strefach</b>, opcjonalnym
-<b>swobodnie przesuwanym tytułem</b> na podglądzie 16:9, <b>Kulminacją ostatnich 10 s</b> (płynne przejście do samych dużych
-cyfr na środku z rytmicznym pulsem, narastającym powiększeniem i eksplozją przy ZERZE), opcjonalnymi <b>efektami dźwiękowymi</b>
-(3 dźwięki 10 s + 3 dźwięki ZERO), opcjonalnymi <b>akcjami na starcie minutnika</b> (wyciszenie i wyczyszczenie wszystkich aktywnych warstw + automatyczne uruchomienie wybranego Cue/Grupy lub <code>GO</code>), <b>automatycznym uruchomieniem Cue/Grupy na ZERZE</b> i przyciskiem
-<b>Szybki test 15 s</b> (PANIC/Blackout natychmiast zatrzymują minutnik).</li>
+<b>przesuwanym tytułem</b> na podglądzie 16:9, <b>Kulminacją ostatnich 10 s</b> (duże cyfry na środku z pulsem i eksplozją przy ZERZE),
+opcjonalnymi <b>efektami dźwiękowymi stereo na Master Sala</b> (3 dźwięki 10 s + 3 dźwięki ZERO z odsłuchem <b>🔊 Próba</b>),
+<b>automatyzacją na starcie i na ZERZE</b> (wyciszenie warstw + uruchomienie Cue/Grupy lub <code>GO</code>), podsumowaniem sekwencji na żywo,
+zapisem w pliku projektu <code>.blindcue</code> i przyciskiem <b>Pełny test 15 s</b> (PANIC/Blackout/Fade All natychmiast zatrzymują minutnik i dźwięki).</li>
 <li><b>Cue tekstowe (napisy)</b> – okno z przeciągalnym podglądem <code>16:9</code>, czcionkami systemowymi,
 przyciskami <b>−</b> / <b>+</b> dla pikseli, kolorem/kryciem paska, obrysem tekstu, 4 szybkimi presetami,
 efektami ruchu <b>slide / zoom</b> i kontekstową kartą <b>📝 Tekst</b> w Inspektorze do edycji na żywo.</li>

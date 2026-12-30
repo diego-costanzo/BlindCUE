@@ -89,6 +89,12 @@ class _CueManipMixin:
         from ui.text_cue_dialog import TextCueDialog
 
         dlg = TextCueDialog(None, self)
+        if hasattr(dlg, "set_reference_cues"):
+            dlg.set_reference_cues(
+                self._cues,
+                preferred_row=self._cue_list.currentRow(),
+                layer0_path=getattr(self, "_layer0_image", None),
+            )
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         spec = dlg.spec()
@@ -100,8 +106,8 @@ class _CueManipMixin:
         cue = Cue(name=text_cue_name(spec), media_type=MediaType.IMAGE, file_path=path)
         cue.text_spec = spec
         cue.layer = 3
-        cue.fade_in = 0.5
-        cue.fade_out = 0.5
+        cue.opacity_fade_in = 0.5
+        cue.opacity_fade_out = 0.5
         self._append_new_cue(cue)
 
     def _on_edit_text_cue(self) -> None:
@@ -120,6 +126,13 @@ class _CueManipMixin:
             )
             return
         dlg = TextCueDialog(cue.text_spec, self)
+        if hasattr(dlg, "set_reference_cues"):
+            dlg.set_reference_cues(
+                self._cues,
+                current_cue_id=cue.cue_id,
+                preferred_row=self._cue_list.currentRow(),
+                layer0_path=getattr(self, "_layer0_image", None),
+            )
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         spec = dlg.spec()

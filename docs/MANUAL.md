@@ -350,24 +350,23 @@ Quattro schede, che cambiano in base al tipo di cue:
 Visibile automaticamente quando selezioni una cue **Testo**: permette di modificare la didascalia in tempo reale (su Anteprima Pre-Viz e MIRROR LIVE) senza riaprire la finestra popup.
 - **Font di sistema**, **dimensione in pixel** con pulsanti espliciti **`−`** / **`+`** (`±2 px`, `Shift` = `±10 px`), **interlinea**, **colore**, **grassetto**, **corsivo**, **ombra**.
 - **Fascia sfondo** personalizzabile (colore e opacità `%`) e **contorno testo (outline)** per massima leggibilità sopra video chiari.
-- **Posizionamento rapido** (*In alto / Al centro / In basso*), **allineamento orizzontale** (*SX / Centro / DX*), **4 preset rapidi** e **trascinamento libero** sull'anteprima 16:9 della finestra *Cue di testo*.
+- **Posizionamento rapido** (*In alto / Al centro / In basso*), **allineamento orizzontale** (*SX / Centro / DX*), **4 preset rapidi**, **trascinamento libero** sull'anteprima 16:9 e **cue di sfondo di riferimento** (*Mostra cue di sfondo*, foto o fotogramma video con selettore del tempo) nella finestra *Cue di testo*.
 - **Effetti movimento** (*Ingresso / Uscita*): `slide` (dal basso, alto, destra, sinistra) e `zoom in/out` animati in tempo reale sul Layer 3 senza rigenerare PNG durante lo spettacolo.
 
 #### ⏱ Timer & Conto alla Rovescia Live (pulsante `⏱ Timer` nella barra in basso)
 
-Finestra non modale sempre accessibile (anche mentre selezioni video, audio o gruppi) per sovrapporre un conto alla rovescia trasparente su **Uscita A** o **Uscita B** (monitor di servizio sul palco):
-- **3 modalità operative**:
-  - **Orologio di sistema** (es. Capodanno `00:00:00` o qualsiasi orario target): premi **ARMA** → resta in attesa e **appare da solo sullo schermo** ai secondi impostati in *Appare prima di* (es. `60 s` → compare alle `23:59:00`), con gestione automatica del cambio giorno.
-  - **Conto alla rovescia** (conferenze, quiz, tempi relatori): parte subito per i minuti/secondi impostati, con **Pausa** e **`+30 s`** al volo.
-  - **Cronometro (`00:00 →`)**: conteggio in avanti solo visivo con **Pausa** e **Ferma**.
-- **5 stili trasparenti, 9 zone & Titolo opzionale**: *Digitale Moderno*, *Broadcast / LED*, *Anello Circolare*, *Analogico a Lancette*, *Barra Palco*; griglia **9 zone** (`↖ ↑ ↗ / ← ● → / ↙ ↓ ↘`) per scegliere dove posizionarlo e **Titolo opzionale** (es. *"Aspettando la Mezzanotte..."*) trascinabile liberamente sull'anteprima `16:9` con dimensione regolabile.
-- **Climax ultimi 10 secondi**: passaggio fluido dallo stile scelto ai **soli numeri grandi al centro** (senza cerchio, quadrante o riquadro), pulsazione ritmica a ogni secondo, crescendo progressivo deciso ed **esplosione allo ZERO**.
-- **Effetti audio opzionali (sintetizzati localmente)**: 3 suoni per gli ultimi 10 secondi (*Ticchettio legno*, *Beep studio*, *Battito cardiaco*) e 3 suoni finali allo ZERO (*Carillon festivo*, *Gong teatrale*, *Buzzer quiz*), con volume dedicato e pulsante di prova `🔊`.
-- **Azioni opzionali all'avvio del timer** (disattivate di default):
-  - **Dissolvi e svuota tutti i layer attivi all'avvio**: se spuntata, quando il timer parte dissolve in fade out tutti i layer attualmente in onda (riutilizzando la logica di *Dissolvi tutto*, senza fermare il timer) per garantire uno sfondo pulito prima della cue di avvio o del countdown.
-  - **All'avvio**: selettore opzionale per lanciare automaticamente una **Cue o Gruppo specifico** (oppure eseguire `GO` sulla prossima cue in Standby) nel momento esatto in cui il timer parte (es. alle `23:59:00` in modalità Orologio). L'ordine è sempre deterministico: eventuale svuotamento in fade out → lancio della cue di avvio → countdown → azione allo ZERO.
-- **Evento allo ZERO**: allo scoccare esatto dello zero avvia subito la **Cue o il Gruppo** collegato (video, audio, testo o scena completa), oppure esegue `GO` sulla prossima cue in Standby, oppure lascia la scena pulita se non è impostata alcuna azione; supporta anche un messaggio finale opzionale.
-- **Prova rapida 15 s** per collaudare tutto il ciclo (climax + audio + ZERO) prima dell'evento; **PANIC (`Esc ×2`)** e **Blackout** fermano e disarmano subito il timer.
+Console di regia non modale organizzata in **5 passi cronologici** (`1 → 5` a sinistra) affiancati all'**Anteprima 16:9**, al **Riepilogo Sequenza Programmata** e alla pulsantiera live (a destra), per sovrapporre un timer 100% trasparente su **Uscita A** o **Uscita B**:
+- **Passo 1 — Quando e come conta (3 modalità)**:
+  - **Ora Esatta (Orologio PC)** (es. Capodanno `00:00:00` o qualsiasi orario target): premi **ARMA** → resta in attesa dietro le quinte e **appare da solo in scena** ai secondi impostati in *Appare in scena* (es. `60 s prima` → compare alle `23:59:00`), con calcolo automatico del cambio giorno.
+  - **Conto alla Rovescia** (conferenze, intervalli, quiz, tempi relatori): parte subito per i minuti/secondi impostati (con preset rapidi `1m / 3m / 5m / 10m / 15m`), regolabile dal vivo con **Pausa / Riprendi**, **`−10 s`** e **`+30 s`**.
+  - **Cronometro (`00:00 →`)**: conteggio del tempo trascorso in avanti con **Pausa / Riprendi** e **Ferma** (disattiva automaticamente le opzioni di Climax e ZERO).
+- **Passo 2 — Dove appare in scena**: scelta dell'uscita (**Uscita A** o **Uscita B**, con fallback sicuro su A se la Doppia Uscita è spenta) e del livello di sovrapposizione (**Layer 3 consigliato**, trasparente sopra video e foto senza interromperli).
+- **Passo 3 — Come appare (Grafica & Climax)**: **5 stili** (*Digitale Moderno*, *Broadcast / LED*, *Anello Circolare*, *Analogico a Lancette*, *Barra Palco*), griglia **9 zone** (`↖ ↑ ↗ / ← ● → / ↙ ↓ ↘`), fondino scuro di contrasto, **Titolo fisso** trascinabile sull'anteprima `16:9` (con pulsante `↺ Centra`) e **Climax ultimi 10 secondi** (transizione fluida ai soli numeri giganti al centro con battito luminoso ed esplosione allo ZERO).
+- **Passo 4 — All'entrata in scena (Opzionale)**: possibilità di **dissolvere e svuotare i layer già in onda** e/o **avviare automaticamente una Cue o un Gruppo** (o `GO`) nell'istante in cui il timer diventa visibile.
+- **Passo 5 — Ultimi 10 s & Scatto allo ZERO**:
+  - **Effetti sonori stereo Master Sala** (riprodotti tramite pipeline `QMediaPlayer`/`QAudioOutput` immune al mute dei suoni di sistema OS): 3 suoni per gli ultimi 10 secondi (*Ticchettio legno*, *Beep regia 1 kHz*, *Battito cardiaco*) e 3 suoni allo ZERO (*Campana festosa*, *Gong teatrale*, *Fine tempo*), con volume dedicato, ascolto immediato **`🔊 Prova`** e tasto **`⏹`**.
+  - **Evento automatico a `00:00`**: lancia la **Cue o il Gruppo** scelto (o `GO` sulla prossima in Standby) e/o mostra una **scritta finale** per *N* secondi (ispezionabile in anticipo con i toggle `✨ −8 s` e `🎉 00:00` sopra l'anteprima).
+- **Sicurezza & Persistenza**: mentre il timer è armato o in onda, modalità, tempo e uscita restano bloccati contro modifiche accidentali (mentre grafica, volume e azioni restano regolabili); tutte le impostazioni del Timer vengono **salvate nel file `.blindcue`** (sempre disarmate all'apertura). **⏹ Ferma**, **PANIC (`Esc ×2`)**, **Fade All (`Shift+Esc`)** e **Blackout (`Ctrl+B`)** fermano all'istante timer, suoni ed eventi automatici.
 
 #### 🎵 Audio e Loop
 
@@ -473,9 +472,15 @@ La forma d'onda mostra i picchi del file audio o della traccia video.
 
 I pulsanti **Snap IN** e **Snap OUT** agganciano il punto al playhead con precisione campione.
 
-### Fade
+### Fade (Audio e Opacità indipendenti)
 
-Ogni cue ha **Fade In** e **Fade Out** in secondi, con tre curve:
+Ogni cue supporta **Fade In** e **Fade Out** separati tra **Audio** (`fade_in` / `fade_out` / `fade_curve`) e **Opacità** (`opacity_fade_in` / `opacity_fade_out` / `opacity_fade_curve`):
+
+- **Scheda Audio · Tagli** → `Fade In / Out` audio (per `AUDIO` e `VIDEO`);
+- **Scheda Video · Foto** → `Fade In / Out` opacità (per `VIDEO` e `IMAGE`);
+- nella **Timeline - Tagli e Automazioni**, i pallini **Fade IN / OUT** e il selettore curva agiscono **solo** sulla modalità attiva (**Volume** oppure **Opacità**).
+
+Le tre curve disponibili sono:
 
 | Curva | Sensazione |
 |---|---|

@@ -90,6 +90,8 @@ class TimelineClip:
     opacity: float = 1.0
     fade_in: float = 0.0
     fade_out: float = 0.0
+    opacity_fade_in: float = 0.0
+    opacity_fade_out: float = 0.0
     native_duration_sec: float = 10.0
     output_target: str = "A"
     hold_modified: bool = False
@@ -489,16 +491,27 @@ class GroupTimelineCanvas(QWidget):
                     p.drawLine(QPointF(x1 + 3, y + 4), QPointF(x1 + 3, y + clip_h - 4))
                 p.drawLine(QPointF(x1 + clip_w - 3, y + 4), QPointF(x1 + clip_w - 3, y + clip_h - 4))
 
-            # Fade In / Fade Out visual sloped indicators
-            if clip.fade_in > 0:
-                fi_w = min(clip_w * 0.5, clip.fade_in * self.pixels_per_sec)
-                p.setPen(QPen(QColor(255, 255, 255, 140), 1.2, Qt.PenStyle.DashLine))
-                p.drawLine(QPointF(x1, y + clip_h), QPointF(x1 + fi_w, y))
+            # Audio Fade In / Out visual sloped indicators
+            if clip.media_type in (MediaType.AUDIO, MediaType.VIDEO):
+                if clip.fade_in > 0:
+                    fi_w = min(clip_w * 0.5, clip.fade_in * self.pixels_per_sec)
+                    p.setPen(QPen(QColor(74, 222, 128, 175), 1.3, Qt.PenStyle.DashLine))
+                    p.drawLine(QPointF(x1, y + clip_h), QPointF(x1 + fi_w, y))
+                if clip.fade_out > 0:
+                    fo_w = min(clip_w * 0.5, clip.fade_out * self.pixels_per_sec)
+                    p.setPen(QPen(QColor(248, 113, 113, 175), 1.3, Qt.PenStyle.DashLine))
+                    p.drawLine(QPointF(x1 + clip_w - fo_w, y), QPointF(x1 + clip_w, y + clip_h))
 
-            if clip.fade_out > 0:
-                fo_w = min(clip_w * 0.5, clip.fade_out * self.pixels_per_sec)
-                p.setPen(QPen(QColor(255, 255, 255, 140), 1.2, Qt.PenStyle.DashLine))
-                p.drawLine(QPointF(x1 + clip_w - fo_w, y), QPointF(x1 + clip_w, y + clip_h))
+            # Opacity Fade In / Out visual sloped indicators
+            if clip.media_type in (MediaType.VIDEO, MediaType.IMAGE):
+                if clip.opacity_fade_in > 0:
+                    ofi_w = min(clip_w * 0.5, clip.opacity_fade_in * self.pixels_per_sec)
+                    p.setPen(QPen(QColor(192, 132, 252, 185), 1.3, Qt.PenStyle.DotLine))
+                    p.drawLine(QPointF(x1, y + clip_h), QPointF(x1 + ofi_w, y))
+                if clip.opacity_fade_out > 0:
+                    ofo_w = min(clip_w * 0.5, clip.opacity_fade_out * self.pixels_per_sec)
+                    p.setPen(QPen(QColor(244, 114, 182, 185), 1.3, Qt.PenStyle.DotLine))
+                    p.drawLine(QPointF(x1 + clip_w - ofo_w, y), QPointF(x1 + clip_w, y + clip_h))
 
             # Clip Title & Duration text
             p.setFont(QFont("sans-serif", 9, QFont.Weight.Bold))
@@ -593,6 +606,8 @@ class GroupTimelineStudioDialog(QDialog):
                 opacity=max(0.0, min(1.0, _safe_float(c.opacity, 1.0))),
                 fade_in=max(0.0, _safe_float(c.fade_in, 0.0)),
                 fade_out=max(0.0, _safe_float(c.fade_out, 0.0)),
+                opacity_fade_in=max(0.0, _safe_float(getattr(c, "opacity_fade_in", 0.0), 0.0)),
+                opacity_fade_out=max(0.0, _safe_float(getattr(c, "opacity_fade_out", 0.0), 0.0)),
                 native_duration_sec=max(safe_dur, (out_pt if out_pt is not None else safe_dur)),
                 output_target=str(getattr(c, "output_target", "A") or "A").upper(),
             ))
@@ -784,9 +799,9 @@ class GroupTimelineStudioDialog(QDialog):
         in_row.addWidget(self.spin_in, stretch=1)
         mod_lay.addLayout(in_row)
 
-        # Fades In / Out
+        # Audio Fades In / Out
         f_row = QHBoxLayout()
-        f_row.addWidget(QLabel("Fade In:"), stretch=0)
+        f_row.addWidget(QLabel("Audio IN:"), stretch=0)
         self.spin_fi = SmartDoubleSpinBox()
         self.spin_fi.setDecimals(1)
         self.spin_fi.setSingleStep(0.5)
@@ -794,7 +809,7 @@ class GroupTimelineStudioDialog(QDialog):
         self.spin_fi.valueChanged.connect(self._on_spin_fi_changed)
         f_row.addWidget(self.spin_fi, stretch=1)
 
-        f_row.addWidget(QLabel("Fade Out:"), stretch=0)
+        f_row.addWidget(QLabel("Audio OUT:"), stretch=0)
         self.spin_fo = SmartDoubleSpinBox()
         self.spin_fo.setDecimals(1)
         self.spin_fo.setSingleStep(0.5)
@@ -802,6 +817,25 @@ class GroupTimelineStudioDialog(QDialog):
         self.spin_fo.valueChanged.connect(self._on_spin_fo_changed)
         f_row.addWidget(self.spin_fo, stretch=1)
         mod_lay.addLayout(f_row)
+
+        # Opacity Fades In / Out
+        of_row = QHBoxLayout()
+        of_row.addWidget(QLabel("Opacità IN:"), stretch=0)
+        self.spin_op_fi = SmartDoubleSpinBox()
+        self.spin_op_fi.setDecimals(1)
+        self.spin_op_fi.setSingleStep(0.5)
+        self.spin_op_fi.setRange(0.0, 60.0)
+        self.spin_op_fi.valueChanged.connect(self._on_spin_op_fi_changed)
+        of_row.addWidget(self.spin_op_fi, stretch=1)
+
+        of_row.addWidget(QLabel("Opacità OUT:"), stretch=0)
+        self.spin_op_fo = SmartDoubleSpinBox()
+        self.spin_op_fo.setDecimals(1)
+        self.spin_op_fo.setSingleStep(0.5)
+        self.spin_op_fo.setRange(0.0, 60.0)
+        self.spin_op_fo.valueChanged.connect(self._on_spin_op_fo_changed)
+        of_row.addWidget(self.spin_op_fo, stretch=1)
+        mod_lay.addLayout(of_row)
 
         # Volume slider
         vol_row = QHBoxLayout()
@@ -955,8 +989,10 @@ class GroupTimelineStudioDialog(QDialog):
         self.combo_layer.setEnabled(is_media)
         self.spin_start.setEnabled(True)
         self.spin_in.setEnabled(clip.media_type in (MediaType.VIDEO, MediaType.AUDIO))
-        self.spin_fi.setEnabled(is_media)
-        self.spin_fo.setEnabled(is_media)
+        self.spin_fi.setEnabled(clip.media_type in (MediaType.VIDEO, MediaType.AUDIO))
+        self.spin_fo.setEnabled(clip.media_type in (MediaType.VIDEO, MediaType.AUDIO))
+        self.spin_op_fi.setEnabled(clip.media_type in (MediaType.VIDEO, MediaType.IMAGE))
+        self.spin_op_fo.setEnabled(clip.media_type in (MediaType.VIDEO, MediaType.IMAGE))
         self.slider_vol.setEnabled(clip.media_type in (MediaType.VIDEO, MediaType.AUDIO))
         self.slider_op.setEnabled(clip.media_type in (MediaType.VIDEO, MediaType.IMAGE))
 
@@ -980,6 +1016,14 @@ class GroupTimelineStudioDialog(QDialog):
         self.spin_fo.blockSignals(True)
         self.spin_fo.setValue(max(0.0, _safe_float(clip.fade_out, 0.0)))
         self.spin_fo.blockSignals(False)
+
+        self.spin_op_fi.blockSignals(True)
+        self.spin_op_fi.setValue(max(0.0, _safe_float(clip.opacity_fade_in, 0.0)))
+        self.spin_op_fi.blockSignals(False)
+
+        self.spin_op_fo.blockSignals(True)
+        self.spin_op_fo.setValue(max(0.0, _safe_float(clip.opacity_fade_out, 0.0)))
+        self.spin_op_fo.blockSignals(False)
 
         vol_pct = round(max(0.0, min(1.0, _safe_float(clip.volume, 1.0))) * 100.0)
         self.slider_vol.blockSignals(True)
@@ -1058,14 +1102,26 @@ class GroupTimelineStudioDialog(QDialog):
 
     def _on_spin_fi_changed(self, val: float) -> None:
         clip = self._selected_clip()
-        if clip is not None and clip.media_type != MediaType.ACTION and math.isfinite(val):
+        if clip is not None and clip.media_type in (MediaType.VIDEO, MediaType.AUDIO) and math.isfinite(val):
             clip.fade_in = max(0.0, float(val))
             self.canvas.update()
 
     def _on_spin_fo_changed(self, val: float) -> None:
         clip = self._selected_clip()
-        if clip is not None and clip.media_type != MediaType.ACTION and math.isfinite(val):
+        if clip is not None and clip.media_type in (MediaType.VIDEO, MediaType.AUDIO) and math.isfinite(val):
             clip.fade_out = max(0.0, float(val))
+            self.canvas.update()
+
+    def _on_spin_op_fi_changed(self, val: float) -> None:
+        clip = self._selected_clip()
+        if clip is not None and clip.media_type in (MediaType.VIDEO, MediaType.IMAGE) and math.isfinite(val):
+            clip.opacity_fade_in = max(0.0, float(val))
+            self.canvas.update()
+
+    def _on_spin_op_fo_changed(self, val: float) -> None:
+        clip = self._selected_clip()
+        if clip is not None and clip.media_type in (MediaType.VIDEO, MediaType.IMAGE) and math.isfinite(val):
+            clip.opacity_fade_out = max(0.0, float(val))
             self.canvas.update()
 
     def _on_slider_vol_changed(self, val: int) -> None:
@@ -1158,8 +1214,12 @@ class GroupTimelineStudioDialog(QDialog):
                     c.out_point = max(c.in_point + 0.1, round(_safe_float(clip.out_point, c.in_point + 0.1), 2))
             c.volume = max(0.0, min(1.0, _safe_float(clip.volume, 1.0)))
             c.opacity = max(0.0, min(1.0, _safe_float(clip.opacity, 1.0)))
-            c.fade_in = max(0.0, round(_safe_float(clip.fade_in, 0.0), 1))
-            c.fade_out = max(0.0, round(_safe_float(clip.fade_out, 0.0), 1))
+            if c.media_type in (MediaType.VIDEO, MediaType.AUDIO):
+                c.fade_in = max(0.0, round(_safe_float(clip.fade_in, 0.0), 1))
+                c.fade_out = max(0.0, round(_safe_float(clip.fade_out, 0.0), 1))
+            if c.media_type in (MediaType.VIDEO, MediaType.IMAGE):
+                c.opacity_fade_in = max(0.0, round(_safe_float(clip.opacity_fade_in, 0.0), 1))
+                c.opacity_fade_out = max(0.0, round(_safe_float(clip.opacity_fade_out, 0.0), 1))
 
         self._group_cue.timeline_composed = True
         self.accept()

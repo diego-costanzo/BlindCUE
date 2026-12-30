@@ -214,3 +214,76 @@ def test_inspector_contextual_text_tab_visibility_and_edits(qapp, tmp_path):
     # Switching away hides the contextual tab again
     insp.load_cue(None)
     assert insp.tab_widget.isTabVisible(_TEXT_TAB) is False
+
+
+def test_text_cue_dialog_crisp_checkboxes_and_reference_cue_backdrop(qapp, tmp_path):
+    from PySide6.QtGui import QColor, QImage
+    from ui.text_cue_editor import CrispCheckBox
+
+    # Create two real PNG images on disk
+    img1_path = tmp_path / "scene1.png"
+    img2_path = tmp_path / "scene2.png"
+    im1 = QImage(320, 180, QImage.Format.Format_ARGB32)
+    im1.fill(QColor("#1e40af"))
+    assert im1.save(str(img1_path))
+    im2 = QImage(320, 180, QImage.Format.Format_ARGB32)
+    im2.fill(QColor("#991b1b"))
+    assert im2.save(str(img2_path))
+
+    c_audio = Cue(name="Musica", media_type=MediaType.AUDIO, file_path=str(tmp_path / "a.mp3"))
+    c_img1 = Cue(name="Scena 1", media_type=MediaType.IMAGE, file_path=str(img1_path))
+    c_txt_other = Cue(name="Altro testo", media_type=MediaType.IMAGE, file_path=str(img1_path))
+    c_txt_other.text_spec = normalize_spec({"text": "Altro"})
+    c_img2 = Cue(name="Scena 2", media_type=MediaType.IMAGE, file_path=str(img2_path))
+    c_missing = Cue(name="Assente", media_type=MediaType.IMAGE, file_path=str(tmp_path / "missing.png"))
+
+    dlg = TextCueDialog({"text": "Titolo"})
+    try:
+        # All checkboxes use CrispCheckBox for high-contrast dark theme visibility
+        for chk in (
+            dlg.editor.chk_bold,
+            dlg.editor.chk_italic,
+            dlg.editor.chk_shadow,
+            dlg.editor.chk_box,
+            dlg.editor.chk_outline,
+            dlg.chk_ref_cue,
+        ):
+            assert isinstance(chk, CrispCheckBox)
+
+        # Before setting cues: disabled cleanly
+        assert dlg.chk_ref_cue.isEnabled() is False
+        assert dlg.preview_canvas._bg_image is None
+
+        # Populate cues with preferred_row pointing at c_img2 (index 3)
+        cues = [c_audio, c_img1, c_txt_other, c_img2, c_missing]
+        dlg.set_reference_cues(cues, preferred_row=3)
+
+        # Only visual non-text cues should be listed: c_img1, c_img2, c_missing
+        assert dlg.combo_ref_cue.count() == 3
+        # Default selection is c_img2 (nearest at/before row 3), kept OFF until toggled
+        assert dlg.combo_ref_cue.currentIndex() == 1
+        assert dlg.chk_ref_cue.isEnabled() is True
+        assert dlg.chk_ref_cue.isChecked() is False
+        assert dlg.preview_canvas._bg_image is None
+
+        # Turning ON loads c_img2 immediately into the preview canvas
+        dlg.chk_ref_cue.setChecked(True)
+        assert dlg.preview_canvas._bg_image is not None
+        assert not dlg.preview_canvas._bg_image.isNull()
+        assert dlg.lbl_ref_status.text() == "Foto"
+
+        # Turning OFF restores transparent checkerboard (no backdrop)
+        dlg.chk_ref_cue.setChecked(False)
+        assert dlg.preview_canvas._bg_image is None
+
+        # Picking another cue from the dropdown auto-enables the backdrop
+        dlg.combo_ref_cue.setCurrentIndex(0)
+        assert dlg.chk_ref_cue.isChecked() is True
+        assert dlg.preview_canvas._bg_image is not None
+
+        # Missing file degrades cleanly without error
+        dlg.combo_ref_cue.setCurrentIndex(2)
+        assert dlg.preview_canvas._bg_image is None
+        assert dlg.lbl_ref_status.text() == "File assente"
+    finally:
+        dlg.close()

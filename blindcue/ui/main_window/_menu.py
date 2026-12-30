@@ -355,6 +355,9 @@ class _MenuMixin:
         self._waveform_panel.fade_in_changed.connect(self._on_waveform_fade_in_changed)
         self._waveform_panel.fade_out_changed.connect(self._on_waveform_fade_out_changed)
         self._waveform_panel.fade_curve_changed.connect(self._on_waveform_fade_curve_changed)
+        self._waveform_panel.opacity_fade_in_changed.connect(self._on_waveform_opacity_fade_in_changed)
+        self._waveform_panel.opacity_fade_out_changed.connect(self._on_waveform_opacity_fade_out_changed)
+        self._waveform_panel.opacity_fade_curve_changed.connect(self._on_waveform_opacity_fade_curve_changed)
         self._waveform_panel.envelope_mode_changed.connect(self._on_envelope_mode_changed)
         self._waveform_panel.envelope_points_changed.connect(self._on_envelope_points_changed)
         self._waveform_panel.reset_envelope_points_requested.connect(self._on_reset_envelope_points)
@@ -550,6 +553,8 @@ class _MenuMixin:
         self._spin_h = insp.spin_crop_b
         self._spin_fade_in = insp.spin_fade_in
         self._spin_fade_out = insp.spin_fade_out
+        self._spin_opacity_fade_in = insp.spin_opacity_fade_in
+        self._spin_opacity_fade_out = insp.spin_opacity_fade_out
         self._spin_hold_time = insp.spin_hold_time
         self._chk_loop = insp.chk_loop
         self._combo_loop_mode = insp.combo_loop_mode
@@ -712,6 +717,13 @@ class _MenuMixin:
             )
         elif state == "ARMED_WAITING":
             btn.setText("⏱ ARMATO")
+            btn.setStyleSheet(
+                "QPushButton { background-color: #451a03; color: #fcd34d; border: 1px solid #f59e0b; "
+                "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 0 8px; }"
+            )
+        elif state == "PAUSED":
+            short = text.split("(")[0].strip() if text else "⏸ Pausa"
+            btn.setText(f"⏱ {short}")
             btn.setStyleSheet(
                 "QPushButton { background-color: #451a03; color: #fcd34d; border: 1px solid #f59e0b; "
                 "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 0 8px; }"

@@ -102,6 +102,9 @@ class WaveformWidget(QWidget):
     fade_in_changed = Signal(float)
     fade_out_changed = Signal(float)
     fade_curve_changed = Signal(str)
+    opacity_fade_in_changed = Signal(float)
+    opacity_fade_out_changed = Signal(float)
+    opacity_fade_curve_changed = Signal(str)
     envelope_points_changed = Signal(str, list)   # mode ("volume"|"opacity"), [[t, v], ...]
     sections_changed = Signal(list)               # list[CueSection]
     view_changed = Signal(float, float, float)    # zoom_factor, view_start_sec, view_span_sec
@@ -130,6 +133,9 @@ class WaveformWidget(QWidget):
         self._fade_in_sec: float = 0.0
         self._fade_out_sec: float = 0.0
         self._fade_curve: str = "log"
+        self._opacity_fade_in_sec: float = 0.0
+        self._opacity_fade_out_sec: float = 0.0
+        self._opacity_fade_curve: str = "log"
         self._show_fade_out: bool = True
 
         self._base_volume: float = 1.0
@@ -236,17 +242,36 @@ class WaveformWidget(QWidget):
             self._envelope_mode = target
             self.update()
 
-    def set_fades(self, fade_in: float, fade_out: float, fade_curve: str = "log") -> None:
-        """Draw the fade-in/fade-out triangles on the waveform.
+    def set_fades(
+        self,
+        fade_in: float,
+        fade_out: float,
+        fade_curve: str = "log",
+        *,
+        opacity_fade_in: float | None = None,
+        opacity_fade_out: float | None = None,
+        opacity_fade_curve: str | None = None,
+    ) -> None:
+        """Draw the audio and opacity fade ramps on the waveform.
 
-        The curve is only used to shape the visual ramp: the actual audio
-        envelope is applied by the player, the widget just mirrors it.
+        The curves are only used to shape the visual ramps: the actual audio
+        and opacity envelopes are applied by the player, the widget mirrors them.
         """
         fi = float(fade_in)
         fo = float(fade_out)
         self._fade_in_sec = max(0.0, fi) if math.isfinite(fi) else 0.0
         self._fade_out_sec = max(0.0, fo) if math.isfinite(fo) else 0.0
         self._fade_curve = fade_curve if fade_curve in FADE_CURVE_LABELS else "log"
+        if opacity_fade_in is not None:
+            ofi = float(opacity_fade_in)
+            self._opacity_fade_in_sec = max(0.0, ofi) if math.isfinite(ofi) else 0.0
+        if opacity_fade_out is not None:
+            ofo = float(opacity_fade_out)
+            self._opacity_fade_out_sec = max(0.0, ofo) if math.isfinite(ofo) else 0.0
+        if opacity_fade_curve is not None:
+            self._opacity_fade_curve = (
+                opacity_fade_curve if opacity_fade_curve in FADE_CURVE_LABELS else "log"
+            )
         self.update()
 
     def set_envelopes(
@@ -476,6 +501,27 @@ class WaveformWidget(QWidget):
     def _active_base_level(self) -> float:
         return self._base_opacity if self._envelope_mode == "opacity" else self._base_volume
 
+    def _active_fade_in(self) -> float:
+        return self._opacity_fade_in_sec if self._envelope_mode == "opacity" else self._fade_in_sec
+
+    def _active_fade_out(self) -> float:
+        return self._opacity_fade_out_sec if self._envelope_mode == "opacity" else self._fade_out_sec
+
+    def _active_fade_curve(self) -> str:
+        return self._opacity_fade_curve if self._envelope_mode == "opacity" else self._fade_curve
+
+    def _set_active_fade_in(self, val: float) -> None:
+        if self._envelope_mode == "opacity":
+            self._opacity_fade_in_sec = val
+        else:
+            self._fade_in_sec = val
+
+    def _set_active_fade_out(self, val: float) -> None:
+        if self._envelope_mode == "opacity":
+            self._opacity_fade_out_sec = val
+        else:
+            self._fade_out_sec = val
+
     def _sec_to_x(self, sec: float) -> float:
         span = self._view_span_sec()
         if span <= 0:
@@ -503,10 +549,12 @@ class WaveformWidget(QWidget):
         w = max(1, self.width())
         in_x = self._sec_to_x(self._in_sec)
         out_x = self._sec_to_x(self._effective_end_sec())
-        fi_px = self._sec_to_x(self._in_sec + self._fade_in_sec)
-        fo_px = self._sec_to_x(max(self._in_sec, self._effective_end_sec() - self._fade_out_sec))
-        fi_x = fi_px if self._fade_in_sec > 0 else (in_x + 5.0)
-        fo_x = fo_px if self._fade_out_sec > 0 else (out_x - 5.0)
+        active_fi = self._active_fade_in()
+        active_fo = self._active_fade_out()
+        fi_px = self._sec_to_x(self._in_sec + active_fi)
+        fo_px = self._sec_to_x(max(self._in_sec, self._effective_end_sec() - active_fo))
+        fi_x = fi_px if active_fi > 0 else (in_x + 5.0)
+        fo_x = fo_px if active_fo > 0 else (out_x - 5.0)
         return QPointF(min(max(-20.0, fi_x), w + 20.0), _ENV_TOP_Y + 2.0), QPointF(min(max(-20.0, fo_x), w + 20.0), _ENV_TOP_Y + 2.0)
 
     # ── Mouse Hit-Testing & Interaction ───────────────────────────────
@@ -525,8 +573,10 @@ class WaveformWidget(QWidget):
 
         fi_pt, fo_pt = self._fade_handle_positions()
         w = max(1, self.width())
-        fi_actual_x = self._sec_to_x(self._in_sec + self._fade_in_sec) if self._fade_in_sec > 0 else (self._sec_to_x(self._in_sec) + 5.0)
-        fo_actual_x = self._sec_to_x(max(self._in_sec, self._effective_end_sec() - self._fade_out_sec)) if self._fade_out_sec > 0 else (self._sec_to_x(self._effective_end_sec()) - 5.0)
+        active_fi = self._active_fade_in()
+        active_fo = self._active_fade_out()
+        fi_actual_x = self._sec_to_x(self._in_sec + active_fi) if active_fi > 0 else (self._sec_to_x(self._in_sec) + 5.0)
+        fo_actual_x = self._sec_to_x(max(self._in_sec, self._effective_end_sec() - active_fo)) if active_fo > 0 else (self._sec_to_x(self._effective_end_sec()) - 5.0)
         dist_fi = (x - fi_pt.x()) ** 2 + (y - fi_pt.y()) ** 2
         dist_fo = (x - fo_pt.x()) ** 2 + (y - fo_pt.y()) ** 2
         fi_hit = (-12 <= fi_actual_x <= w + 12) and dist_fi <= 100
@@ -758,16 +808,24 @@ class WaveformWidget(QWidget):
         if self._dragging_kind == "FADE_IN":
             max_fade = max(0.0, eff_end - self._in_sec)
             new_fi = round(max(0.0, min(max_fade, sec - self._in_sec)), 2)
-            self._fade_in_sec = 0.0 if new_fi < 0.03 else new_fi
-            self.fade_in_changed.emit(self._fade_in_sec)
+            val = 0.0 if new_fi < 0.03 else new_fi
+            self._set_active_fade_in(val)
+            if self._envelope_mode == "opacity":
+                self.opacity_fade_in_changed.emit(val)
+            else:
+                self.fade_in_changed.emit(val)
             self.update()
             return
 
         if self._dragging_kind == "FADE_OUT":
             max_fade = max(0.0, eff_end - self._in_sec)
             new_fo = round(max(0.0, min(max_fade, eff_end - sec)), 2)
-            self._fade_out_sec = 0.0 if new_fo < 0.03 else new_fo
-            self.fade_out_changed.emit(self._fade_out_sec)
+            val = 0.0 if new_fo < 0.03 else new_fo
+            self._set_active_fade_out(val)
+            if self._envelope_mode == "opacity":
+                self.opacity_fade_out_changed.emit(val)
+            else:
+                self.fade_out_changed.emit(val)
             self.update()
             return
 
@@ -793,12 +851,17 @@ class WaveformWidget(QWidget):
 
     def _open_context_menu(self, global_pos: QPoint) -> None:
         menu = QMenu(self)
-        curve_menu = menu.addMenu("Curva Fade IN / OUT")
+        is_op = self._envelope_mode == "opacity"
+        curve_menu = menu.addMenu(
+            "Curva Fade IN / OUT (Opacità)" if is_op else "Curva Fade IN / OUT (Audio)"
+        )
+        active_curve = self._active_fade_curve()
+        sig = self.opacity_fade_curve_changed if is_op else self.fade_curve_changed
         for key, label in FADE_CURVE_LABELS.items():
             act = curve_menu.addAction(label)
             act.setCheckable(True)
-            act.setChecked(self._fade_curve == key)
-            act.triggered.connect(lambda _=False, k=key: self.fade_curve_changed.emit(k))
+            act.setChecked(active_curve == key)
+            act.triggered.connect(lambda _=False, k=key, s=sig: s.emit(k))
 
         if self._active_points():
             act_clear = menu.addAction(
@@ -1125,10 +1188,32 @@ class WaveformWidget(QWidget):
         in_x = self._sec_to_x(self._in_sec)
         out_x = self._sec_to_x(eff_end)
         bot_y = max(_ENV_TOP_Y + 12.0, h - _ENV_BOT_PAD)
+        active_fi = self._active_fade_in()
+        active_fo = self._active_fade_out()
+        active_curve = self._active_fade_curve()
+        is_op = self._envelope_mode == "opacity"
+        if is_op:
+            fi_fill = QColor(192, 132, 252, 48)
+            fi_line = QColor("#c084fc")
+            fi_dot = QColor("#a855f7")
+            fi_dot_hot = QColor("#e9d5ff")
+            fo_fill = QColor(244, 114, 182, 48)
+            fo_line = QColor("#f472b6")
+            fo_dot = QColor("#ec4899")
+            fo_dot_hot = QColor("#fbcfe8")
+        else:
+            fi_fill = QColor(0, 230, 118, 42)
+            fi_line = QColor("#4ade80")
+            fi_dot = QColor("#00e676")
+            fi_dot_hot = QColor("#86efac")
+            fo_fill = QColor(255, 82, 82, 42)
+            fo_line = QColor("#f87171")
+            fo_dot = QColor("#ff5252")
+            fo_dot_hot = QColor("#fca5a5")
 
         # Fade IN shaded ramp
-        if self._fade_in_sec > 0.02 and eff_end > self._in_sec:
-            fi_end_s = min(eff_end, self._in_sec + self._fade_in_sec)
+        if active_fi > 0.02 and eff_end > self._in_sec:
+            fi_end_s = min(eff_end, self._in_sec + active_fi)
             fi_end_x = self._sec_to_x(fi_end_s)
             path = QPainterPath()
             path.moveTo(in_x, bot_y)
@@ -1140,13 +1225,13 @@ class WaveformWidget(QWidget):
                 sx = in_x + p * max(1.0, fi_end_x - in_x)
                 s_t = self._in_sec + p * (fi_end_s - self._in_sec)
                 target_lv = evaluate_points_envelope(s_t, pts_env, base_lv)
-                gain = apply_fade_curve(p, self._fade_curve, fade_out=False)
+                gain = apply_fade_curve(p, active_curve, fade_out=False)
                 sy = self._level_to_y(target_lv * gain)
                 path.lineTo(sx, sy)
             path.lineTo(fi_end_x, _ENV_TOP_Y)
             path.lineTo(in_x, _ENV_TOP_Y)
             path.closeSubpath()
-            painter.fillPath(path, QColor(0, 230, 118, 42))
+            painter.fillPath(path, fi_fill)
 
             curve_line = QPainterPath()
             for k in range(steps + 1):
@@ -1154,17 +1239,17 @@ class WaveformWidget(QWidget):
                 sx = in_x + p * max(1.0, fi_end_x - in_x)
                 s_t = self._in_sec + p * (fi_end_s - self._in_sec)
                 target_lv = evaluate_points_envelope(s_t, pts_env, base_lv)
-                gain = apply_fade_curve(p, self._fade_curve, fade_out=False)
+                gain = apply_fade_curve(p, active_curve, fade_out=False)
                 sy = self._level_to_y(target_lv * gain)
                 if k == 0:
                     curve_line.moveTo(sx, sy)
                 else:
                     curve_line.lineTo(sx, sy)
-            painter.strokePath(curve_line, QPen(QColor("#4ade80"), 1.8))
+            painter.strokePath(curve_line, QPen(fi_line, 1.8))
 
         # Fade OUT shaded ramp
-        if self._show_fade_out and self._fade_out_sec > 0.02 and eff_end > self._in_sec:
-            fo_start_s = max(self._in_sec, eff_end - self._fade_out_sec)
+        if self._show_fade_out and active_fo > 0.02 and eff_end > self._in_sec:
+            fo_start_s = max(self._in_sec, eff_end - active_fo)
             fo_start_x = self._sec_to_x(fo_start_s)
             path = QPainterPath()
             path.moveTo(fo_start_x, _ENV_TOP_Y)
@@ -1177,7 +1262,7 @@ class WaveformWidget(QWidget):
                 sx = fo_start_x + p * max(1.0, out_x - fo_start_x)
                 s_t = fo_start_s + p * (eff_end - fo_start_s)
                 target_lv = evaluate_points_envelope(s_t, pts_env, base_lv)
-                gain = apply_fade_curve(p, self._fade_curve, fade_out=True)
+                gain = apply_fade_curve(p, active_curve, fade_out=True)
                 sy = self._level_to_y(target_lv * gain)
                 if k == 0:
                     path.moveTo(fo_start_x, _ENV_TOP_Y)
@@ -1188,20 +1273,20 @@ class WaveformWidget(QWidget):
                     curve_line.lineTo(sx, sy)
             path.lineTo(out_x, _ENV_TOP_Y)
             path.closeSubpath()
-            painter.fillPath(path, QColor(255, 82, 82, 42))
-            painter.strokePath(curve_line, QPen(QColor("#f87171"), 1.8))
+            painter.fillPath(path, fo_fill)
+            painter.strokePath(curve_line, QPen(fo_line, 1.8))
 
         # Draggable Fade Pallini
         fi_pt, fo_pt = self._fade_handle_positions()
         hot_fi = (self._hover_kind == "FADE_IN") or (self._dragging_kind == "FADE_IN")
         painter.setPen(QPen(QColor("#0a0f16"), 1.5))
-        painter.setBrush(QColor("#86efac" if hot_fi else "#00e676"))
+        painter.setBrush(fi_dot_hot if hot_fi else fi_dot)
         painter.drawEllipse(fi_pt, 5.5 if hot_fi else 4.5, 5.5 if hot_fi else 4.5)
 
         if self._show_fade_out:
             hot_fo = (self._hover_kind == "FADE_OUT") or (self._dragging_kind == "FADE_OUT")
             painter.setPen(QPen(QColor("#0a0f16"), 1.5))
-            painter.setBrush(QColor("#fca5a5" if hot_fo else "#ff5252"))
+            painter.setBrush(fo_dot_hot if hot_fo else fo_dot)
             painter.drawEllipse(fo_pt, 5.5 if hot_fo else 4.5, 5.5 if hot_fo else 4.5)
 
     def _paint_envelope(self, painter: QPainter, w: int, h: int) -> None:
@@ -1306,6 +1391,9 @@ class WaveformPanel(QGroupBox):
     fade_in_changed = Signal(float)
     fade_out_changed = Signal(float)
     fade_curve_changed = Signal(str)
+    opacity_fade_in_changed = Signal(float)
+    opacity_fade_out_changed = Signal(float)
+    opacity_fade_curve_changed = Signal(str)
     envelope_mode_changed = Signal(str)
     envelope_points_changed = Signal(str, list)
     reset_envelope_points_requested = Signal(str)
@@ -1425,13 +1513,13 @@ class WaveformPanel(QGroupBox):
         self.btn_mode_vol.setChecked(True)
         self.btn_mode_vol.setFixedHeight(22)
         self.btn_mode_vol.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_mode_vol.setToolTip("Modifica la curva Volume sulla forma d'onda")
+        self.btn_mode_vol.setToolTip("Modifica Fade IN/OUT, curva e punti Volume sulla forma d'onda")
 
         self.btn_mode_op = QPushButton("👁 Opacità")
         self.btn_mode_op.setCheckable(True)
         self.btn_mode_op.setFixedHeight(22)
         self.btn_mode_op.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_mode_op.setToolTip("Modifica l'opacità lungo il file video sulla stessa timeline")
+        self.btn_mode_op.setToolTip("Modifica Fade IN/OUT, curva e punti Opacità lungo il video sulla stessa timeline")
 
         self._style_mode_pills()
         strip_top.addWidget(self.btn_mode_vol)
@@ -1560,6 +1648,9 @@ class WaveformPanel(QGroupBox):
         self.waveform.fade_in_changed.connect(self.fade_in_changed)
         self.waveform.fade_out_changed.connect(self.fade_out_changed)
         self.waveform.fade_curve_changed.connect(self.fade_curve_changed)
+        self.waveform.opacity_fade_in_changed.connect(self.opacity_fade_in_changed)
+        self.waveform.opacity_fade_out_changed.connect(self.opacity_fade_out_changed)
+        self.waveform.opacity_fade_curve_changed.connect(self.opacity_fade_curve_changed)
         self.waveform.envelope_points_changed.connect(self.envelope_points_changed)
         self.waveform.sections_changed.connect(self.sections_changed)
         self.waveform.view_changed.connect(self._on_waveform_view_changed)
@@ -1623,6 +1714,17 @@ class WaveformPanel(QGroupBox):
         self.btn_mode_vol.setChecked(target == "volume")
         self.btn_mode_op.setChecked(target == "opacity")
         self.waveform.set_envelope_mode(target)
+        is_op = target == "opacity"
+        shown_curve = self.waveform._opacity_fade_curve if is_op else self.waveform._fade_curve
+        self.combo_fade_curve.setToolTip(
+            "Forma della rampa Fade IN / OUT Opacità"
+            if is_op
+            else "Forma della rampa Fade IN / OUT Audio (Logaritmica consigliata)"
+        )
+        self.combo_fade_curve.blockSignals(True)
+        idx = self.combo_fade_curve.findData(shown_curve)
+        self.combo_fade_curve.setCurrentIndex(max(idx, 0))
+        self.combo_fade_curve.blockSignals(False)
         if emit:
             self.envelope_mode_changed.emit(target)
 
@@ -1652,7 +1754,19 @@ class WaveformPanel(QGroupBox):
     def _on_curve_combo_changed(self, idx: int) -> None:
         key = self.combo_fade_curve.itemData(idx)
         if key:
-            self.fade_curve_changed.emit(str(key))
+            curve = str(key)
+            if self.waveform._envelope_mode == "opacity":
+                self.waveform._opacity_fade_curve = (
+                    curve if curve in FADE_CURVE_LABELS else "log"
+                )
+                self.waveform.update()
+                self.opacity_fade_curve_changed.emit(curve)
+            else:
+                self.waveform._fade_curve = (
+                    curve if curve in FADE_CURVE_LABELS else "log"
+                )
+                self.waveform.update()
+                self.fade_curve_changed.emit(curve)
 
     def _on_img_horizon_changed(self, idx: int) -> None:
         val = self.combo_img_horizon.itemData(idx)
@@ -1664,6 +1778,7 @@ class WaveformPanel(QGroupBox):
         *,
         media_type: MediaType | None,
         fade_curve: str = "log",
+        opacity_fade_curve: str | None = None,
         has_points: bool = False,
         has_sections: bool = False,
         can_split: bool = False,
@@ -1700,11 +1815,22 @@ class WaveformPanel(QGroupBox):
             self.combo_img_horizon.setCurrentIndex(best)
             self.combo_img_horizon.blockSignals(False)
 
+        is_op_mode = (self.waveform._envelope_mode == "opacity")
+        shown_curve = (
+            (opacity_fade_curve if opacity_fade_curve is not None else self.waveform._opacity_fade_curve)
+            if is_op_mode
+            else fade_curve
+        )
         self.combo_fade_curve.setEnabled(media_type is not None)
+        self.combo_fade_curve.setToolTip(
+            "Forma della rampa Fade IN / OUT Opacità"
+            if is_op_mode
+            else "Forma della rampa Fade IN / OUT Audio (Logaritmica consigliata)"
+        )
         self.combo_fade_curve.blockSignals(True)
         c_idx = 0
         for i in range(self.combo_fade_curve.count()):
-            if self.combo_fade_curve.itemData(i) == fade_curve:
+            if self.combo_fade_curve.itemData(i) == shown_curve:
                 c_idx = i
                 break
         self.combo_fade_curve.setCurrentIndex(c_idx)

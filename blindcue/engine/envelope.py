@@ -81,7 +81,7 @@ def apply_fade_curve(progress: float, curve: str = "log", *, fade_out: bool = Fa
     if curve == "scurve":
         return 0.5 * (1.0 - math.cos(math.pi * u))
     # Default "log": perceptual exponent approximating logarithmic dB hearing
-    return u ** 2.2
+    return float(u ** 2.2)
 
 
 def ramp_value(start: float, end: float, progress: float, curve: str = "linear") -> float:

@@ -79,9 +79,9 @@ class _PrevizMixin:
             start_sec=0.0,
             end_sec=cue.hold_time if cue.hold_time > 0 else None,
             duration_sec=dur,
-            fade_in=cue.fade_in,
-            fade_out=cue.fade_out if cue.hold_time > 0 else 0.0,
-            fade_curve=cue.fade_curve,
+            fade_in=cue.opacity_fade_in,
+            fade_out=cue.opacity_fade_out if cue.hold_time > 0 else 0.0,
+            fade_curve=cue.opacity_fade_curve,
             points=cue.opacity_points,
             base_level=cue.opacity,
             apply_fade_out_at_end=(cue.hold_time > 0),
@@ -90,10 +90,10 @@ class _PrevizMixin:
             dx, dy, sm = compute_text_motion_transform(
                 cue.text_spec,
                 self._img_previz_elapsed,
-                fade_in=cue.fade_in,
-                fade_out=cue.fade_out if cue.hold_time > 0 else 0.0,
+                fade_in=cue.opacity_fade_in,
+                fade_out=cue.opacity_fade_out if cue.hold_time > 0 else 0.0,
                 hold_time=cue.hold_time,
-                fade_curve=cue.fade_curve,
+                fade_curve=cue.opacity_fade_curve,
             )
             self._preview_monitor.update_video_layout(
                 scale=cue.scale * sm,

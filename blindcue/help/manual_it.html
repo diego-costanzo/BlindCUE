@@ -204,11 +204,11 @@ Le stesse tre modalità sono sotto la scaletta (<b>Blocco / Auto-GO / Simult.</b
 <!-- ================================================================== -->
 <h2><a name="transizioni"></a>5. Dissolvenze, crossfade, effetti e immagine</h2>
 <p><img src="img/it/05_inspector_photo_picture.png" width="520" height="646"></p>
-<h3>Dissolvenze (entrata e uscita)</h3>
+<h3>Dissolvenze (Audio e Opacità indipendenti)</h3>
 <ul>
-<li>Scheda <b>Audio → 2 · Dissolvenze</b>: <b>Fade In</b> (dal nero / dal silenzio)
-e <b>Fade Out</b> (verso il nero / il silenzio) in secondi. Vale per video, audio
-e foto.</li>
+<li>Scheda <b>Audio → 2 · Dissolvenze Audio</b>: <b>Fade In</b> e <b>Fade Out</b> audio in secondi (solo Audio e Video).</li>
+<li>Scheda <b>Video · Foto → 5 · Dissolvenze Opacità</b>: <b>Fade In</b> e <b>Fade Out</b> visivi in secondi (solo Video e Immagini).</li>
+<li>Nella <b>Timeline - Tagli e Automazioni</b> scegli <b>Volume</b> oppure <b>Opacità</b>: pallini Fade IN/OUT, curva e punti agiscono in modo indipendente sul canale selezionato.</li>
 <li>La forma della rampa si sceglie sotto la forma d'onda: <b>Fade: Logaritmica</b>
 (la più naturale per l'audio), <b>S-Curve Morbida</b> oppure <b>Lineare</b>.</li>
 </ul>
@@ -220,7 +220,7 @@ senza passare dal nero – foto in foto, foto in video, video in video.</p>
 <li>Seleziona la cue che deve <b>entrare</b> (per esempio la seconda foto).</li>
 <li>Scheda <b>Video · Foto → 4 · Crossfade visivo</b> → campo <b>Crossfade</b>:
 scrivi un tempo, per esempio <b>2 s</b>.</li>
-<li>Imposta su quella cue <b>Fade In = 0</b> (il crossfade sostituisce l'entrata dal nero).</li>
+<li>Imposta su quella cue <b>Fade In Opacità = 0</b> (il crossfade sostituisce l'entrata dal nero).</li>
 <li>Le due cue devono stare sullo <b>stesso layer</b> (di solito L1). Al GO l'immagine che
 era su quel layer si fonde nella nuova.</li>
 </ol>
@@ -264,14 +264,14 @@ o modificando i valori, l'anteprima mostra subito il fotogramma esatto del tagli
 Il modo più comodo: fai clic su un punto della Timeline, poi
 <b>IN Testina</b> (<kbd>I</kbd>) oppure <b>OUT Testina</b> (<kbd>O</kbd>).
 <b>Reset IN/OUT</b> ripristina il file intero.</li>
-<li><b>⏱ Timer &amp; Conto alla Rovescia Live</b> (pulsante <b>⏱ Timer</b> nella barra in basso) – overlay trasparente
-su Uscita A o Uscita B con <b>3 modalità</b> (<b>Orologio di sistema</b> es. Capodanno <code>00:00:00</code> con comparsa automatica
-a <i>N</i> secondi prima, <b>Conto alla rovescia</b> con Pausa/<code>+30 s</code> e <b>Cronometro</b> <code>00:00 →</code>),
-<b>5 stili</b> (Moderno, LED, Anello, Analogico, Barra Palco), <b>posizionamento 9 zone</b>, <b>titolo opzionale</b>
-trascinabile liberamente sull'anteprima 16:9, <b>Climax ultimi 10 s</b> (passaggio fluido ai soli numeri grandi al centro,
-pulsazione ritmica, crescendo progressivo ed esplosione allo ZERO), <b>effetti audio opzionali</b> (3 suoni 10 s + 3 suoni ZERO),
-<b>opzioni facoltative all'avvio</b> (dissolvenza e svuotamento di tutti i layer attivi + lancio automatico di una Cue/Gruppo o <code>GO</code> alla partenza del timer),
-<b>lancio automatico di una Cue o Gruppo allo ZERO</b> e pulsante <b>Prova rapida 15 s</b> (PANIC/Blackout fermano subito il timer).</li>
+<li><b>⏱ Timer &amp; Conto alla Rovescia Live</b> (pulsante <b>⏱ Timer</b> nella barra in basso) – console guidata in 5 passi con overlay trasparente
+su Uscita A o Uscita B, <b>3 modalità</b> (<b>Ora Esatta</b> es. Capodanno <code>00:00:00</code> con ingresso automatico
+a <i>N</i> secondi prima, <b>Conto alla rovescia</b> con preset rapidi, Pausa/<code>−10 s</code>/<code>+30 s</code> e <b>Cronometro</b> <code>00:00 →</code>),
+<b>5 stili</b> (Moderno, LED, Anello, Analogico, Barra Palco), <b>posizionamento 9 zone</b>, <b>titolo fisso</b>
+trascinabile sull'anteprima 16:9, <b>Climax ultimi 10 s</b> (numeri giganti al centro con battito ed esplosione allo ZERO),
+<b>effetti audio stereo su Master Sala</b> (3 suoni 10 s + 3 suoni ZERO con ascolto <b>🔊 Prova</b>),
+<b>automazioni d'avvio e allo ZERO</b> (svuotamento layer in fade-out, lancio Cue/Gruppo o <code>GO</code>), <b>Riepilogo Sequenza</b> in tempo reale,
+salvataggio nel progetto <code>.blindcue</code> e <b>Prova Completa 15 s</b> (PANIC/Blackout/Fade All fermano subito timer e suoni).</li>
 <li><b>Cue di testo (didascalie)</b> – finestra con anteprima <code>16:9</code> trascinabile,
 font di sistema, pulsanti <b>−</b> / <b>+</b> per i pixel, fascia (colore e opacità), contorno (outline),
 4 preset rapidi, effetti di movimento <b>slide / zoom</b> e tab contestuale <b>📝 Testo</b> nell'Inspector
@@ -343,8 +343,7 @@ Il tappo predefinito è un pannello con il logo e una griglia per allineare il p
 <li>Il programma <b>riconosce da solo</b> il secondo schermo e ci mostra l'immagine
 <b>a schermo intero, senza bordi né cursore</b>. Il tuo monitor resta per te.</li>
 <li>Con un solo monitor l'immagine compare in una piccola finestra
-<b>"Live Output [Monitor Simulato]"</b>. Fai clic sulla finestra e premi <kbd>F11</kbd>
-per vederla a schermo intero; <kbd>F11</kbd> di nuovo torna alla finestra.
+<b>"Live Output [Monitor Simulato]"</b>.
 Se chiudi per errore questa finestra, la riapri in qualsiasi momento da
 <b>View → Mostra Monitor Simulato</b> (<kbd>F6</kbd>) o dal pulsante <b>🖥️ Mostra</b> nel pannello delle uscite;
 con <b>📌 Primo Piano</b> (<kbd>Shift+F6</kbd>) resta davanti a BlindCue anche quando premi <b>GO</b>.</li>
@@ -457,7 +456,7 @@ maschere circolari e ritagli. Le cue si assegnano a una superficie nell'Ispettor
 <tr><td><kbd>F6</kbd> / <kbd>Shift+F6</kbd></td><td>riapri Monitor Simulato / mantienilo in primo piano</td></tr>
 <tr><td><kbd>F7</kbd> / <kbd>Shift+F7</kbd></td><td>studio superfici / guide sul proiettore</td></tr>
 <tr><td><kbd>F8</kbd></td><td>controllo remoto</td></tr>
-<tr><td><kbd>F11</kbd> (nella finestra di uscita)</td><td>finestra di uscita a schermo intero con un solo monitor</td></tr>
+
 <tr><td><kbd>F1</kbd></td><td>questo manuale</td></tr>
 </table>
 

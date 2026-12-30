@@ -698,3 +698,125 @@ def test_countdown_start_reentrancy_and_stopwatch_add_seconds_guard(qapp):
         assert statuses[-1] == status_before
     finally:
         ctrl.stop(clear_overlay=False)
+
+
+def test_countdown_active_lock_prevents_midflight_mode_corruption_and_stops_sfx(qapp):
+    """Changing mode/target while active keeps live run invariants safe; stop emits stop_sound_requested."""
+    ctrl = CountdownController()
+    zeros: list[tuple[str, object]] = []
+    sfx_stops: list[int] = []
+    ctrl.zero_triggered.connect(lambda a, cid: zeros.append((a, cid)))
+    ctrl.stop_sound_requested.connect(lambda: sfx_stops.append(1))
+
+    try:
+        # Start stopwatch with a zero_action configured on the incoming config:
+        # attempting to switch mode to 'duration' via set_config while RUNNING
+        # must NOT corrupt _cfg.mode or fire zero_triggered!
+        ctrl.arm_or_start(CountdownConfig(mode="stopwatch"))
+        assert ctrl.state() == "RUNNING"
+        ctrl.set_config(
+            CountdownConfig(
+                mode="duration",
+                duration_sec=10,
+                output_target="B",
+                layer=1,
+                color="#00ffcc",
+                zero_action="fire_cue",
+                zero_cue_id=99,
+            )
+        )
+        ctrl._on_tick()
+        assert ctrl.state() == "RUNNING"
+        assert ctrl.config().mode == "stopwatch"
+        assert ctrl.config().output_target == "A"
+        assert ctrl.config().layer == 3
+        # Live cosmetic tweak (color) IS applied immediately
+        assert ctrl.config().color == "#00ffcc"
+        assert zeros == []
+
+        sfx_stops.clear()
+        ctrl.stop(clear_overlay=True, stop_sound=True)
+        assert ctrl.state() == "IDLE"
+        assert len(sfx_stops) == 1
+    finally:
+        ctrl.stop(clear_overlay=False)
+
+
+def test_countdown_dialog_flow_ux_presets_pause_label_and_project_persistence(qapp, tmp_path):
+    """Verify 5-step UX controls, live flow summary, pause pill, and .blindcue persistence."""
+    from ui.main_window import MainWindow
+    from ui.output_window import OutputWindow
+
+    out = OutputWindow()
+    mw = MainWindow(output_window=out)
+    ctrl = CountdownController(mw)
+    mw.set_countdown_controller(ctrl)
+    ctrl.status_changed.connect(mw.set_countdown_status_pill)
+    try:
+        vid = tmp_path / "loop.mp4"
+        vid.write_bytes(b"")
+        mw._cues = [Cue(cue_id=55, q_label="Q1", name="Brindisi", media_type=MediaType.VIDEO, file_path=str(vid))]
+        mw._refresh_cue_list()
+
+        mw.open_countdown_dialog()
+        dlg = mw._countdown_dialog
+        assert dlg is not None
+
+        # Switch to duration, click 5m preset, nudge -10s and +30s while idle -> 05:20 (320s)
+        dlg.rad_duration.setChecked(True)
+        dlg._set_duration_preset(5)
+        assert dlg.current_config().duration_sec == 300
+        dlg._on_sub_10s()
+        assert dlg.current_config().duration_sec == 290
+        dlg._on_add_30s()
+        assert dlg.current_config().duration_sec == 320
+
+        # Selecting fire_cue without choosing a cue highlights a warning in flow summary
+        dlg.combo_zero_action.setCurrentIndex(dlg.combo_zero_action.findData("fire_cue"))
+        assert "nessuna Cue selezionata" in dlg.lbl_flow_summary.text()
+        dlg.combo_zero_cue.setCurrentIndex(dlg.combo_zero_cue.findData(55))
+        assert "Brindisi" in dlg.lbl_flow_summary.text()
+
+        # Preview modes toggle mutually exclusively without reallocating _preview_buffer
+        buf0 = dlg._preview_buffer
+        dlg.chk_preview_climax.setChecked(True)
+        assert dlg.chk_preview_zero_msg.isChecked() is False
+        dlg.chk_preview_zero_msg.setChecked(True)
+        assert dlg.chk_preview_climax.isChecked() is False
+        assert dlg._preview_buffer is buf0
+
+        # Pause state updates both dialog button ("Riprendi") and MainWindow status pill
+        dlg._on_arm_start()
+        assert ctrl.state() == "RUNNING"
+        assert dlg.rad_clock.isEnabled() is False
+        ctrl.pause_toggle()
+        assert ctrl.state() == "PAUSED"
+        assert "Riprendi" in dlg.btn_pause.text()
+        assert "Pausa" in mw._btn_countdown.text()
+        dlg._on_stop_clicked()
+        assert ctrl.state() == "IDLE"
+        assert dlg.rad_clock.isEnabled() is True
+
+        # Save show -> reset config -> reopen show restores CountdownConfig (always disarmed)
+        proj_path = str(tmp_path / "timer_persist.blindcue")
+        assert mw._do_save(proj_path, bundled=False) is True
+        ctrl.set_config(CountdownConfig())
+        dlg.load_config(CountdownConfig())
+        assert ctrl.config().zero_action == "none"
+
+        mw._open_project_file(proj_path)
+        restored = ctrl.config()
+        assert ctrl.state() == "IDLE"
+        assert restored.mode == "duration"
+        assert restored.duration_sec == 320
+        assert restored.zero_action == "fire_cue"
+        assert restored.zero_cue_id == 55
+        assert dlg.combo_zero_cue.currentData() == 55
+    finally:
+        ctrl.stop(clear_overlay=False)
+        if getattr(mw, "_countdown_dialog", None) is not None:
+            mw._countdown_dialog.close()
+        mw._mark_modified(False)
+        mw.close()
+        out.force_close()
+

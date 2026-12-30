@@ -2342,4 +2342,140 @@ T: dict[str, str] = {
         '🔒\nBLOKADA\nWARSTW\n(1,2s)',
     '🔓\nLAYER\nATTIVI\n(Click)':
         '🔓\nWARSTWY\nAKTYWNE\n(Klik)',
+    '5 · DISSOLVENZE OPACITÀ (FADE IN / OUT)':
+        '5 · PRZENIKANIE PRZEZROCZYSTOŚCI (FADE IN / OUT)',
+    "Applicate solo all'opacità visiva su Video e Immagini a durata (indipendenti dai Fade Audio).":
+        'Stosowane wyłącznie do przezroczystości obrazu dla Wideo i Obrazów czasowych (niezależnie od Fade Audio).',
+    'Dissolvenza Opacità in Entrata':
+        'Przenikanie wejścia przezroczystości',
+    "Durata in secondi della dissolvenza visiva in ingresso (solo opacità, indipendente dall'audio).":
+        'Czas trwania w sekundach wizualnego pojawiania się (tylko przezroczystość, niezależnie od dźwięku).',
+    'Dissolvenza Opacità in Uscita':
+        'Przenikanie wyjścia przezroczystości',
+    "Durata in secondi della dissolvenza visiva in uscita (solo opacità, indipendente dall'audio).":
+        'Czas trwania w sekundach wizualnego wygaszania (tylko przezroczystość, niezależnie od dźwięku).',
+    'Suggerimento: Fade Audio e Fade Opacità sono indipendenti; inviluppi e Sezioni A/B/C sono nella Timeline.':
+        'Wskazówka: Fade Audio i Fade Przezroczystości są niezależne; obwiednie i Sekcje A/B/C są na Osi czasu.',
+    '2 · DISSOLVENZE AUDIO (FADE IN / OUT)':
+        '2 · PRZENIKANIE AUDIO (FADE IN / OUT)',
+    "Applicate dolcemente solo all'audio su Audio e Video (indipendenti dalle dissolvenze Opacità).":
+        'Płynnie stosowane wyłącznie do dźwięku dla Audio i Wideo (niezależnie od przenikania przezroczystości).',
+    'Dissolvenza Audio in Entrata Fade-In':
+        'Przenikanie wejścia audio (Fade-In)',
+    'Durata in secondi della dissolvenza audio in ingresso dal silenzio.':
+        'Czas trwania w sekundach narastania dźwięku od ciszy.',
+    'Dissolvenza Audio in Uscita Fade-Out':
+        'Przenikanie wyjścia audio (Fade-Out)',
+    'Durata in secondi della dissolvenza audio in chiusura al silenzio.':
+        'Czas trwania w sekundach wyciszania dźwięku do ciszy.',
+    "Nota: Cue Immagine — usa i Fade e l'inviluppo Opacità (scheda Video · Foto o Timeline). I controlli audio valgono solo per Audio/Video.":
+        'Uwaga: Cue Obrazu — użyj Fade i obwiedni Przezroczystości (karta Wideo · Zdjęcie lub Oś czasu). Sterowanie audio dotyczy tylko Audio/Wideo.',
+    'Regola Volume, Fade Audio e Opacità (indipendenti), punti IN/OUT e Loop (o usa la Timeline sotto).':
+        'Ustaw Głośność, Fade Audio i Przezroczystości (niezależne), punkty IN/OUT i Pętlę (lub użyj Osi czasu poniżej).',
+    'Audio IN:':
+        'Audio IN:',
+    'Audio OUT:':
+        'Audio OUT:',
+    'Opacità IN:':
+        'Przezrocz. IN:',
+    'Opacità OUT:':
+        'Przezrocz. OUT:',
+    "Modifica Fade IN/OUT, curva e punti Volume sulla forma d'onda":
+        'Edytuj Fade IN/OUT, krzywą i punkty Głośności na przebiegu fali',
+    'Modifica Fade IN/OUT, curva e punti Opacità lungo il video sulla stessa timeline':
+        'Edytuj Fade IN/OUT, krzywą i punkty Przezroczystości wzdłuż wideo na tej samej osi czasu',
+    'Curva Fade IN / OUT (Opacità)':
+        'Krzywa Fade IN / OUT (Przezroczystość)',
+    'Curva Fade IN / OUT (Audio)':
+        'Krzywa Fade IN / OUT (Audio)',
+    'Forma della rampa Fade IN / OUT Opacità':
+        'Kształt rampy Fade IN / OUT Przezroczystości',
+    'Forma della rampa Fade IN / OUT Audio (Logaritmica consigliata)':
+        'Kształt rampy Fade IN / OUT Audio (zalecana logarytmiczna)',
+    '⏱ Regia Timer, Conto alla Rovescia & Cronometro Live — BlindCUE':
+        '⏱ Konsola Minutnika, Odliczania i Stopera Live — BlindCUE',
+    'QUANDO E COME CONTA':
+        'KIEDY I JAK LICZY',
+    'DOVE APPARE IN SCENA':
+        'GDZIE POJAWIA SIĘ NA SCENIE',
+    'COME APPARE (GRAFICA & CLIMAX)':
+        'WYGLĄD (GRAFIKA I KULMINACJA)',
+    "ALL'ENTRATA IN SCENA (AVVIO TIMER — OPZIONALE)":
+        'WEJŚCIE NA SCENĘ (START MINUTNIKA — OPCJONALNIE)',
+    'ULTIMI 10 SECONDI & SCATTO ALLO ZERO (00:00)':
+        'OSTATNIE 10 SEKUND I WYZWOLENIE ZERO (00:00)',
+    'RIEPILOGO SEQUENZA PROGRAMMATA':
+        'PODSUMOWANIE ZAPROGRAMOWANEJ SEKWENCJI',
+    'GUIDA RAPIDA OPERATORE':
+        'SZYBKI PRZEWODNIK OPERATORA',
+    '🕒 Ora Esatta (Orologio)':
+        '🕒 Dokładna godzina (Zegar)',
+    '⏳ Conto alla Rovescia':
+        '⏳ Odliczanie',
+    '⏱ Cronometro (00:00 →)':
+        '⏱ Stoper (00:00 →)',
+    'Ora dello ZERO:':
+        'Godzina ZERA:',
+    'Appare in scena:':
+        'Wejście na scenę:',
+    'Stile grafico:':
+        'Styl graficzny:',
+    'Dimensione:':
+        'Rozmiar:',
+    'Fondino scuro':
+        'Ciemne tło',
+    'Numeri:':
+        'Cyfry:',
+    'Accento:':
+        'Akcent:',
+    'Titolo fisso:':
+        'Stały tytuł:',
+    '↺ Centra':
+        '↺ Wyśrodkuj',
+    "Dissolvi e svuota tutti i layer attivi all'avvio del timer":
+        'Wycisz i wyczyść wszystkie aktywne warstwy na starcie minutnika',
+    "Azione all'avvio:":
+        'Akcja na starcie:',
+    'Nessuna azione (mostra solo il timer)':
+        'Brak akcji (pokaż tylko minutnik)',
+    'Azione a 00:00:':
+        'Akcja o 00:00:',
+    'Nessuna azione (chiudi solo il timer)':
+        'Brak akcji (zamknij tylko minutnik)',
+    'Cue allo ZERO:':
+        'Cue na ZERZE:',
+    'Scritta a 00:00:':
+        'Napis o 00:00:',
+    '🔊 Prova':
+        '🔊 Próba',
+    '👁 ANTEPRIMA LIVE (16:9 TRASPARENTE)':
+        '👁 PODGLĄD LIVE (16:9 PRZEZROCZYSTY)',
+    '✨ −8 s (Climax)':
+        '✨ −8 s (Kulminacja)',
+    '🎉 00:00':
+        '🎉 00:00',
+    '▶ Riprendi':
+        '▶ Wznów',
+    '−10 s':
+        '−10 s',
+    '🔄 RIAVVIA / RI-ARMA DALL\'INIZIO':
+        '🔄 URUCHOM PONOWNIE OD POCZĄTKU',
+    '▶ AVVIA CRONOMETRO DA 00:00':
+        '▶ URUCHOM STOPER OD 00:00',
+    '🧪 Prova Completa 15 s (collauda Avvio → Climax 10 s → Audio → ZERO)':
+        '🧪 Pełny test 15 s (Start → Kulminacja 10 s → Audio → ZERO)',
+    '🔒 Modalità, tempo e uscita bloccati in onda (premi Ferma per cambiarli)':
+        '🔒 Tryb, czas i wyjście zablokowane na żywo (naciśnij Zatrzymaj, aby zmienić)',
+    'Nessun suono (Silenzioso)':
+        'Brak dźwięku (Cisza)',
+    'Ticchettio Orologio (Legno nitido)':
+        'Tykanie zegara (Wyraźne drewno)',
+    'Beep Regia / Broadcast (1 kHz)':
+        'Sygnał reżyserski / Broadcast (1 kHz)',
+    'Battito Cardiaco (Doppio colpo)':
+        'Bicie serca (Podwójny puls)',
+    'Gong Teatrale Profondo':
+        'Głęboki gong teatralny',
+    'Segnale Fine Tempo (Doppio tono)':
+        'Sygnał końca czasu (Podwójny ton)',
 }

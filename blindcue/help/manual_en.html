@@ -202,11 +202,11 @@ The same three modes are under the cue list (<b>Hold / Auto-GO / Simult.</b>).</
 <!-- ================================================================== -->
 <h2><a name="transitions"></a>5. Fades, crossfade, effects and picture</h2>
 <p><img src="img/en/05_inspector_photo_picture.png" width="520" height="646"></p>
-<h3>Fades (in and out)</h3>
+<h3>Fades (independent Audio and Opacity)</h3>
 <ul>
-<li>Tab <b>Audio → 2 · Fades</b>: <b>Fade In</b> (from black / silence)
-and <b>Fade Out</b> (to black / silence) in seconds. Works for video, audio
-and photos.</li>
+<li>Tab <b>Audio → 2 · Audio Fades</b>: audio <b>Fade In</b> and <b>Fade Out</b> in seconds (Audio and Video only).</li>
+<li>Tab <b>Video · Photo → 5 · Opacity Fades</b>: visual <b>Fade In</b> and <b>Fade Out</b> in seconds (Video and Images only).</li>
+<li>In <b>Timeline - Trims and Automation</b>, choose <b>Volume</b> or <b>Opacity</b>: Fade IN/OUT handles, curve and keyframes apply independently to the selected channel.</li>
 <li>Choose the curve under the waveform: <b>Fade: Logarithmic</b>
 (the most natural for sound), <b>Soft S-Curve</b> or <b>Linear</b>.</li>
 </ul>
@@ -218,7 +218,7 @@ without a black gap – photo into photo, photo into video, video into video.</p
 <li>Select the cue that should <b>come in</b> (e.g. the second photo).</li>
 <li>Tab <b>Video · Photo → 4 · Visual Crossfade</b> → field <b>Crossfade</b>:
 type a time, e.g. <b>2 s</b>.</li>
-<li>Set <b>Fade In = 0</b> on that cue (the crossfade replaces fading in from black).</li>
+<li>Set <b>Opacity Fade In = 0</b> on that cue (the crossfade replaces fading in from black).</li>
 <li>Both cues must be on <b>the same layer</b> (usually L1). On GO, the picture that was
 on that layer dissolves into the new one.</li>
 </ol>
@@ -261,15 +261,14 @@ stay visible in the <b>Timeline - Trims and Automation</b> strip. Dragging or ed
 updates the preview to the exact cut frame without fading to black.
 Easiest: click on the Timeline, then <b>IN at Playhead</b> (<kbd>I</kbd>) or <b>OUT at Playhead</b> (<kbd>O</kbd>).
 <b>Reset IN/OUT</b> brings back the whole file.</li>
-<li><b>⏱ Live Timer &amp; Countdown</b> (<b>⏱ Timer</b> button in the status bar) – transparent overlay on Output A or B
-with <b>3 modes</b> (<b>System Clock</b> e.g. New Year <code>00:00:00</code> auto-appearing <i>N</i> seconds before,
-<b>Countdown</b> with Pause/<code>+30 s</code>, and <b>Stopwatch</b> <code>00:00 →</code>), <b>5 styles</b>
-(Modern, Broadcast/LED, Progress Ring, Analog, Stage Bar), <b>9-zone placement</b>, optional <b>freely draggable caption</b>
-on the 16:9 preview, <b>Final-10s Climax</b> (smooth dissolve to pure giant center digits with rhythmic pulse, progressive
-zoom and ZERO burst), optional <b>audio SFX</b> (3 tick + 3 ZERO sounds), optional <b>start-of-timer actions</b>
-(fade out and clear all active layers + automatic Cue/Group launch or <code>GO</code> when the timer starts),
-<b>automatic Cue/Group trigger at ZERO</b>,
-and a <b>15 s Quick Test</b> button (PANIC/Blackout stop the timer immediately).</li>
+<li><b>⏱ Live Timer &amp; Countdown</b> (<b>⏱ Timer</b> button in the status bar) – 5-step guided stage console with a transparent overlay on Output A or B,
+<b>3 modes</b> (<b>Exact Clock</b> e.g. New Year <code>00:00:00</code> auto-appearing <i>N</i> seconds before,
+<b>Countdown</b> with quick presets and Pause/<code>−10 s</code>/<code>+30 s</code>, and <b>Stopwatch</b> <code>00:00 →</code>), <b>5 styles</b>
+(Modern, Broadcast/LED, Progress Ring, Analog, Stage Bar), <b>9-zone placement</b>, optional <b>draggable title</b>
+on the 16:9 preview, <b>Final-10s Climax</b> (giant center digits with rhythmic pulse and ZERO burst),
+optional <b>Master PA stereo audio SFX</b> (3 tick + 3 ZERO sounds with <b>🔊 Preview</b>), optional <b>start &amp; ZERO automations</b>
+(fade-out active layers + automatic Cue/Group launch or <code>GO</code>), live <b>Sequence Summary</b>,
+persistence inside the <code>.blindcue</code> project, and a <b>15 s Full Rehearsal Test</b> (PANIC/Blackout/Fade All stop timer and SFX immediately).</li>
 <li><b>Text cues (captions)</b> – dialog with a draggable <code>16:9</code> preview, system fonts,
 explicit <b>−</b> / <b>+</b> pixel buttons, custom band colour/opacity, text outline, 4 quick presets,
 <b>slide / zoom</b> motion effects and a contextual <b>📝 Text</b> Inspector tab for real-time edits.</li>
@@ -340,8 +339,7 @@ The default cover is a board with the logo and a grid for lining up the projecto
 <li>The program <b>detects</b> the second screen and shows the picture there
 <b>full screen, without borders or cursor</b>. Your monitor stays for you.</li>
 <li>With only one monitor, the picture is shown in a small window
-<b>"Live Output [Simulated Monitor]"</b>. Click it and press <kbd>F11</kbd>
-to see it full screen; <kbd>F11</kbd> again goes back to the window.
+<b>"Live Output [Simulated Monitor]"</b>.
 If you close it by mistake, reopen it anytime via
 <b>View → Show Simulated Monitor</b> (<kbd>F6</kbd>) or the <b>🖥️ Show</b> button in the output panel;
 <b>📌 On Top</b> (<kbd>Shift+F6</kbd>) keeps it in front of BlindCue even when you click <b>GO</b>.</li>
@@ -454,7 +452,7 @@ round masks and cut-outs. Assign a cue to a surface in the Inspector
 <tr><td><kbd>F6</kbd> / <kbd>Shift+F6</kbd></td><td>reopen Simulated Monitor / keep it on top</td></tr>
 <tr><td><kbd>F7</kbd> / <kbd>Shift+F7</kbd></td><td>surface studio / alignment guides</td></tr>
 <tr><td><kbd>F8</kbd></td><td>remote control</td></tr>
-<tr><td><kbd>F11</kbd> (in the output window)</td><td>full-screen output window with a single monitor</td></tr>
+
 <tr><td><kbd>F1</kbd></td><td>this manual</td></tr>
 </table>
 

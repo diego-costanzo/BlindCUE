@@ -895,6 +895,43 @@ class CueInspectorPanel(QGroupBox):
         xf_row.addStretch()
         l4.addLayout(xf_row)
         lay.addWidget(self.card_crossfade)
+
+        # Card 5: Dissolvenze Opacità (indipendenti dai Fade Audio)
+        self.card_opacity_fades, l5 = self._make_card(
+            "5 · DISSOLVENZE OPACITÀ (FADE IN / OUT)",
+            "Applicate solo all'opacità visiva su Video e Immagini a durata (indipendenti dai Fade Audio).",
+        )
+        op_fade_grid = QGridLayout()
+        op_fade_grid.setHorizontalSpacing(6)
+        op_fade_grid.addWidget(self._make_field_label("Fade In:"), 0, 0)
+        self.spin_opacity_fade_in = SmartDoubleSpinBox()
+        self.spin_opacity_fade_in.setMinimumWidth(68)
+        self.spin_opacity_fade_in.setRange(0.0, 30.0)
+        self.spin_opacity_fade_in.setDecimals(1)
+        self.spin_opacity_fade_in.setSingleStep(0.2)
+        self.spin_opacity_fade_in.setSuffix(" s")
+        self.spin_opacity_fade_in.setAccessibleName("Dissolvenza Opacità in Entrata")
+        self.spin_opacity_fade_in.setAccessibleDescription(
+            "Durata in secondi della dissolvenza visiva in ingresso (solo opacità, indipendente dall'audio)."
+        )
+        op_fade_grid.addWidget(self.spin_opacity_fade_in, 0, 1)
+
+        op_fade_grid.addWidget(self._make_field_label("Fade Out:"), 0, 2)
+        self.spin_opacity_fade_out = SmartDoubleSpinBox()
+        self.spin_opacity_fade_out.setMinimumWidth(68)
+        self.spin_opacity_fade_out.setRange(0.0, 30.0)
+        self.spin_opacity_fade_out.setDecimals(1)
+        self.spin_opacity_fade_out.setSingleStep(0.2)
+        self.spin_opacity_fade_out.setSuffix(" s")
+        self.spin_opacity_fade_out.setAccessibleName("Dissolvenza Opacità in Uscita")
+        self.spin_opacity_fade_out.setAccessibleDescription(
+            "Durata in secondi della dissolvenza visiva in uscita (solo opacità, indipendente dall'audio)."
+        )
+        op_fade_grid.addWidget(self.spin_opacity_fade_out, 0, 3)
+        op_fade_grid.setColumnStretch(1, 1)
+        op_fade_grid.setColumnStretch(3, 1)
+        l5.addLayout(op_fade_grid)
+        lay.addWidget(self.card_opacity_fades)
         lay.addStretch()
 
         self.tab_visual = self._wrap_tab_scroll(page)
@@ -911,7 +948,7 @@ class CueInspectorPanel(QGroupBox):
         lay.setSpacing(6)
 
         self.lbl_audio_guide = QLabel(
-            "Suggerimento: Dissolvenze (Fade In/Out) attive anche sulle Immagini; inviluppi avanzati e Sezioni A/B/C nella Forma d'Onda."
+            "Suggerimento: Fade Audio e Fade Opacità sono indipendenti; inviluppi e Sezioni A/B/C sono nella Timeline."
         )
         self.lbl_audio_guide.setWordWrap(True)
         self.lbl_audio_guide.setMinimumWidth(0)
@@ -933,10 +970,10 @@ class CueInspectorPanel(QGroupBox):
         l1.addLayout(vol_row)
         lay.addWidget(c1)
 
-        # Card 2: Dissolvenze (Fade IN/OUT)
+        # Card 2: Dissolvenze Audio (Fade IN/OUT)
         c2, l2 = self._make_card(
-            "2 · DISSOLVENZE (FADE IN / OUT)",
-            "Applicate dolcemente all'ingresso e all'uscita su Audio, Video e Immagini a durata.",
+            "2 · DISSOLVENZE AUDIO (FADE IN / OUT)",
+            "Applicate dolcemente solo all'audio su Audio e Video (indipendenti dalle dissolvenze Opacità).",
         )
         fade_grid = QGridLayout()
         fade_grid.setHorizontalSpacing(6)
@@ -947,8 +984,8 @@ class CueInspectorPanel(QGroupBox):
         self.spin_fade_in.setDecimals(1)
         self.spin_fade_in.setSingleStep(0.2)
         self.spin_fade_in.setSuffix(" s")
-        self.spin_fade_in.setAccessibleName("Dissolvenza in Entrata Fade-In")
-        self.spin_fade_in.setAccessibleDescription("Durata in secondi della dissolvenza in ingresso da nero o silenzio.")
+        self.spin_fade_in.setAccessibleName("Dissolvenza Audio in Entrata Fade-In")
+        self.spin_fade_in.setAccessibleDescription("Durata in secondi della dissolvenza audio in ingresso dal silenzio.")
         fade_grid.addWidget(self.spin_fade_in, 0, 1)
 
         fade_grid.addWidget(self._make_field_label("Fade Out:"), 0, 2)
@@ -958,8 +995,8 @@ class CueInspectorPanel(QGroupBox):
         self.spin_fade_out.setDecimals(1)
         self.spin_fade_out.setSingleStep(0.2)
         self.spin_fade_out.setSuffix(" s")
-        self.spin_fade_out.setAccessibleName("Dissolvenza in Uscita Fade-Out")
-        self.spin_fade_out.setAccessibleDescription("Durata in secondi della dissolvenza in chiusura a nero o silenzio.")
+        self.spin_fade_out.setAccessibleName("Dissolvenza Audio in Uscita Fade-Out")
+        self.spin_fade_out.setAccessibleDescription("Durata in secondi della dissolvenza audio in chiusura al silenzio.")
         fade_grid.addWidget(self.spin_fade_out, 0, 3)
         fade_grid.setColumnStretch(1, 1)
         fade_grid.setColumnStretch(3, 1)
@@ -1639,6 +1676,8 @@ class CueInspectorPanel(QGroupBox):
             (self.spin_crop_b.valueChanged, "crop_b"),
             (self.spin_fade_in.valueChanged, "fade_in"),
             (self.spin_fade_out.valueChanged, "fade_out"),
+            (self.spin_opacity_fade_in.valueChanged, "opacity_fade_in"),
+            (self.spin_opacity_fade_out.valueChanged, "opacity_fade_out"),
             (self.spin_crossfade.valueChanged, "crossfade"),
             (self.spin_in.valueChanged, "in_point"),
             (self.spin_out.valueChanged, "out_point"),
@@ -2097,6 +2136,17 @@ class CueInspectorPanel(QGroupBox):
             self.spin_fade_out.setValue(max(0.0, _safe_float(fade_out, 0.0)))
             self.spin_fade_out.blockSignals(False)
 
+    def set_opacity_fades_silent(self, fade_in: float | None = None, fade_out: float | None = None) -> None:
+        """Update the opacity fade controls without emitting a change signal."""
+        if fade_in is not None:
+            self.spin_opacity_fade_in.blockSignals(True)
+            self.spin_opacity_fade_in.setValue(max(0.0, _safe_float(fade_in, 0.0)))
+            self.spin_opacity_fade_in.blockSignals(False)
+        if fade_out is not None:
+            self.spin_opacity_fade_out.blockSignals(True)
+            self.spin_opacity_fade_out.setValue(max(0.0, _safe_float(fade_out, 0.0)))
+            self.spin_opacity_fade_out.blockSignals(False)
+
     def set_available_surfaces(self, surfaces: list[Any]) -> None:
         """Populate the surface selection combo box with available virtual surfaces."""
         cur_id = self.combo_surface.currentData()
@@ -2223,7 +2273,9 @@ class CueInspectorPanel(QGroupBox):
             self.slider_opacity, self.btn_opacity_reset,
             self.btn_crop_pct, self.btn_crop_px,
             self.spin_crop_l, self.spin_crop_r, self.spin_crop_t, self.spin_crop_b,
-            self.btn_crop_reset, self.spin_fade_in, self.spin_fade_out, self.spin_crossfade,
+            self.btn_crop_reset, self.spin_fade_in, self.spin_fade_out,
+            self.card_opacity_fades, self.spin_opacity_fade_in, self.spin_opacity_fade_out,
+            self.spin_crossfade,
             self.spin_rotation, self.btn_rot_left, self.btn_rot_zero, self.btn_rot_right,
             self.btn_mask_edit, self.btn_mask_clear,
             self.combo_aspect, self.slider_volume, self.btn_volume_reset,
@@ -2269,8 +2321,6 @@ class CueInspectorPanel(QGroupBox):
             self.lbl_hold_hint.setText("Durata: scheda Azione")
             return
 
-        self.spin_fade_in.setEnabled(True)
-        self.spin_fade_out.setEnabled(True)
         self.spin_pre_delay.setEnabled(True)
         self.spin_post_delay.setEnabled(True)
 
@@ -2297,9 +2347,15 @@ class CueInspectorPanel(QGroupBox):
         is_visual = media_type in (MediaType.VIDEO, MediaType.IMAGE)
         is_timed = media_type in (MediaType.VIDEO, MediaType.AUDIO)
 
-        # Crossfade is a visual layer dissolve inside the Video/Photo tab.
+        # Crossfade and opacity fades are visual controls inside the Video/Photo tab.
         self.card_crossfade.setEnabled(is_visual)
         self.spin_crossfade.setEnabled(is_visual)
+        self.card_opacity_fades.setEnabled(is_visual)
+        self.spin_opacity_fade_in.setEnabled(is_visual)
+        self.spin_opacity_fade_out.setEnabled(is_visual)
+        # Audio fades apply only to timed media (Audio / Video).
+        self.spin_fade_in.setEnabled(is_timed)
+        self.spin_fade_out.setEnabled(is_timed)
 
         for w in visual_controls:
             w.setEnabled(is_visual)
@@ -2326,7 +2382,7 @@ class CueInspectorPanel(QGroupBox):
                 "background-color: #0c1f33; color: #7dd3fc; border: 1px solid #1e3a5f; border-radius: 5px; font-size: 11px; padding: 6px 10px;"
             )
             self.lbl_audio_guide.setText(
-                "Nota: Cue Immagine — Fade In/Out e inviluppo Opacità attivi. Volume, Tagli e Loop valgono per Audio/Video."
+                "Nota: Cue Immagine — usa i Fade e l'inviluppo Opacità (scheda Video · Foto o Timeline). I controlli audio valgono solo per Audio/Video."
             )
             self.lbl_audio_guide.setStyleSheet(
                 "background-color: #0c1f33; color: #7dd3fc; border: 1px solid #1e3a5f; border-radius: 5px; font-size: 11px; padding: 6px 10px;"
@@ -2354,7 +2410,7 @@ class CueInspectorPanel(QGroupBox):
                 "background-color: #0c1f33; color: #7dd3fc; border: 1px solid #1e3a5f; border-radius: 5px; font-size: 11px; padding: 6px 10px;"
             )
             self.lbl_audio_guide.setText(
-                "Regola Volume traccia video, Fade In/Out, punti IN/OUT e Loop con dissolvenza incrociata (o Sezioni nella Timeline)."
+                "Regola Volume, Fade Audio e Opacità (indipendenti), punti IN/OUT e Loop (o usa la Timeline sotto)."
             )
             self.lbl_audio_guide.setStyleSheet(
                 "background-color: #0c1f33; color: #7dd3fc; border: 1px solid #1e3a5f; border-radius: 5px; font-size: 11px; padding: 6px 10px;"
@@ -2394,6 +2450,8 @@ class CueInspectorPanel(QGroupBox):
 
         self.spin_fade_in.setValue(max(0.0, _safe_float(cue.fade_in, 0.0)))
         self.spin_fade_out.setValue(max(0.0, _safe_float(cue.fade_out, 0.0)))
+        self.spin_opacity_fade_in.setValue(max(0.0, _safe_float(getattr(cue, "opacity_fade_in", 0.0), 0.0)))
+        self.spin_opacity_fade_out.setValue(max(0.0, _safe_float(getattr(cue, "opacity_fade_out", 0.0), 0.0)))
         self.spin_crossfade.setValue(max(0.0, _safe_float(getattr(cue, "crossfade", 0.0), 0.0)))
         self.spin_hold_time.setValue(max(0.0, _safe_float(cue.hold_time, 0.0)))
         self.spin_pre_delay.setValue(max(0.0, _safe_float(getattr(cue, "pre_delay", 0.0), 0.0)))
@@ -2692,6 +2750,8 @@ class CueInspectorPanel(QGroupBox):
 
         cue.fade_in = self.spin_fade_in.value()
         cue.fade_out = self.spin_fade_out.value()
+        cue.opacity_fade_in = self.spin_opacity_fade_in.value()
+        cue.opacity_fade_out = self.spin_opacity_fade_out.value()
         cue.crossfade = self.spin_crossfade.value()
         cue.hold_time = self.spin_hold_time.value()
         cue.pre_delay = self.spin_pre_delay.value()
@@ -2813,6 +2873,10 @@ class CueInspectorPanel(QGroupBox):
                 cue.fade_in = self.spin_fade_in.value()
             elif field_key == "fade_out":
                 cue.fade_out = self.spin_fade_out.value()
+            elif field_key == "opacity_fade_in":
+                cue.opacity_fade_in = self.spin_opacity_fade_in.value()
+            elif field_key == "opacity_fade_out":
+                cue.opacity_fade_out = self.spin_opacity_fade_out.value()
             elif field_key == "crossfade":
                 cue.crossfade = self.spin_crossfade.value()
             elif field_key == "hold_time":

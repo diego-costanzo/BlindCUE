@@ -86,7 +86,7 @@ class TestCueSerialization:
             cue_id=1,
             name="Maschera",
             media_type=MediaType.IMAGE,
-            file_path="/tmp/none.png",
+            file_path="/nonexistent/none.png",
             rotation=270.0,
             mask_polygon=[[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]],
         )
@@ -101,7 +101,7 @@ class TestCueSerialization:
                 "cue_id": 2,
                 "name": "Vecchia",
                 "media_type": MediaType.IMAGE.value,
-                "file_path": "/tmp/none.png",
+                "file_path": "/nonexistent/none.png",
             }
         )
         assert restored.rotation == 0.0
@@ -113,7 +113,7 @@ class TestCueSerialization:
                 "cue_id": 3,
                 "name": "Rotta",
                 "media_type": MediaType.IMAGE.value,
-                "file_path": "/tmp/none.png",
+                "file_path": "/nonexistent/none.png",
                 "rotation": "storto",
                 "mask_polygon": [[0.1, 0.1], ["boh", 2]],
             }
@@ -369,7 +369,7 @@ class TestFeatheredMask:
         cue = Cue(
             name="feather",
             media_type=MediaType.IMAGE,
-            file_path="/tmp/f.png",
+            file_path="/nonexistent/f.png",
             mask_polygon=[[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]],
             mask_feather=0.012,
         )

@@ -223,7 +223,7 @@ def sanitize_action_spec(value: object) -> dict[str, Any]:
     if isinstance(raw_ids, (list, tuple)):
         for item in raw_ids:
             cid = _safe_int(item, -1)
-            if cid > 0 and cid not in cue_ids:
+            if 0 < cid <= _MAX_CUE_ID and cid not in cue_ids:
                 cue_ids.append(cid)
     items: list[str] = []
     raw_items = raw.get("items")
@@ -256,6 +256,8 @@ def sanitize_action_spec(value: object) -> dict[str, Any]:
 _VALID_FOLLOW_MODES = tuple(m.value for m in FollowMode)
 _VALID_GROUP_MODES = tuple(m.value for m in GroupMode)
 _VALID_OUTPUT_TARGETS = ("A", "B")
+# PySide6 Signal(int) and C++ Qt int roles are signed 32-bit integers.
+_MAX_CUE_ID = (1 << 31) - 1
 
 
 def normalize_output_target(value: object) -> str:
@@ -345,7 +347,7 @@ def _safe_int(
     if value is None or isinstance(value, bool):
         return default
     try:
-        num = int(value)  # type: ignore[arg-type, call-overload]
+        num: int = int(value)  # type: ignore[arg-type, call-overload]
     except (TypeError, ValueError, OverflowError):
         return default
     if min_val is not None:
@@ -443,8 +445,10 @@ class Cue:
         loop:        Whether to loop playback.
         in_point:    Start position in seconds.
         out_point:   End position in seconds (None = end of file).
-        fade_in:     Fade-in duration in seconds.
-        fade_out:    Fade-out duration in seconds.
+        fade_in:     Audio fade-in duration in seconds.
+        fade_out:    Audio fade-out duration in seconds.
+        opacity_fade_in:  Opacity/visual fade-in duration in seconds.
+        opacity_fade_out: Opacity/visual fade-out duration in seconds.
         crop:        Crop rectangle as percentages {x, y, w, h} in 0.0 – 1.0.
         rotation:    Clockwise rotation in degrees, (-180, 180]; 0 = upright.
         mask_polygon: Optional polygon mask for images, as normalised [[x, y], ...]
@@ -478,6 +482,8 @@ class Cue:
     out_point: float | None = None
     fade_in: float = 0.0
     fade_out: float = 0.0
+    opacity_fade_in: float = 0.0
+    opacity_fade_out: float = 0.0
     crop: dict[str, float] = field(default_factory=_default_crop)
     rotation: float = 0.0  # Degrees clockwise; applied to images and videos
     mask_polygon: list[list[float]] = field(default_factory=list)  # Images only
@@ -499,7 +505,8 @@ class Cue:
     parent_id: int | None = None  # None = root cue; int = belongs to parent Group cue
     group_mode: str = GroupMode.STEP.value  # SIMULTANEOUS, SEQUENCE, STEP, RANDOM, LOOP
     collapsed: bool = False  # UI collapse state for GROUP cues
-    fade_curve: str = "log"  # "log" (perceptual), "scurve" (cosine), "linear"
+    fade_curve: str = "log"  # "log" (perceptual), "scurve" (cosine), "linear" (audio)
+    opacity_fade_curve: str = "log"  # "log" (perceptual), "scurve" (cosine), "linear" (opacity/visual)
     volume_points: list[list[float]] = field(default_factory=list)   # [[time_sec, level 0..1], ...]
     opacity_points: list[list[float]] = field(default_factory=list)  # [[time_sec, opacity 0..1], ...]
     image_timeline_sec: float = 10.0  # Virtual timeline horizon (s) for infinite-hold images
@@ -639,6 +646,10 @@ class Cue:
             errors.append(f"fade_in must be >= 0 – got {self.fade_in}")
         if self.fade_out < 0.0:
             errors.append(f"fade_out must be >= 0 – got {self.fade_out}")
+        if self.opacity_fade_in < 0.0:
+            errors.append(f"opacity_fade_in must be >= 0 – got {self.opacity_fade_in}")
+        if self.opacity_fade_out < 0.0:
+            errors.append(f"opacity_fade_out must be >= 0 – got {self.opacity_fade_out}")
 
         for key in ("x", "y", "w", "h"):
             val = self.crop.get(key, 0.0)
@@ -658,6 +669,8 @@ class Cue:
 
         if self.fade_curve not in _VALID_FADE_CURVES:
             errors.append(f"fade_curve must be one of {_VALID_FADE_CURVES} – got {self.fade_curve}")
+        if self.opacity_fade_curve not in _VALID_FADE_CURVES:
+            errors.append(f"opacity_fade_curve must be one of {_VALID_FADE_CURVES} – got {self.opacity_fade_curve}")
 
         if self.image_timeline_sec <= 0.0:
             errors.append(f"image_timeline_sec must be > 0 – got {self.image_timeline_sec}")
@@ -685,6 +698,8 @@ class Cue:
             "out_point": self.out_point,
             "fade_in": self.fade_in,
             "fade_out": self.fade_out,
+            "opacity_fade_in": self.opacity_fade_in,
+            "opacity_fade_out": self.opacity_fade_out,
             "crop": dict(self.crop),
             "rotation": self.rotation,
             "mask_polygon": [list(pt) for pt in self.mask_polygon],
@@ -707,6 +722,7 @@ class Cue:
             "group_mode": self.group_mode,
             "collapsed": self.collapsed,
             "fade_curve": self.fade_curve,
+            "opacity_fade_curve": self.opacity_fade_curve,
             "volume_points": [[round(float(t), 4), round(float(v), 4)] for t, v in self.volume_points],
             "opacity_points": [[round(float(t), 4), round(float(v), 4)] for t, v in self.opacity_points],
             "image_timeline_sec": self.image_timeline_sec,
@@ -756,8 +772,10 @@ class Cue:
                     cleaned.append([round(t_val, 4), round(v_val, 4)])
             return cleaned
 
-        raw_cue_id = _safe_int(data.get("cue_id"), -1, min_val=1)
-        resolved_cue_id = raw_cue_id if raw_cue_id >= 1 else next(cls._id_counter)
+        raw_cue_id = _safe_int(data.get("cue_id"), -1)
+        resolved_cue_id = (
+            raw_cue_id if 1 <= raw_cue_id <= _MAX_CUE_ID else next(cls._id_counter)
+        )
 
         raw_orig = data.get("original_file_path")
         clean_orig = raw_orig if isinstance(raw_orig, str) and raw_orig.strip() else None
@@ -768,9 +786,43 @@ class Cue:
         raw_text_spec = data.get("text_spec")
         clean_text_spec = _strip_non_finite(raw_text_spec) if isinstance(raw_text_spec, dict) else {}
 
+        m_type = MediaType(data["media_type"])
+        raw_fi = _safe_float(data.get("fade_in", 0.0), 0.0, min_val=0.0)
+        raw_fo = _safe_float(data.get("fade_out", 0.0), 0.0, min_val=0.0)
+        raw_curve = (
+            data.get("fade_curve", "log")
+            if data.get("fade_curve", "log") in _VALID_FADE_CURVES
+            else "log"
+        )
+        legacy_opacity_fades = (
+            "opacity_fade_in" not in data and "opacity_fade_out" not in data
+        )
+        raw_op_curve = data.get("opacity_fade_curve")
+        valid_op_curve = raw_op_curve if isinstance(raw_op_curve, str) and raw_op_curve in _VALID_FADE_CURVES else None
+        if legacy_opacity_fades and m_type == MediaType.IMAGE:
+            # Pre-split projects stored visual fades of images/captions in fade_in/out.
+            resolved_fi = 0.0
+            resolved_fo = 0.0
+            resolved_op_fi = raw_fi
+            resolved_op_fo = raw_fo
+            resolved_op_curve = valid_op_curve if valid_op_curve is not None else raw_curve
+        elif legacy_opacity_fades and m_type == MediaType.VIDEO:
+            # Pre-split projects drove both audio and video opacity from fade_in/out.
+            resolved_fi = raw_fi
+            resolved_fo = raw_fo
+            resolved_op_fi = raw_fi
+            resolved_op_fo = raw_fo
+            resolved_op_curve = valid_op_curve if valid_op_curve is not None else raw_curve
+        else:
+            resolved_fi = raw_fi
+            resolved_fo = raw_fo
+            resolved_op_fi = _safe_float(data.get("opacity_fade_in", 0.0), 0.0, min_val=0.0)
+            resolved_op_fo = _safe_float(data.get("opacity_fade_out", 0.0), 0.0, min_val=0.0)
+            resolved_op_curve = valid_op_curve if valid_op_curve is not None else "log"
+
         cue = cls(
             name=str(data.get("name") or ""),
-            media_type=MediaType(data["media_type"]),
+            media_type=m_type,
             file_path=str(data.get("file_path") or ""),
             cue_id=resolved_cue_id,
             q_label=str(data.get("q_label", "") or ""),
@@ -781,8 +833,10 @@ class Cue:
             loop_fade=_safe_float(data.get("loop_fade", 0.0), 0.0, min_val=0.0, max_val=10.0),
             in_point=in_pt,
             out_point=out_pt,
-            fade_in=_safe_float(data.get("fade_in", 0.0), 0.0, min_val=0.0),
-            fade_out=_safe_float(data.get("fade_out", 0.0), 0.0, min_val=0.0),
+            fade_in=resolved_fi,
+            fade_out=resolved_fo,
+            opacity_fade_in=resolved_op_fi,
+            opacity_fade_out=resolved_op_fo,
             crop=data.get("crop", _default_crop()),
             rotation=normalize_rotation(data.get("rotation", 0.0)),
             mask_polygon=sanitize_mask_polygon(data.get("mask_polygon")),
@@ -808,7 +862,7 @@ class Cue:
             parent_id=(
                 _safe_int(data.get("parent_id"), -1)
                 if data.get("parent_id") is not None
-                and _safe_int(data.get("parent_id"), -1) >= 0
+                and 0 <= _safe_int(data.get("parent_id"), -1) <= _MAX_CUE_ID
                 else None
             ),
             group_mode=(
@@ -817,11 +871,8 @@ class Cue:
                 else GroupMode.STEP.value
             ),
             collapsed=bool(data.get("collapsed", False)),
-            fade_curve=(
-                data.get("fade_curve", "log")
-                if data.get("fade_curve", "log") in _VALID_FADE_CURVES
-                else "log"
-            ),
+            fade_curve=raw_curve,
+            opacity_fade_curve=resolved_op_curve,
             volume_points=_clean_env_points(data.get("volume_points")),
             opacity_points=_clean_env_points(data.get("opacity_points")),
             image_timeline_sec=_safe_float(data.get("image_timeline_sec", 10.0), 10.0, min_val=1.0),
@@ -844,9 +895,9 @@ class Cue:
                 dict(data["action_spec"]) if isinstance(data.get("action_spec"), dict) else {}
             ),
         )
-        # Safely advance class ID counter O(1) without CPU-bound loops
+        # Safely advance class ID counter O(1) without CPU-bound loops or int32 poisoning
         current_next = next(cls._id_counter)
-        if isinstance(cue.cue_id, int) and cue.cue_id >= current_next:
+        if isinstance(cue.cue_id, int) and current_next <= cue.cue_id < _MAX_CUE_ID:
             cls._id_counter = itertools.count(cue.cue_id + 1)
         if project_root is not None and cue.media_type.has_file:
             cue.resolve_media_path(project_root)

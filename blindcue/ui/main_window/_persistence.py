@@ -40,6 +40,34 @@ class _PersistenceMixin:
                 "[PROJECT] Modalità uscita '%s' non applicabile con gli schermi attuali", mode
             )
 
+    def _countdown_settings(self) -> dict[str, Any]:
+        """Return the persistable CountdownConfig dictionary, if wired."""
+        ctrl = getattr(self, "_countdown_ctrl", None)
+        if ctrl is None or not hasattr(ctrl, "config"):
+            return {}
+        try:
+            return ctrl.config().to_dict()
+        except Exception as exc:  # noqa: BLE001 - persistenza timer best-effort
+            logger.warning("[PROJECT] Cannot serialize countdown config: %s", exc)
+            return {}
+
+    def _apply_countdown_settings(self, settings: object) -> None:
+        """Restore the CountdownConfig from a project or autosave (always disarmed)."""
+        ctrl = getattr(self, "_countdown_ctrl", None)
+        if ctrl is None or not hasattr(ctrl, "set_config"):
+            return
+        try:
+            from engine.countdown_engine import CountdownConfig
+
+            raw = settings.get("countdown") if isinstance(settings, dict) else None
+            cfg = CountdownConfig.from_dict(raw if isinstance(raw, dict) else None)
+            ctrl.set_config(cfg)
+            dlg = getattr(self, "_countdown_dialog", None)
+            if dlg is not None and hasattr(dlg, "load_config"):
+                dlg.load_config(cfg)
+        except Exception as exc:  # noqa: BLE001 - ripristino timer non fatale
+            logger.warning("[PROJECT] Cannot restore countdown config: %s", exc)
+
     def _auto_save(self) -> None:
         go_timer = getattr(self, "_go_autosave_timer", None)
         if go_timer is not None and go_timer.isActive():
@@ -59,6 +87,9 @@ class _PersistenceMixin:
             output = self._output_settings()
             if output:
                 settings["output"] = output
+            countdown_cfg = self._countdown_settings()
+            if countdown_cfg:
+                settings["countdown"] = countdown_cfg
             payload = self._project_manager.build_autosave_payload(
                 self._cues,
                 current_index=self._current_index,
@@ -166,6 +197,7 @@ class _PersistenceMixin:
                 self._output_b.set_surfaces(self._surfaces)
             self._inspector.set_available_surfaces(self._surfaces)
             self._apply_output_settings(rec_settings)
+            self._apply_countdown_settings(rec_settings)
 
             self._refresh_cue_list(keep_selection=False)
             if 0 <= self._current_index < len(self._cues):
@@ -239,6 +271,7 @@ class _PersistenceMixin:
         if self._output_b is not None:
             self._output_b.set_surfaces(self._surfaces)
         self._inspector.set_available_surfaces(self._surfaces)
+        self._apply_countdown_settings({})
         self._on_reset_layer0()
         self._refresh_cue_list()
         self._reset_idle_preview_ui()
@@ -425,6 +458,7 @@ class _PersistenceMixin:
                 self._output_b.set_surfaces(self._surfaces)
             self._inspector.set_available_surfaces(self._surfaces)
             self._apply_output_settings(settings)
+            self._apply_countdown_settings(settings)
 
             self._refresh_cue_list(keep_selection=False)
             if 0 <= self._current_index < len(self._cues):
@@ -505,6 +539,9 @@ class _PersistenceMixin:
         output = self._output_settings()
         if output:
             settings["output"] = output
+        countdown_cfg = self._countdown_settings()
+        if countdown_cfg:
+            settings["countdown"] = countdown_cfg
         problems: list[str] = []
         copied = 0
         use_bundled = self._project_bundled if bundled is None else bool(bundled)

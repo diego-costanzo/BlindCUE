@@ -2124,4 +2124,142 @@ T: dict[str, str] = {
         '🔒\nLAYER\nLOCK\n(1.2s)',
     '🔓\nLAYER\nATTIVI\n(Click)':
         '🔓\nLAYERS\nLIVE\n(Click)',
+    '5 · DISSOLVENZE OPACITÀ (FADE IN / OUT)':
+        '5 · OPACITY FADES (FADE IN / OUT)',
+    "Applicate solo all'opacità visiva su Video e Immagini a durata (indipendenti dai Fade Audio).":
+        'Applied only to visual opacity on Videos and timed Images (independent of Audio Fades).',
+    'Dissolvenza Opacità in Entrata':
+        'Opacity Fade-In',
+    "Durata in secondi della dissolvenza visiva in ingresso (solo opacità, indipendente dall'audio).":
+        'Duration in seconds of the visual fade-in (opacity only, independent of audio).',
+    'Dissolvenza Opacità in Uscita':
+        'Opacity Fade-Out',
+    "Durata in secondi della dissolvenza visiva in uscita (solo opacità, indipendente dall'audio).":
+        'Duration in seconds of the visual fade-out (opacity only, independent of audio).',
+    'Suggerimento: Fade Audio e Fade Opacità sono indipendenti; inviluppi e Sezioni A/B/C sono nella Timeline.':
+        'Tip: Audio Fades and Opacity Fades are independent; envelopes and A/B/C Sections are on the Timeline.',
+    '2 · DISSOLVENZE AUDIO (FADE IN / OUT)':
+        '2 · AUDIO FADES (FADE IN / OUT)',
+    "Applicate dolcemente solo all'audio su Audio e Video (indipendenti dalle dissolvenze Opacità).":
+        'Smoothly applied only to audio on Audio and Video cues (independent of Opacity fades).',
+    'Dissolvenza Audio in Entrata Fade-In':
+        'Audio Fade-In',
+    'Durata in secondi della dissolvenza audio in ingresso dal silenzio.':
+        'Duration in seconds of the audio fade-in from silence.',
+    'Dissolvenza Audio in Uscita Fade-Out':
+        'Audio Fade-Out',
+    'Durata in secondi della dissolvenza audio in chiusura al silenzio.':
+        'Duration in seconds of the audio fade-out to silence.',
+    "Nota: Cue Immagine — usa i Fade e l'inviluppo Opacità (scheda Video · Foto o Timeline). I controlli audio valgono solo per Audio/Video.":
+        'Note: Image Cue — use Opacity Fades and Envelope (Video · Photo tab or Timeline). Audio controls apply only to Audio/Video.',
+    'Regola Volume, Fade Audio e Opacità (indipendenti), punti IN/OUT e Loop (o usa la Timeline sotto).':
+        'Adjust Volume, Audio and Opacity Fades (independent), IN/OUT points and Loop (or use the Timeline below).',
+    'Audio IN:':
+        'Audio IN:',
+    'Audio OUT:':
+        'Audio OUT:',
+    'Opacità IN:':
+        'Opacity IN:',
+    'Opacità OUT:':
+        'Opacity OUT:',
+    "Modifica Fade IN/OUT, curva e punti Volume sulla forma d'onda":
+        'Edit Volume Fade IN/OUT, curve and points on the waveform',
+    'Modifica Fade IN/OUT, curva e punti Opacità lungo il video sulla stessa timeline':
+        'Edit Opacity Fade IN/OUT, curve and points along the video on the same timeline',
+    'Curva Fade IN / OUT (Opacità)':
+        'Fade IN / OUT Curve (Opacity)',
+    'Curva Fade IN / OUT (Audio)':
+        'Fade IN / OUT Curve (Audio)',
+    'Forma della rampa Fade IN / OUT Opacità':
+        'Shape of the Opacity Fade IN / OUT ramp',
+    'Forma della rampa Fade IN / OUT Audio (Logaritmica consigliata)':
+        'Shape of the Audio Fade IN / OUT ramp (Logarithmic recommended)',
+    '⏱ Regia Timer, Conto alla Rovescia & Cronometro Live — BlindCUE':
+        '⏱ Live Timer, Countdown & Stopwatch Console — BlindCUE',
+    'QUANDO E COME CONTA':
+        'WHEN & HOW IT COUNTS',
+    'DOVE APPARE IN SCENA':
+        'WHERE IT APPEARS ON STAGE',
+    'COME APPARE (GRAFICA & CLIMAX)':
+        'HOW IT LOOKS (STYLE & CLIMAX)',
+    "ALL'ENTRATA IN SCENA (AVVIO TIMER — OPZIONALE)":
+        'ON STAGE ENTRY (TIMER START — OPTIONAL)',
+    'ULTIMI 10 SECONDI & SCATTO ALLO ZERO (00:00)':
+        'FINAL 10 SECONDS & ZERO TRIGGER (00:00)',
+    'RIEPILOGO SEQUENZA PROGRAMMATA':
+        'PROGRAMMED SEQUENCE SUMMARY',
+    'GUIDA RAPIDA OPERATORE':
+        'OPERATOR QUICK GUIDE',
+    '🕒 Ora Esatta (Orologio)':
+        '🕒 Exact Time (Clock)',
+    '⏳ Conto alla Rovescia':
+        '⏳ Countdown',
+    '⏱ Cronometro (00:00 →)':
+        '⏱ Stopwatch (00:00 →)',
+    'Ora dello ZERO:':
+        'ZERO target time:',
+    'Appare in scena:':
+        'Appears on stage:',
+    'Preset:':
+        'Presets:',
+    'Stile grafico:':
+        'Visual style:',
+    'Dimensione:':
+        'Scale:',
+    'Fondino scuro':
+        'Dark backdrop',
+    'Numeri:':
+        'Digits:',
+    'Accento:':
+        'Accent:',
+    'Titolo fisso:':
+        'Fixed title:',
+    '↺ Centra':
+        '↺ Center',
+    "Dissolvi e svuota tutti i layer attivi all'avvio del timer":
+        'Fade out and clear all active layers when timer starts',
+    "Azione all'avvio:":
+        'On-start action:',
+    'Nessuna azione (mostra solo il timer)':
+        'No action (show timer only)',
+    'Azione a 00:00:':
+        'Action at 00:00:',
+    'Nessuna azione (chiudi solo il timer)':
+        'No action (close timer only)',
+    'Cue allo ZERO:':
+        'Cue at ZERO:',
+    'Scritta a 00:00:':
+        'Message at 00:00:',
+    '🔊 Prova':
+        '🔊 Preview',
+    '👁 ANTEPRIMA LIVE (16:9 TRASPARENTE)':
+        '👁 LIVE PREVIEW (16:9 TRANSPARENT)',
+    '✨ −8 s (Climax)':
+        '✨ −8 s (Climax)',
+    '🎉 00:00':
+        '🎉 00:00',
+    '▶ Riprendi':
+        '▶ Resume',
+    '−10 s':
+        '−10 s',
+    '🔄 RIAVVIA / RI-ARMA DALL\'INIZIO':
+        '🔄 RESTART / RE-ARM FROM START',
+    '▶ AVVIA CRONOMETRO DA 00:00':
+        '▶ START STOPWATCH FROM 00:00',
+    '🧪 Prova Completa 15 s (collauda Avvio → Climax 10 s → Audio → ZERO)':
+        '🧪 15 s Full Test (rehearse Start → 10 s Climax → Audio → ZERO)',
+    '🔒 Modalità, tempo e uscita bloccati in onda (premi Ferma per cambiarli)':
+        '🔒 Mode, time and output locked while active (press Stop to change)',
+    'Nessun suono (Silenzioso)':
+        'No sound (Silent)',
+    'Ticchettio Orologio (Legno nitido)':
+        'Clock Tick (Crisp Wood)',
+    'Beep Regia / Broadcast (1 kHz)':
+        'Broadcast / Studio Beep (1 kHz)',
+    'Battito Cardiaco (Doppio colpo)':
+        'Heartbeat (Double Pulse)',
+    'Gong Teatrale Profondo':
+        'Deep Theatre Gong',
+    'Segnale Fine Tempo (Doppio tono)':
+        'Time-Up Buzzer (Dual Tone)',
 }

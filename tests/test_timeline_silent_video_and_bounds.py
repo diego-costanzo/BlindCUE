@@ -551,11 +551,12 @@ def test_test_player_configure_and_hot_update_respect_apply_envelope(qapp):
         tp._opacity_cb = seen_opacity.append
         tp.is_idle = lambda: False
 
-        # When apply_envelope=False, fade_in=2.0 must NOT hide the preview frame at opacity 0.0
+        # When apply_envelope=False, opacity_fade_in=2.0 must NOT hide the preview frame at opacity 0.0
         tp.configure_automation(
             base_volume=1.0,
             base_opacity=0.9,
             fade_in=2.0,
+            opacity_fade_in=2.0,
             is_video=True,
             apply_envelope=False,
         )
@@ -563,12 +564,19 @@ def test_test_player_configure_and_hot_update_respect_apply_envelope(qapp):
 
         # hot_update_automation with apply_envelope=False also keeps base_opacity
         seen_opacity.clear()
-        tp.hot_update_automation(base_opacity=0.75, fade_in=3.0, apply_envelope=False)
+        tp.hot_update_automation(base_opacity=0.75, opacity_fade_in=3.0, apply_envelope=False)
         assert seen_opacity == [pytest.approx(0.75)]
 
-        # Default apply_envelope=True continues to evaluate fade_in -> 0.0 at t=0
+        # Audio-only fade_in must NOT alter video opacity even when apply_envelope=True
         seen_opacity.clear()
-        tp.hot_update_automation(fade_in=3.0)
+        tp.hot_update_automation(fade_in=3.0, opacity_fade_in=0.0)
+        assert seen_opacity == []
+        assert tp._last_emitted_opacity == pytest.approx(0.75)
+        assert tp._evaluate_audio_gain(0.0) == pytest.approx(0.0)
+
+        # Default apply_envelope=True evaluates opacity_fade_in -> 0.0 at t=0
+        seen_opacity.clear()
+        tp.hot_update_automation(opacity_fade_in=3.0)
         assert seen_opacity == [pytest.approx(0.0)]
     finally:
         tp.shutdown()

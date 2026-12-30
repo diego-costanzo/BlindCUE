@@ -1,9 +1,14 @@
-"""Synthesized low-latency WAV sound effects for the Live Countdown.
+"""Synthesized low-latency stereo WAV sound effects for the Live Countdown.
 
-Generates crisp 44.1 kHz 16-bit PCM WAV files in the local app cache on first
-use (zero external audio assets, zero network calls) with deterministic cache
-keys, atomic disk writes, and silent in-memory fallback if the cache folder is
-read-only, playing them via ``QSoundEffect``.
+Generates crisp 44.1 kHz 16-bit stereo PCM WAV files in the local app cache on
+first use (zero external audio assets, zero network calls) with deterministic
+cache keys, atomic disk writes, and silent in-memory ``QBuffer`` fallback if
+the cache folder is read-only.
+
+Uses ``QMediaPlayer`` + ``QAudioOutput`` (same Master Sala pipeline as
+``LivePlayer``, ``media.role = "music"``) instead of ``QSoundEffect`` so Linux
+PipeWire/PulseAudio never mutes countdown cues when desktop "System/Event
+Sounds" (``media.role = "event"``) are muted.
 """
 
 from __future__ import annotations
@@ -24,28 +29,28 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, QStandardPaths, QUrl
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QStandardPaths, QUrl
 
 logger = logging.getLogger(__name__)
 
-_WAV_FORMAT_VERSION = 1
-_WAV_CHANNELS = 1
+_WAV_FORMAT_VERSION = 2
+_WAV_CHANNELS = 2
 _WAV_SAMPWIDTH = 2
 _WAV_HEADER_BYTES = 44
 _SAMPLE_RATE = 44100
 
 TICK_SOUNDS: tuple[tuple[str, str], ...] = (
-    ("none", "Nessuno (Silenzioso)"),
-    ("tick_wood", "Ticchettio Orologio (Legno)"),
-    ("beep_studio", "Beep Regia / Broadcast"),
-    ("heartbeat", "Battito Cardiaco (Sub)"),
+    ("none", "Nessun suono (Silenzioso)"),
+    ("tick_wood", "Ticchettio Orologio (Legno nitido)"),
+    ("beep_studio", "Beep Regia / Broadcast (1 kHz)"),
+    ("heartbeat", "Battito Cardiaco (Doppio colpo)"),
 )
 
 ZERO_SOUNDS: tuple[tuple[str, str], ...] = (
-    ("none", "Nessuno (Silenzioso)"),
+    ("none", "Nessun suono (Silenzioso)"),
     ("chime_festive", "Campana / Accordo Festoso"),
-    ("gong_theater", "Gong Teatrale"),
-    ("buzzer_quiz", "Segnale Fine Tempo (Quiz)"),
+    ("gong_theater", "Gong Teatrale Profondo"),
+    ("buzzer_quiz", "Segnale Fine Tempo (Doppio tono)"),
 )
 
 ALL_SFX_KINDS: tuple[str, ...] = tuple(
@@ -54,54 +59,59 @@ ALL_SFX_KINDS: tuple[str, ...] = tuple(
 
 _SFX_PARAMS: dict[str, dict[str, Any]] = {
     "tick_wood": {
-        "dur": 0.08,
-        "freq": 1250.0,
-        "decay": 55.0,
-        "gain": 0.85,
-    },
-    "beep_studio": {
-        "dur": 0.11,
-        "freq": 1000.0,
-        "attack": 0.008,
-        "release": 0.02,
-        "gain": 0.65,
-    },
-    "heartbeat": {
-        "dur": 0.22,
-        "f_base": 55.0,
-        "f_sweep": 90.0,
-        "f_decay": 28.0,
-        "env_decay": 16.0,
+        "dur": 0.10,
+        "freqs": (740.0, 1380.0, 2480.0),
+        "weights": (0.32, 0.52, 0.24),
+        "attack": 0.0025,
+        "decay": 42.0,
         "gain": 0.90,
     },
-    "chime_festive": {
-        "dur": 1.6,
-        "freqs": (523.25, 659.25, 783.99, 1046.50),  # C5 major bright chord
-        "attack": 0.015,
-        "decay": 2.2,
-        "gain": 0.85,
-    },
-    "gong_theater": {
-        "dur": 2.0,
-        "partials": (
-            (110.0, 0.50),
-            (164.8, 0.30),
-            (220.0, 0.25),
-            (277.2, 0.18),
-            (349.2, 0.12),
-        ),
-        "attack": 0.03,
-        "decay": 1.5,
+    "beep_studio": {
+        "dur": 0.13,
+        "freq": 1000.0,
+        "overtone_weight": 0.16,
+        "attack": 0.007,
+        "release": 0.025,
         "gain": 0.75,
     },
+    "heartbeat": {
+        "dur": 0.34,
+        "pulses": (
+            (0.00, 0.14, 62.0, 95.0, 1.00),
+            (0.16, 0.32, 54.0, 78.0, 0.74),
+        ),
+        "f_decay": 24.0,
+        "env_decay": 18.0,
+        "gain": 0.92,
+    },
+    "chime_festive": {
+        "dur": 1.65,
+        "freqs": (523.25, 659.25, 783.99, 1046.50),  # C5 major bright chord
+        "attack": 0.012,
+        "decay": 2.1,
+        "gain": 0.88,
+    },
+    "gong_theater": {
+        "dur": 2.10,
+        "partials": (
+            (110.0, 0.46),
+            (164.8, 0.30),
+            (220.0, 0.26),
+            (277.2, 0.18),
+            (349.2, 0.14),
+        ),
+        "attack": 0.025,
+        "decay": 1.45,
+        "gain": 0.82,
+    },
     "buzzer_quiz": {
-        "dur": 0.55,
+        "dur": 0.58,
         "freqs": (660.0, 880.0),
-        "weights": (0.5, 0.5),
-        "gap": (0.20, 0.28),
-        "attack": 0.01,
-        "release": 0.03,
-        "gain": 0.65,
+        "weights": (0.52, 0.48),
+        "gap": (0.21, 0.29),
+        "attack": 0.010,
+        "release": 0.030,
+        "gain": 0.72,
     },
 }
 
@@ -138,10 +148,13 @@ def sfx_cache_key(kind: str, *, sample_rate: int = _SAMPLE_RATE) -> str:
 
 
 def _encode_wav_bytes(samples: Sequence[float], *, sample_rate: int = _SAMPLE_RATE) -> bytes:
-    pcm = array.array(
-        "h",
-        (int((1.0 if s > 1.0 else (max(s, -1.0))) * 32767) for s in samples),
-    )
+    """Encode mono float samples [-1, 1] into a stereo (2ch) 16-bit PCM WAV."""
+    pcm = array.array("h")
+    for s in samples:
+        clamped = int((1.0 if s > 1.0 else max(s, -1.0)) * 32767)
+        pcm.append(clamped)
+        if _WAV_CHANNELS == 2:
+            pcm.append(clamped)
     if sys.byteorder != "little":
         pcm.byteswap()
     buf = io.BytesIO()
@@ -185,15 +198,25 @@ def _synth_samples(kind: str, *, sample_rate: int = _SAMPLE_RATE) -> list[float]
     if kind == "tick_wood":
         dur = float(params["dur"])
         n = int(n_sr * dur)
-        w = tau * float(params["freq"])
+        f0, f1, f2 = (tau * float(f) for f in params["freqs"])
+        a0, a1, a2 = (float(w) for w in params["weights"])
+        attack = float(params["attack"])
         decay = float(params["decay"])
         gain = float(params["gain"])
-        return [sin(w * (i / n_sr)) * exp(-decay * (i / n_sr)) * gain for i in range(n)]
+        out = [0.0] * n
+        for i in range(n):
+            t = i / n_sr
+            att = 1.0 if t >= attack else (t / attack)
+            env = att * exp(-decay * t)
+            body = a0 * sin(f0 * t) + a1 * sin(f1 * t) + a2 * sin(f2 * t) * exp(-25.0 * t)
+            out[i] = body * env * gain
+        return out
 
     if kind == "beep_studio":
         dur = float(params["dur"])
         n = int(n_sr * dur)
         w = tau * float(params["freq"])
+        ov = float(params["overtone_weight"])
         attack = float(params["attack"])
         release = float(params["release"])
         gain = float(params["gain"])
@@ -201,22 +224,30 @@ def _synth_samples(kind: str, *, sample_rate: int = _SAMPLE_RATE) -> list[float]
         for i in range(n):
             t = i / n_sr
             env = min(1.0, t / attack) * min(1.0, max(0.0, (dur - t) / release))
-            out[i] = sin(w * t) * env * gain
+            out[i] = (sin(w * t) + ov * sin(2.0 * w * t)) / (1.0 + ov) * env * gain
         return out
 
     if kind == "heartbeat":
         dur = float(params["dur"])
         n = int(n_sr * dur)
-        f_base = float(params["f_base"])
-        f_sweep = float(params["f_sweep"])
         f_decay = float(params["f_decay"])
         env_decay = float(params["env_decay"])
         gain = float(params["gain"])
         out = [0.0] * n
-        for i in range(n):
-            t = i / n_sr
-            freq = f_base + f_sweep * exp(-f_decay * t)
-            out[i] = sin(tau * freq * t) * exp(-env_decay * t) * gain
+        for t0, t1, f_base, f_sweep, amp in params["pulses"]:
+            i0 = max(0, int(float(t0) * n_sr))
+            i1 = min(n, int(float(t1) * n_sr))
+            for i in range(i0, i1):
+                dt = (i - i0) / n_sr
+                att = min(1.0, dt / 0.006)
+                freq = float(f_base) + float(f_sweep) * exp(-f_decay * dt)
+                # Fundamental + 2nd/3rd warm harmonics so laptop & monitor speakers reproduce it too
+                tone = (
+                    0.58 * sin(tau * freq * dt)
+                    + 0.30 * sin(tau * (freq * 2.0) * dt)
+                    + 0.12 * sin(tau * (freq * 3.0) * dt)
+                )
+                out[i] += tone * att * exp(-env_decay * dt) * float(amp) * gain
         return out
 
     if kind == "chime_festive":
@@ -240,6 +271,7 @@ def _synth_samples(kind: str, *, sample_rate: int = _SAMPLE_RATE) -> list[float]
         dur = float(params["dur"])
         n = int(n_sr * dur)
         partials = tuple((tau * float(f), float(amp)) for f, amp in params["partials"])
+        norm = 1.0 / max(1.0, sum(amp for _, amp in partials))
         attack = float(params["attack"])
         decay = float(params["decay"])
         gain = float(params["gain"])
@@ -254,7 +286,7 @@ def _synth_samples(kind: str, *, sample_rate: int = _SAMPLE_RATE) -> list[float]
                 + a2 * sin(w2 * t)
                 + a3 * sin(w3 * t)
                 + a4 * sin(w4 * t)
-            )
+            ) * norm
             out[i] = val * env * gain
         return out
 
@@ -275,7 +307,9 @@ def _synth_samples(kind: str, *, sample_rate: int = _SAMPLE_RATE) -> list[float]
             t = i / n_sr
             if g0 <= t < g1:
                 continue
-            env = min(1.0, t / attack) * min(1.0, max(0.0, (dur - t) / release))
+            local_t = t if t < g0 else (t - g1)
+            local_rem = (g0 - t) if t < g0 else (dur - t)
+            env = min(1.0, local_t / attack) * min(1.0, max(0.0, local_rem / release))
             out[i] = (a0 * sin(w0 * t) + a1 * sin(w1 * t)) * env * gain
         return out
 
@@ -312,7 +346,7 @@ def ensure_sfx_wav(kind: str) -> Path | None:
 
     Returns ``None`` for ``"none"``/unknown kinds or when the cache folder is
     unwritable (in which case ``CountdownAudioPlayer`` falls back silently to
-    in-memory WAV synthesis).
+    in-memory WAV playback via ``QBuffer``).
     """
     if not kind or kind == "none":
         return None
@@ -346,8 +380,95 @@ def ensure_sfx_wav(kind: str) -> Path | None:
     return None
 
 
+class _SfxVoice(QObject):
+    """Preloaded ``QMediaPlayer`` + ``QAudioOutput`` voice immune to OS Event-Sound mute."""
+
+    def __init__(
+        self,
+        parent: QObject | None,
+        *,
+        source_url: QUrl,
+        audio_device: Any | None = None,
+        mem_wav_bytes: bytes | None = None,
+        kind: str = "sfx",
+    ) -> None:
+        super().__init__(parent)
+        from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+
+        self._source_url = source_url
+        self._qbyte_data: QByteArray | None = None
+        self._qbuffer: QBuffer | None = None
+        self._audio = QAudioOutput(self)
+        if audio_device is not None:
+            is_null = getattr(audio_device, "isNull", None)
+            if not (callable(is_null) and is_null()):
+                self._audio.setDevice(audio_device)
+        self._audio.setMuted(False)
+        self._audio.setVolume(0.8)
+
+        self._player = QMediaPlayer(self)
+        self._player.setAudioOutput(self._audio)
+        if mem_wav_bytes is not None:
+            self._qbyte_data = QByteArray(mem_wav_bytes)
+            self._qbuffer = QBuffer(self._qbyte_data, self)
+            self._qbuffer.open(QIODevice.OpenModeFlag.ReadOnly)
+            self._player.setSourceDevice(self._qbuffer, QUrl(f"file:///{kind}.wav"))
+        else:
+            self._player.setSource(source_url)
+
+    def source(self) -> QUrl:
+        return self._source_url
+
+    def audioDevice(self) -> Any:
+        return self._audio.device()
+
+    def setAudioDevice(self, device: Any) -> None:
+        self._audio.setDevice(device)
+        self._audio.setMuted(False)
+
+    def volume(self) -> float:
+        return float(self._audio.volume())
+
+    def setVolume(self, vol: float) -> None:
+        self._audio.setMuted(False)
+        self._audio.setVolume(max(0.0, min(1.0, float(vol))))
+
+    def status(self) -> Any:
+        from PySide6.QtMultimedia import QMediaPlayer, QSoundEffect
+
+        if self._player.error() != QMediaPlayer.Error.NoError:
+            return QSoundEffect.Status.Error
+        return QSoundEffect.Status.Ready
+
+    def isPlaying(self) -> bool:
+        from PySide6.QtMultimedia import QMediaPlayer
+
+        return self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+
+    def play(self) -> None:
+        self._audio.setMuted(False)
+        self._player.setPosition(0)
+        self._player.play()
+
+    def stop(self) -> None:
+        self._player.stop()
+
+    def release(self) -> None:
+        with contextlib.suppress(Exception):
+            self._player.stop()
+        with contextlib.suppress(Exception):
+            self._player.setSource(QUrl())
+        if self._qbuffer is not None:
+            with contextlib.suppress(Exception):
+                self._qbuffer.close()
+        with contextlib.suppress(Exception):
+            self._player.setAudioOutput(None)  # type: ignore[arg-type]
+        self.setParent(None)
+        self.deleteLater()
+
+
 class CountdownAudioPlayer(QObject):
-    """Lightweight cached ``QSoundEffect`` player for countdown ticks & zero chimes."""
+    """Cached Master-Sala SFX player for countdown ticks & zero chimes."""
 
     def __init__(
         self,
@@ -357,8 +478,13 @@ class CountdownAudioPlayer(QObject):
         preload: bool = True,
     ) -> None:
         super().__init__(parent)
-        self._effects: dict[str, Any] = {}
+        self._effects: dict[str, _SfxVoice] = {}
         self._audio_device: Any | None = audio_device
+        if not self._is_valid_device(self._audio_device):
+            with contextlib.suppress(Exception):
+                from PySide6.QtMultimedia import QMediaDevices
+
+                self._audio_device = QMediaDevices.defaultAudioOutput()
         if preload:
             self.preload()
 
@@ -388,31 +514,34 @@ class CountdownAudioPlayer(QObject):
         except Exception:
             logger.debug("[COUNTDOWN_SFX] Could not update audio device", exc_info=True)
 
-    def _ensure_effect(self, kind: str) -> Any | None:
+    def _ensure_effect(self, kind: str) -> _SfxVoice | None:
         if not kind or kind == "none" or kind not in _SFX_PARAMS:
             return None
         eff = self._effects.get(kind)
         if eff is not None:
             return eff
         wav_path = ensure_sfx_wav(kind)
+        mem_bytes: bytes | None = None
         if wav_path is not None:
             source_url = QUrl.fromLocalFile(str(wav_path))
         else:
-            wav_bytes = _get_or_synth_mem_wav(kind)
-            if not wav_bytes:
+            mem_bytes = _get_or_synth_mem_wav(kind)
+            if not mem_bytes:
                 return None
-            source_url = _wav_bytes_to_data_url(wav_bytes)
-        from PySide6.QtMultimedia import QSoundEffect
+            source_url = _wav_bytes_to_data_url(mem_bytes)
 
-        eff = QSoundEffect(self)
-        if self._is_valid_device(self._audio_device):
-            eff.setAudioDevice(self._audio_device)
-        eff.setSource(source_url)
+        eff = _SfxVoice(
+            self,
+            source_url=source_url,
+            audio_device=self._audio_device if self._is_valid_device(self._audio_device) else None,
+            mem_wav_bytes=mem_bytes,
+            kind=kind,
+        )
         self._effects[kind] = eff
         return eff
 
     def preload(self, kinds: Sequence[str] | None = None) -> None:
-        """Pre-synthesize WAV files and initialize ``QSoundEffect`` buffers ahead of first play."""
+        """Pre-synthesize WAV files and initialize playback voices ahead of first play."""
         targets = kinds if kinds is not None else ALL_SFX_KINDS
         for kind in targets:
             if not kind or kind == "none":
@@ -423,25 +552,25 @@ class CountdownAudioPlayer(QObject):
                 logger.debug("[COUNTDOWN_SFX] Could not preload %s", kind, exc_info=True)
 
     def is_preloaded(self, kind: str) -> bool:
-        """Return True when *kind* already has a pre-initialized ``QSoundEffect``."""
+        """Return True when *kind* already has a pre-initialized voice."""
         return kind in self._effects
 
+    def stop_all(self) -> None:
+        """Immediately stop any currently playing tick or zero chime."""
+        for eff in self._effects.values():
+            with contextlib.suppress(Exception):
+                eff.stop()
+
     def shutdown(self) -> None:
-        """Stop and release all ``QSoundEffect`` instances cleanly."""
+        """Stop and release all playback voices cleanly."""
         effects = list(self._effects.values())
         self._effects.clear()
         for eff in effects:
             with contextlib.suppress(Exception):
-                eff.stop()
-            with contextlib.suppress(Exception):
-                eff.setSource(QUrl())
-            with contextlib.suppress(Exception):
-                eff.setParent(None)
-            with contextlib.suppress(Exception):
-                eff.deleteLater()
+                eff.release()
 
     def play(self, kind: str, volume_pct: int = 80) -> None:
-        if not kind or kind == "none":
+        if not kind or kind == "none" or volume_pct <= 0:
             return
         try:
             eff = self._ensure_effect(kind)

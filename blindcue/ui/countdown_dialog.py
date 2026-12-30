@@ -1,8 +1,8 @@
 """Live Countdown controller and non-modal director dialog.
 
 Keeps countdown state completely isolated from media players and cue lists:
-renders transparent 1920×1080 frames in memory and triggers a single-shot
-action (fire a chosen cue/group or GO next) at exact ``00:00:00``.
+renders transparent 1920×1080 frames in memory and triggers deterministic
+start and ``00:00:00`` actions (fire a chosen cue/group or GO next).
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ import logging
 import math
 import time
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from engine.countdown_engine import (
@@ -25,7 +25,7 @@ from engine.countdown_engine import (
     resolve_next_clock_target,
 )
 from engine.countdown_sfx import TICK_SOUNDS, ZERO_SOUNDS
-from PySide6.QtCore import QObject, QRectF, Qt, QTime, QTimer, Signal
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTime, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -43,6 +43,8 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSpinBox,
+    QStyle,
+    QStyleOptionButton,
     QTimeEdit,
     QVBoxLayout,
     QWidget,
@@ -67,6 +69,7 @@ class CountdownController(QObject):
     # (sound_kind, volume_pct)
     tick_sound_requested = Signal(str, int)
     zero_sound_requested = Signal(str, int)
+    stop_sound_requested = Signal()
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -118,7 +121,39 @@ class CountdownController(QObject):
         return CountdownConfig.from_dict(self._cfg.to_dict())
 
     def set_config(self, cfg: CountdownConfig) -> None:
-        self._cfg = CountdownConfig.from_dict(cfg.to_dict())
+        incoming = CountdownConfig.from_dict(cfg.to_dict())
+        if self.is_active():
+            # Keep structural timing/routing parameters locked to the active run
+            # so live UI edits can tweak style, colors, banner, audio, or ZERO
+            # actions without corrupting monotonic/wall-clock invariants mid-flight.
+            incoming.mode = self._cfg.mode
+            incoming.target_time = self._cfg.target_time
+            incoming.auto_show_sec = self._cfg.auto_show_sec
+            incoming.duration_sec = self._cfg.duration_sec
+            incoming.output_target = self._active_target
+            incoming.layer = self._active_layer
+        self._cfg = incoming
+        if self._state == "PAUSED":
+            self._refresh_paused_frame()
+
+    def _refresh_paused_frame(self) -> None:
+        """Re-render the frozen stage overlay immediately if visual settings change while paused."""
+        if self._cfg.mode == "stopwatch" and not self._is_quick_test:
+            sw_cfg = CountdownConfig.from_dict({**self._cfg.to_dict(), "climax_10s": False})
+            img = render_countdown_image(
+                self._paused_elapsed,
+                60.0,
+                sw_cfg,
+                target_image=self._acquire_frame_buffer(),
+            )
+        else:
+            img = render_countdown_image(
+                self._paused_remaining,
+                self._total_sec,
+                self._cfg,
+                target_image=self._acquire_frame_buffer(),
+            )
+        self.frame_ready.emit(self._active_target, self._active_layer, img)
 
     def state(self) -> str:
         return self._state
@@ -127,10 +162,10 @@ class CountdownController(QObject):
         return self._state != "IDLE"
 
     def arm_or_start(self, cfg: CountdownConfig | None = None, *, now: datetime | None = None) -> None:
-        """Arm clock-target countdown or start duration countdown immediately."""
+        """Arm clock-target countdown or start duration countdown / stopwatch immediately."""
+        self.stop(clear_overlay=True, stop_sound=True)
         if cfg is not None:
-            self.set_config(cfg)
-        self.stop(clear_overlay=True)
+            self._cfg = CountdownConfig.from_dict(cfg.to_dict())
 
         self._active_target = self._cfg.output_target
         self._active_layer = self._cfg.layer
@@ -171,9 +206,9 @@ class CountdownController(QObject):
 
     def start_quick_test(self, seconds: int = 15, cfg: CountdownConfig | None = None) -> None:
         """Run a full 15-second rehearsal cycle (appearance -> 10s climax -> ZERO trigger)."""
+        self.stop(clear_overlay=True, stop_sound=True)
         if cfg is not None:
-            self.set_config(cfg)
-        self.stop(clear_overlay=True)
+            self._cfg = CountdownConfig.from_dict(cfg.to_dict())
         self._active_target = self._cfg.output_target
         self._active_layer = self._cfg.layer
         self._start_fired = False
@@ -181,6 +216,7 @@ class CountdownController(QObject):
         self._is_quick_test = True
         self._last_tick_sec = None
         self._target_dt = None
+        self._start_monotonic = None
         self._total_sec = float(max(3, seconds))
         self._end_monotonic = time.monotonic() + self._total_sec
         self._state = "RUNNING"
@@ -224,22 +260,21 @@ class CountdownController(QObject):
         if self._cfg.mode in ("clock", "stopwatch") and not self._is_quick_test:
             return
         if self._state == "RUNNING" and self._end_monotonic is not None:
-            self._end_monotonic += float(delta_sec)
-            self._total_sec = max(self._total_sec, max(1.0, self._end_monotonic - time.monotonic()))
+            new_rem = max(1.0, (self._end_monotonic - time.monotonic()) + float(delta_sec))
+            self._end_monotonic = time.monotonic() + new_rem
+            self._total_sec = max(self._total_sec, new_rem)
+            if delta_sec > 0 and new_rem > 10.0:
+                self._last_tick_sec = None
             self._on_tick()
         elif self._state == "PAUSED":
             self._paused_remaining = max(1.0, self._paused_remaining + float(delta_sec))
             self._total_sec = max(self._total_sec, self._paused_remaining)
-            img = render_countdown_image(
-                self._paused_remaining,
-                self._total_sec,
-                self._cfg,
-                target_image=self._acquire_frame_buffer(),
-            )
-            self.frame_ready.emit(self._active_target, self._active_layer, img)
+            if delta_sec > 0 and self._paused_remaining > 10.0:
+                self._last_tick_sec = None
+            self._refresh_paused_frame()
             self._emit_status(f"⏸ Pausa ({format_countdown_text(self._paused_remaining)})")
 
-    def stop(self, *, clear_overlay: bool = True) -> None:
+    def stop(self, *, clear_overlay: bool = True, stop_sound: bool = False) -> None:
         """Stop and disarm the countdown cleanly."""
         was_visible = self._state in ("RUNNING", "PAUSED", "ZERO_MESSAGE")
         self._timer.stop()
@@ -251,15 +286,17 @@ class CountdownController(QObject):
         self._is_quick_test = False
         self._last_tick_sec = None
         self._start_fired = False
+        if stop_sound:
+            self.stop_sound_requested.emit()
         if clear_overlay and was_visible:
             self.overlay_cleared.emit(self._active_target, self._active_layer)
         self._emit_status("Disarmato")
 
     def emergency_stop(self) -> None:
-        """Immediate PANIC / Blackout stop: hides overlay and disarms start/zero triggers."""
+        """Immediate PANIC / Blackout stop: hides overlay, stops SFX, and disarms triggers."""
         self._start_fired = True
         self._zero_fired = True
-        self.stop(clear_overlay=True)
+        self.stop(clear_overlay=True, stop_sound=True)
 
     def _fire_start_trigger_if_needed(self) -> None:
         """Emit ``start_triggered`` at most once when the countdown actually starts running."""
@@ -330,7 +367,7 @@ class CountdownController(QObject):
             else:
                 wait_left = max(0.0, rem - auto_sec)
                 self._emit_status(
-                    f"⏳ Armato ({self._cfg.target_time}) — appare tra {format_countdown_text(wait_left)}"
+                    f"⏳ Armato ({self._cfg.target_time}) — entra tra {format_countdown_text(wait_left)}"
                 )
                 return
 
@@ -401,6 +438,33 @@ class CountdownController(QObject):
             self.stop(clear_overlay=True)
 
 
+class _CrispCheckBox(QCheckBox):
+    """Dark-themed QCheckBox that draws a sharp white checkmark when checked."""
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if not self.isChecked():
+            return
+        opt = QStyleOptionButton()
+        self.initStyleOption(opt)
+        ind = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, opt, self)
+        if not ind.isValid():
+            return
+        p = QPainter(self)
+        try:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            col = QColor("#ffffff" if self.isEnabled() else "#94a3b8")
+            pen = QPen(col, 2.0)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            x, y, w, h = float(ind.x()), float(ind.y()), float(ind.width()), float(ind.height())
+            p.drawLine(QPointF(x + w * 0.22, y + h * 0.52), QPointF(x + w * 0.44, y + h * 0.75))
+            p.drawLine(QPointF(x + w * 0.44, y + h * 0.75), QPointF(x + w * 0.78, y + h * 0.27))
+        finally:
+            p.end()
+
+
 class _CountdownPreviewBox(QWidget):
     """Compact 16:9 checkerboard preview with free drag for the optional banner text."""
 
@@ -409,13 +473,15 @@ class _CountdownPreviewBox(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedSize(416, 234)
+        self.setFixedSize(368, 207)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._img: QImage | None = None
         self._dragging = False
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.setToolTip(
-            "Se inserisci un testo/titolo opzionale, trascinalo liberamente qui sull'anteprima 16:9.\n"
-            "Doppio click per riportarlo centrato in alto."
+            "Anteprima reale 16:9 su sfondo trasparente (a scacchi).\n"
+            "• Trascina col tasto sinistro per posizionare liberamente il Titolo.\n"
+            "• Doppio clic per riportare il Titolo centrato in alto."
         )
 
     def set_image(self, img: QImage) -> None:
@@ -464,7 +530,7 @@ class _CountdownPreviewBox(QWidget):
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
             r = QRectF(self.rect())
             tile = 14
-            c1, c2 = QColor("#1e293b"), QColor("#141c28")
+            c1, c2 = QColor("#1e293b"), QColor("#131b27")
             y = 0.0
             row = 0
             while y < r.height():
@@ -485,7 +551,7 @@ class _CountdownPreviewBox(QWidget):
 
 
 class CountdownDialog(QDialog):
-    """Non-modal director window for configuring, previewing, and arming the Live Countdown."""
+    """Non-modal director console for configuring, previewing, and running the Stage Timer."""
 
     def __init__(
         self,
@@ -494,14 +560,53 @@ class CountdownDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("⏱ Timer & Conto alla Rovescia Live — BlindCUE")
-        self.resize(1080, 710)
-        self.setMinimumSize(940, 660)
+        self.setObjectName("countdownDialog")
+        self.setWindowTitle("⏱ Regia Timer, Conto alla Rovescia & Cronometro Live — BlindCUE")
+        self.resize(1160, 840)
+        self.setMinimumSize(1000, 680)
         self.setModal(False)
-        self.setStyleSheet("")
+        self.setStyleSheet(
+            "QDialog#countdownDialog { background-color: #090e17; color: #e2e8f0; }"
+            "QFrame#topBar { background-color: #0d1524; border: 1px solid #1e293b; border-radius: 7px; }"
+            "QFrame#stepCard { background-color: #101724; border: 1px solid #223148; border-radius: 7px; }"
+            "QScrollArea { background-color: transparent; border: none; }"
+            "QWidget#countdownLeftPane, QWidget#pmBox, QWidget#subRow { background-color: transparent; border: none; }"
+            "QScrollBar:vertical { background: #0b1220; width: 8px; margin: 0; border-radius: 4px; }"
+            "QScrollBar::handle:vertical { background: #334155; min-height: 28px; border-radius: 4px; }"
+            "QScrollBar::handle:vertical:hover { background: #38bdf8; }"
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
+            "QComboBox { background-color: #0b1220; color: #f8fafc; border: 1px solid #3b4b63; "
+            "border-radius: 4px; padding: 4px 8px; min-height: 18px; font-size: 11px; }"
+            "QComboBox:hover:enabled { border-color: #38bdf8; }"
+            "QComboBox:disabled { background-color: #0d131f; color: #64748b; border-color: #1e293b; }"
+            "QComboBox QAbstractItemView { background-color: #0f172a; color: #f8fafc; "
+            "selection-background-color: #0284c7; selection-color: #ffffff; border: 1px solid #38bdf8; }"
+            "QLineEdit { background-color: #0b1220; color: #f8fafc; border: 1px solid #3b4b63; "
+            "border-radius: 4px; padding: 4px 8px; font-size: 11px; }"
+            "QLineEdit:focus { border-color: #38bdf8; }"
+            "QLineEdit:disabled { background-color: #0d131f; color: #64748b; border-color: #1e293b; }"
+            "QSpinBox, QTimeEdit { background-color: #0b1220; color: #f8fafc; "
+            "border: 1px solid #3b4b63; border-radius: 4px; padding: 1px 4px; font-weight: bold; font-size: 11px; }"
+            "QSpinBox:focus, QTimeEdit:focus { border-color: #38bdf8; }"
+            "QSpinBox::up-button, QTimeEdit::up-button "
+            "{ subcontrol-origin: border; subcontrol-position: top right; width: 0px; height: 0px; border: none; }"
+            "QSpinBox::down-button, QTimeEdit::down-button "
+            "{ subcontrol-origin: border; subcontrol-position: bottom right; width: 0px; height: 0px; border: none; }"
+            "QSpinBox QLineEdit, QTimeEdit QLineEdit { background: transparent; color: #f8fafc; border: none; padding: 0px; margin: 0px; }"
+            "QSpinBox:disabled, QTimeEdit:disabled, QSpinBox:disabled QLineEdit, QTimeEdit:disabled QLineEdit "
+            "{ color: #64748b; border-color: #1e293b; background-color: #0d131f; }"
+            "QCheckBox { spacing: 6px; color: #cbd5e1; font-size: 11px; background: transparent; border: none; }"
+            "QCheckBox:disabled { color: #64748b; }"
+            "QCheckBox::indicator { width: 15px; height: 15px; border-radius: 3px; "
+            "border: 1px solid #475569; background-color: #0b1220; }"
+            "QCheckBox::indicator:hover:enabled { border-color: #38bdf8; }"
+            "QCheckBox::indicator:checked { background-color: #0284c7; border-color: #38bdf8; }"
+            "QCheckBox::indicator:disabled { background-color: #0d131f; border-color: #1e293b; }"
+        )
 
         self._ctrl = controller
         self._cue_catalog_provider = cue_catalog_provider
+        self._loading_cfg = False
         cfg = self._ctrl.config()
         self._color = cfg.color
         self._accent = cfg.accent_color
@@ -510,54 +615,78 @@ class CountdownDialog(QDialog):
         self._preview_buffer: QImage | None = None
 
         root = QVBoxLayout(self)
+        root.setContentsMargins(10, 8, 10, 10)
         root.setSpacing(8)
 
-        # ── Top bar: live system clock + status pill ──────────────────
+        # ── Top Control Header: PC Reference Clock + Lock Hint + Live State Pill ──
         top_bar = QFrame()
-        top_bar.setStyleSheet(
-            "QFrame { background-color: #0f172a; border: 1px solid #1e293b; border-radius: 6px; }"
-        )
+        top_bar.setObjectName("topBar")
         top_lay = QHBoxLayout(top_bar)
-        top_lay.setContentsMargins(10, 8, 10, 8)
+        top_lay.setContentsMargins(12, 7, 12, 7)
+        top_lay.setSpacing(10)
+
         self.lbl_sys_clock = QLabel("🕒 Orologio PC: --:--:--")
-        self.lbl_sys_clock.setStyleSheet("color: #38bdf8; font-family: monospace; font-size: 14px; font-weight: bold; border: none;")
+        self.lbl_sys_clock.setStyleSheet(
+            "color: #38bdf8; font-family: monospace; font-size: 14px; font-weight: bold; border: none;"
+        )
         top_lay.addWidget(self.lbl_sys_clock)
-        lbl_ntp = QLabel("Verifica orologio di sistema sincronizzato (NTP)")
-        lbl_ntp.setStyleSheet("color: #64748b; font-size: 10px; border: none;")
-        top_lay.addWidget(lbl_ntp)
+
+        self.lbl_ntp_hint = QLabel("Usato per lo scatto a Ora Esatta (verifica ora PC sincronizzata)")
+        self.lbl_ntp_hint.setStyleSheet("color: #64748b; font-size: 10px; border: none;")
+        top_lay.addWidget(self.lbl_ntp_hint)
+
         top_lay.addStretch(1)
-        self.lbl_state = QLabel("Disarmato")
+
+        self.lbl_active_lock = QLabel("🔒 Modalità, tempo e uscita bloccati in onda (premi Ferma per cambiarli)")
+        self.lbl_active_lock.setStyleSheet(
+            "color: #fbbf24; font-size: 10px; font-weight: bold; border: none; background: transparent;"
+        )
+        self.lbl_active_lock.setVisible(False)
+        top_lay.addWidget(self.lbl_active_lock)
+
+        self.lbl_state = QLabel("⏹ Disarmato")
         self.lbl_state.setStyleSheet(
             "background-color: #1e293b; color: #cbd5e1; border: 1px solid #334155; "
-            "border-radius: 4px; padding: 4px 10px; font-weight: bold; font-size: 11px;"
+            "border-radius: 5px; padding: 4px 12px; font-weight: bold; font-size: 11px;"
         )
         top_lay.addWidget(self.lbl_state)
         root.addWidget(top_bar)
 
-        # ── Main split: left controls (scroll), right 16:9 preview ────
+        # ── Main 2-column body: Left = 5 Natural Steps, Right = Live Regia Console ──
         body = QHBoxLayout()
         body.setSpacing(12)
 
         left_widget = QWidget()
+        left_widget.setObjectName("countdownLeftPane")
         left_lay = QVBoxLayout(left_widget)
-        left_lay.setContentsMargins(0, 0, 2, 0)
-        left_lay.setSpacing(6)
+        left_lay.setContentsMargins(0, 0, 4, 0)
+        left_lay.setSpacing(7)
 
-        # Mode card
-        c_mode, l_mode = self._card("1 · MODALITÀ & TEMPO")
+        # ══════════════════════════════════════════════════════════════
+        # PASSO 1 · QUANDO E COME CONTA (Modalità & Tempo)
+        # ══════════════════════════════════════════════════════════════
+        c_mode, l_mode, self.lbl_mode_sub = self._step_card(
+            "1",
+            "QUANDO E COME CONTA",
+            "Scegli se agganciarti a un orario preciso del PC, a una durata fissa o a un cronometro.",
+        )
         mode_row = QHBoxLayout()
         mode_row.setSpacing(6)
         self._mode_group = QButtonGroup(self)
         self._mode_group.setExclusive(True)
         mode_btn_style = (
-            "QPushButton { background-color: #1e293b; color: #cbd5e1; border: 1px solid #334155; "
-            "border-radius: 5px; padding: 6px 10px; font-size: 11px; font-weight: bold; }"
-            "QPushButton:hover { border-color: #38bdf8; color: #f8fafc; }"
+            "QPushButton { background-color: #1a2436; color: #cbd5e1; border: 1px solid #334155; "
+            "border-radius: 5px; padding: 7px 10px; font-size: 11px; font-weight: bold; }"
+            "QPushButton:hover:enabled { border-color: #38bdf8; color: #f8fafc; }"
             "QPushButton:checked { background-color: #0284c7; color: #ffffff; border: 1px solid #38bdf8; }"
+            "QPushButton:disabled { color: #64748b; border-color: #1e293b; }"
         )
-        self.rad_clock = QPushButton("🕒 Orologio (00:00:00)")
-        self.rad_duration = QPushButton("⏳ Conto alla rovescia")
+        self.rad_clock = QPushButton("🕒 Ora Esatta (Orologio)")
+        self.rad_clock.setToolTip("Scatta a un'ora precisa dell'orologio di sistema (es. Mezzanotte 00:00:00).")
+        self.rad_duration = QPushButton("⏳ Conto alla Rovescia")
+        self.rad_duration.setToolTip("Parte subito al tuo clic per i minuti e secondi impostati.")
         self.rad_stopwatch = QPushButton("⏱ Cronometro (00:00 →)")
+        self.rad_stopwatch.setToolTip("Parte da 00:00 e conta il tempo trascorso in avanti.")
         for btn, is_cur in (
             (self.rad_clock, cfg.mode == "clock"),
             (self.rad_duration, cfg.mode == "duration"),
@@ -571,37 +700,58 @@ class CountdownDialog(QDialog):
             mode_row.addWidget(btn, 1)
         l_mode.addLayout(mode_row)
 
+        # Sub-panel A: Ora Esatta (Clock)
         self._clock_row_widget = QWidget()
-        self._clock_row_widget.setStyleSheet("background: transparent; border: none;")
-        clock_row = QHBoxLayout(self._clock_row_widget)
-        clock_row.setContentsMargins(0, 0, 0, 0)
-        clock_row.setSpacing(6)
-        clock_row.addWidget(self._lbl("Orario target:"))
+        self._clock_row_widget.setObjectName("subRow")
+        clock_box = QVBoxLayout(self._clock_row_widget)
+        clock_box.setContentsMargins(0, 2, 0, 0)
+        clock_box.setSpacing(4)
+        clock_row = QHBoxLayout()
+        clock_row.setSpacing(8)
+        clock_row.addWidget(self._lbl("Ora dello ZERO:"))
         self.time_target = QTimeEdit()
         self.time_target.setDisplayFormat("HH:mm:ss")
+        self.time_target.setToolTip("Orario esatto (HH:MM:SS) in cui il conto alla rovescia toccherà 00:00.")
         h, m, s = (int(x) for x in normalize_hms(cfg.target_time).split(":"))
         self.time_target.setTime(QTime(h, m, s))
-        clock_row.addWidget(self._wrap_pm(self.time_target, width=82))
-        clock_row.addWidget(self._lbl("Appare prima di:"))
+        self._pm_time_target = self._wrap_pm(self.time_target, width=92)
+        clock_row.addWidget(self._pm_time_target)
+
+        clock_row.addSpacing(6)
+        clock_row.addWidget(self._lbl("Appare in scena:"))
         self.spin_auto_show = QSpinBox()
         self.spin_auto_show.setRange(0, 86400)
-        self.spin_auto_show.setSuffix(" s")
+        self.spin_auto_show.setSingleStep(10)
+        self.spin_auto_show.setSuffix(" s prima")
         self.spin_auto_show.setSpecialValueText("Subito (0 s)")
+        self.spin_auto_show.setToolTip(
+            "Quanti secondi prima dell'orario target il timer deve comparire automaticamente sullo schermo.\n"
+            "Imposta 0 s se vuoi mostrarlo subito appena premi ARMA."
+        )
         self.spin_auto_show.setValue(cfg.auto_show_sec)
-        clock_row.addWidget(self._wrap_pm(self.spin_auto_show, width=82))
+        self._pm_auto_show = self._wrap_pm(self.spin_auto_show, width=106)
+        clock_row.addWidget(self._pm_auto_show)
         clock_row.addStretch(1)
-        l_mode.addWidget(self._clock_row_widget)
+        clock_box.addLayout(clock_row)
 
         self.lbl_resolved_target = QLabel("")
-        self.lbl_resolved_target.setStyleSheet("color: #94a3b8; font-size: 10px; border: none; background: transparent;")
-        l_mode.addWidget(self.lbl_resolved_target)
+        self.lbl_resolved_target.setWordWrap(True)
+        self.lbl_resolved_target.setStyleSheet(
+            "color: #7dd3fc; background-color: #0b192c; border: 1px solid #1e3a5f; "
+            "border-radius: 4px; padding: 4px 8px; font-size: 10px;"
+        )
+        clock_box.addWidget(self.lbl_resolved_target)
+        l_mode.addWidget(self._clock_row_widget)
 
+        # Sub-panel B: Conto alla Rovescia (Duration)
         self._dur_row_widget = QWidget()
-        self._dur_row_widget.setStyleSheet("background: transparent; border: none;")
-        dur_row = QHBoxLayout(self._dur_row_widget)
-        dur_row.setContentsMargins(0, 0, 0, 0)
+        self._dur_row_widget.setObjectName("subRow")
+        dur_box = QVBoxLayout(self._dur_row_widget)
+        dur_box.setContentsMargins(0, 2, 0, 0)
+        dur_box.setSpacing(4)
+        dur_row = QHBoxLayout()
         dur_row.setSpacing(6)
-        dur_row.addWidget(self._lbl("Durata (min / sec):"))
+        dur_row.addWidget(self._lbl("Durata:"))
         self.spin_dur_min = QSpinBox()
         self.spin_dur_min.setRange(0, 999)
         self.spin_dur_min.setSuffix(" min")
@@ -610,16 +760,96 @@ class CountdownDialog(QDialog):
         self.spin_dur_sec.setRange(0, 59)
         self.spin_dur_sec.setSuffix(" s")
         self.spin_dur_sec.setValue(cfg.duration_sec % 60)
-        dur_row.addWidget(self._wrap_pm(self.spin_dur_min, width=72))
-        dur_row.addWidget(self._wrap_pm(self.spin_dur_sec, width=64))
+        self._pm_dur_min = self._wrap_pm(self.spin_dur_min, width=74)
+        self._pm_dur_sec = self._wrap_pm(self.spin_dur_sec, width=62)
+        dur_row.addWidget(self._pm_dur_min)
+        dur_row.addWidget(self._pm_dur_sec)
+        dur_row.addSpacing(6)
+        dur_row.addWidget(self._muted_lbl("Preset:"))
+        self._preset_dur_btns: list[QPushButton] = []
+        preset_style = (
+            "QPushButton { background-color: #172033; color: #94a3b8; border: 1px solid #2b3950; "
+            "border-radius: 4px; font-size: 10px; font-weight: bold; padding: 3px 6px; }"
+            "QPushButton:hover:enabled { border-color: #38bdf8; color: #f8fafc; background-color: #1e293b; }"
+            "QPushButton:disabled { color: #475569; border-color: #1e293b; }"
+        )
+        for mins in (1, 3, 5, 10, 15):
+            pb = QPushButton(f"{mins}m")
+            pb.setCursor(Qt.CursorShape.PointingHandCursor)
+            pb.setStyleSheet(preset_style)
+            pb.setToolTip(f"Imposta rapidamente {mins} minuti")
+            pb.clicked.connect(lambda _checked=False, m_val=mins: self._set_duration_preset(m_val))
+            self._preset_dur_btns.append(pb)
+            dur_row.addWidget(pb)
         dur_row.addStretch(1)
+        dur_box.addLayout(dur_row)
         l_mode.addWidget(self._dur_row_widget)
+
+        # Sub-panel C: Cronometro (Stopwatch)
+        self._sw_row_widget = QWidget()
+        self._sw_row_widget.setObjectName("subRow")
+        sw_lay = QHBoxLayout(self._sw_row_widget)
+        sw_lay.setContentsMargins(0, 2, 0, 0)
+        lbl_sw_info = QLabel(
+            "⏱ Parte da <b>00:00</b> e conta in avanti finché non premi <b>Pausa</b> o <b>Ferma</b>. "
+            "Ideale per tempi palco/relatori (non ha climax finale né scatto allo ZERO)."
+        )
+        lbl_sw_info.setWordWrap(True)
+        lbl_sw_info.setStyleSheet(
+            "color: #94a3b8; background-color: #0f172a; border: 1px solid #1e293b; "
+            "border-radius: 4px; padding: 5px 8px; font-size: 10px;"
+        )
+        sw_lay.addWidget(lbl_sw_info)
+        l_mode.addWidget(self._sw_row_widget)
+
         left_lay.addWidget(c_mode)
 
-        # Style card
-        c_style, l_style = self._card("2 · STILE, POSIZIONE (9 ZONE) & CLIMAX")
+        # ══════════════════════════════════════════════════════════════
+        # PASSO 2 · DOVE APPARE IN SCENA (Destinazione Video)
+        # ══════════════════════════════════════════════════════════════
+        c_dest, l_dest, _ = self._step_card(
+            "2",
+            "DOVE APPARE IN SCENA",
+            "Sovrapposizione 100% trasparente: non interrompe i video o le foto già in riproduzione.",
+        )
+        out_row = QHBoxLayout()
+        out_row.setSpacing(8)
+        out_row.addWidget(self._lbl("Schermo:"))
+        self.combo_output = QComboBox()
+        self.combo_output.addItem("Uscita A — Proiettore Principale / Sala", "A")
+        self.combo_output.addItem("Uscita B — Secondo Schermo / Palco", "B")
+        self.combo_output.setToolTip(
+            "Scegli su quale schermo mostrare il timer.\n"
+            "Nota: se la modalità Doppia Uscita (B) non è attiva, BlindCue mostra comunque il timer su Uscita A."
+        )
+        self.combo_output.setCurrentIndex(0 if cfg.output_target == "A" else 1)
+        out_row.addWidget(self.combo_output, 1)
+
+        out_row.addWidget(self._lbl("Livello:"))
+        self.combo_layer = QComboBox()
+        self.combo_layer.addItem("Layer 3 — Sopra tutto (Consigliato)", 3)
+        self.combo_layer.addItem("Layer 2 — Intermedio", 2)
+        self.combo_layer.addItem("Layer 1 — Sfondo", 1)
+        self.combo_layer.setToolTip(
+            "Ordine visivo di sovrapposizione (Layer 3 sta davanti ai video su Layer 1 e Layer 2, "
+            "senza mai fermare le cue sui layer stessi)."
+        )
+        self.combo_layer.setCurrentIndex(max(0, self.combo_layer.findData(cfg.layer)))
+        out_row.addWidget(self.combo_layer, 1)
+        l_dest.addLayout(out_row)
+        left_lay.addWidget(c_dest)
+
+        # ══════════════════════════════════════════════════════════════
+        # PASSO 3 · COME APPARE (Stile, Posizione, Titolo & Climax)
+        # ══════════════════════════════════════════════════════════════
+        c_style, l_style, _ = self._step_card(
+            "3",
+            "COME APPARE (GRAFICA & CLIMAX)",
+            "Personalizza stile grafico, posizione nelle 9 zone, titolo fisso e animazione finale.",
+        )
         st_row1 = QHBoxLayout()
-        st_row1.addWidget(self._lbl("Stile:"))
+        st_row1.setSpacing(8)
+        st_row1.addWidget(self._lbl("Stile grafico:"))
         self.combo_style = QComboBox()
         for k, lbl in COUNTDOWN_STYLES:
             self.combo_style.addItem(lbl, k)
@@ -628,6 +858,7 @@ class CountdownDialog(QDialog):
         l_style.addLayout(st_row1)
 
         pos_and_opts = QHBoxLayout()
+        pos_and_opts.setSpacing(10)
         pos_grid_box = QGridLayout()
         pos_grid_box.setSpacing(3)
         self._pos_group = QButtonGroup(self)
@@ -653,7 +884,7 @@ class CountdownDialog(QDialog):
             b = QPushButton(glyph)
             b.setCheckable(True)
             b.setFixedSize(28, 24)
-            b.setToolTip(tip)
+            b.setToolTip(f"Ancoraggio timer: {tip}")
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setStyleSheet(grid_btn_style)
             b.clicked.connect(self._on_ui_changed)
@@ -667,169 +898,228 @@ class CountdownDialog(QDialog):
 
         pos_and_opts.addWidget(self._lbl("Posizione:"))
         pos_and_opts.addLayout(pos_grid_box)
-        pos_and_opts.addSpacing(10)
 
         right_opts = QVBoxLayout()
+        right_opts.setSpacing(5)
         st_row2 = QHBoxLayout()
-        st_row2.addWidget(self._lbl("Scala:"))
+        st_row2.setSpacing(6)
+        st_row2.addWidget(self._lbl("Dimensione:"))
         self.spin_scale = QSpinBox()
         self.spin_scale.setRange(40, 180)
         self.spin_scale.setSingleStep(5)
         self.spin_scale.setSuffix("%")
         self.spin_scale.setValue(round(cfg.scale * 100))
         st_row2.addWidget(self._wrap_pm(self.spin_scale, width=64))
-        self.chk_box = QCheckBox("Sfondo")
-        self.chk_box.setStyleSheet("border: none; background: transparent;")
+        self.chk_box = _CrispCheckBox("Fondino scuro")
+        self.chk_box.setToolTip("Aggiunge un riquadro/cerchio semitrasparente scuro dietro al timer per massima leggibilità sui video chiari.")
+        self.chk_box.setStyleSheet("border: none; background: transparent; color: #cbd5e1;")
         self.chk_box.setChecked(cfg.box)
         st_row2.addWidget(self.chk_box)
         st_row2.addStretch(1)
         right_opts.addLayout(st_row2)
 
         col_row = QHBoxLayout()
+        col_row.setSpacing(6)
         self.btn_color = QPushButton()
         self.btn_color.setFixedHeight(24)
+        self.btn_color.setToolTip("Scegli il colore principale dei numeri e del titolo")
         self.btn_color.clicked.connect(self._pick_color)
         self.btn_accent = QPushButton()
         self.btn_accent.setFixedHeight(24)
+        self.btn_accent.setToolTip("Scegli il colore di accento (anello/barra di avanzamento, bordi ed esplosione Climax)")
         self.btn_accent.clicked.connect(self._pick_accent)
-        col_row.addWidget(self._lbl("Testo:"))
+        col_row.addWidget(self._lbl("Numeri:"))
         col_row.addWidget(self.btn_color)
-        col_row.addWidget(self._lbl("Enfasi:"))
+        col_row.addSpacing(4)
+        col_row.addWidget(self._lbl("Accento:"))
         col_row.addWidget(self.btn_accent)
         col_row.addStretch(1)
         right_opts.addLayout(col_row)
         pos_and_opts.addLayout(right_opts, 1)
         l_style.addLayout(pos_and_opts)
 
-        self.chk_climax = QCheckBox("✨ Climax ultimi 10 secondi (zoom al centro + battito ad ogni secondo)")
-        self.chk_climax.setStyleSheet("border: none; background: transparent; color: #fbbf24; font-weight: bold;")
-        self.chk_climax.setChecked(cfg.climax_10s)
-        l_style.addWidget(self.chk_climax)
-
         banner_row = QHBoxLayout()
         banner_row.setSpacing(6)
-        banner_row.addWidget(self._lbl("Titolo opzionale:"))
+        banner_row.addWidget(self._lbl("Titolo fisso:"))
         self.edit_banner_text = QLineEdit(cfg.banner_text)
-        self.edit_banner_text.setPlaceholderText("Es. ASPETTANDO LA MEZZANOTTE… (trascina sull'anteprima)")
+        self.edit_banner_text.setPlaceholderText("Opzionale (es. ASPETTANDO LA MEZZANOTTE…) — trascinabile sull'anteprima")
         banner_row.addWidget(self.edit_banner_text, 1)
         self.spin_banner_size = QSpinBox()
         self.spin_banner_size.setRange(24, 180)
         self.spin_banner_size.setSingleStep(4)
         self.spin_banner_size.setSuffix(" px")
+        self.spin_banner_size.setToolTip("Dimensione testo del titolo fisso (su base 1920×1080)")
         self.spin_banner_size.setValue(cfg.banner_size)
         banner_row.addWidget(self._wrap_pm(self.spin_banner_size, width=64))
+        self.btn_reset_banner = QPushButton("↺ Centra")
+        self.btn_reset_banner.setFixedHeight(26)
+        self.btn_reset_banner.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_reset_banner.setToolTip("Riporta il titolo centrato in alto")
+        self.btn_reset_banner.setStyleSheet(preset_style)
+        self.btn_reset_banner.clicked.connect(self._on_banner_reset)
+        banner_row.addWidget(self.btn_reset_banner)
         l_style.addLayout(banner_row)
+
+        self.chk_climax = _CrispCheckBox("✨ Climax ultimi 10 secondi (scorre al centro con numeri giganti e battito a ogni secondo)")
+        self.chk_climax.setStyleSheet(
+            "QCheckBox { border: none; background: transparent; color: #fbbf24; font-weight: bold; }"
+            "QCheckBox:disabled { color: #64748b; }"
+        )
+        self.chk_climax.setChecked(cfg.climax_10s)
+        l_style.addWidget(self.chk_climax)
         left_lay.addWidget(c_style)
 
-        # Optional Audio SFX card
-        c_sfx, l_sfx = self._card("3 · EFFETTI AUDIO COUNTDOWN (OPZIONALE)")
+        # ══════════════════════════════════════════════════════════════
+        # PASSO 4 · ALL'ENTRATA IN SCENA (Automazione d'Avvio — Opzionale)
+        # ══════════════════════════════════════════════════════════════
+        c_start, l_start, _ = self._step_card(
+            "4",
+            "ALL'ENTRATA IN SCENA (AVVIO TIMER — OPZIONALE)",
+            "Azioni eseguite nell'istante in cui il timer diventa visibile (subito, oppure a 'Appare in scena' in Ora Esatta).",
+        )
+        self.chk_clear_layers_on_start = _CrispCheckBox("Dissolvi e svuota tutti i layer attivi all'avvio del timer")
+        self.chk_clear_layers_on_start.setStyleSheet("border: none; background: transparent; color: #cbd5e1;")
+        self.chk_clear_layers_on_start.setToolTip(
+            "Se attivo, quando il timer entra in scena sfuma in uscita eventuali video/audio/foto già in onda,\n"
+            "così la cue di avvio o il timer partono su scena pulita."
+        )
+        self.chk_clear_layers_on_start.setChecked(cfg.clear_layers_on_start)
+        l_start.addWidget(self.chk_clear_layers_on_start)
+
+        start_act_row = QHBoxLayout()
+        start_act_row.setSpacing(8)
+        start_act_row.addWidget(self._lbl("Azione all'avvio:"))
+        self.combo_start_action = QComboBox()
+        self.combo_start_action.addItem("Nessuna azione (mostra solo il timer)", "none")
+        self.combo_start_action.addItem("Lancia Cue / Gruppo specifico…", "fire_cue")
+        self.combo_start_action.addItem("Esegui GO (prossima Cue in Standby)", "go_next")
+        self.combo_start_action.setCurrentIndex(max(0, self.combo_start_action.findData(cfg.start_action)))
+        start_act_row.addWidget(self.combo_start_action, 1)
+        l_start.addLayout(start_act_row)
+
+        self._start_cue_row_widget = QWidget()
+        self._start_cue_row_widget.setObjectName("subRow")
+        start_cue_row = QHBoxLayout(self._start_cue_row_widget)
+        start_cue_row.setContentsMargins(0, 0, 0, 0)
+        start_cue_row.setSpacing(8)
+        start_cue_row.addWidget(self._lbl("Cue di avvio:"))
+        self.combo_start_cue = QComboBox()
+        self.combo_start_cue.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        start_cue_row.addWidget(self.combo_start_cue, 1)
+        l_start.addWidget(self._start_cue_row_widget)
+        left_lay.addWidget(c_start)
+
+        # ══════════════════════════════════════════════════════════════
+        # PASSO 5 · ULTIMI 10 s & SCATTO ALLO ZERO (Audio & Cambio Scena)
+        # ══════════════════════════════════════════════════════════════
+        self._card_zero, l_zero, self.lbl_zero_sub = self._step_card(
+            "5",
+            "ULTIMI 10 SECONDI & SCATTO ALLO ZERO (00:00)",
+            "Suoni sull'uscita Master Sala e lancio automatico della scena finale all'istante esatto dello ZERO.",
+        )
+
+        lbl_sub_sfx = self._sub_header("🔊 Effetti Sonori (riprodotti sull'uscita Master Sala)")
+        l_zero.addWidget(lbl_sub_sfx)
+
         sfx_row1 = QHBoxLayout()
+        sfx_row1.setSpacing(6)
         sfx_row1.addWidget(self._lbl("Ultimi 10 s:"))
         self.combo_tick_sound = QComboBox()
         for k, lbl in TICK_SOUNDS:
             self.combo_tick_sound.addItem(lbl, k)
         self.combo_tick_sound.setCurrentIndex(max(0, self.combo_tick_sound.findData(cfg.tick_sound)))
         sfx_row1.addWidget(self.combo_tick_sound, 1)
-        self.btn_test_tick_sfx = QPushButton("🔊", c_sfx)
-        self.btn_test_tick_sfx.setFixedSize(30, 24)
-        self.btn_test_tick_sfx.setToolTip("Ascolta anteprima suono ultimi 10 secondi")
+        self.btn_test_tick_sfx = QPushButton("🔊 Prova", self._card_zero)
+        self.btn_test_tick_sfx.setFixedHeight(25)
+        self.btn_test_tick_sfx.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_test_tick_sfx.setStyleSheet(preset_style)
+        self.btn_test_tick_sfx.setToolTip("Ascolta subito un colpo di anteprima sull'uscita Master Sala")
         self.btn_test_tick_sfx.clicked.connect(self._on_test_tick_sfx)
         sfx_row1.addWidget(self.btn_test_tick_sfx)
-        l_sfx.addLayout(sfx_row1)
+        l_zero.addLayout(sfx_row1)
 
         sfx_row2 = QHBoxLayout()
+        sfx_row2.setSpacing(6)
         sfx_row2.addWidget(self._lbl("Allo ZERO:"))
         self.combo_zero_sound = QComboBox()
         for k, lbl in ZERO_SOUNDS:
             self.combo_zero_sound.addItem(lbl, k)
         self.combo_zero_sound.setCurrentIndex(max(0, self.combo_zero_sound.findData(cfg.zero_sound)))
         sfx_row2.addWidget(self.combo_zero_sound, 1)
-        self.btn_test_zero_sfx = QPushButton("🔊", c_sfx)
-        self.btn_test_zero_sfx.setFixedSize(30, 24)
-        self.btn_test_zero_sfx.setToolTip("Ascolta anteprima suono allo ZERO")
+        self.btn_test_zero_sfx = QPushButton("🔊 Prova", self._card_zero)
+        self.btn_test_zero_sfx.setFixedHeight(25)
+        self.btn_test_zero_sfx.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_test_zero_sfx.setStyleSheet(preset_style)
+        self.btn_test_zero_sfx.setToolTip("Ascolta subito il suono finale allo ZERO sull'uscita Master Sala")
         self.btn_test_zero_sfx.clicked.connect(self._on_test_zero_sfx)
         sfx_row2.addWidget(self.btn_test_zero_sfx)
+
+        self.btn_stop_sfx = QPushButton("⏹", self._card_zero)
+        self.btn_stop_sfx.setFixedSize(26, 25)
+        self.btn_stop_sfx.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_stop_sfx.setStyleSheet(preset_style)
+        self.btn_stop_sfx.setToolTip("Ferma subito qualsiasi effetto audio in ascolto")
+        self.btn_stop_sfx.clicked.connect(self._ctrl.stop_sound_requested.emit)
+        sfx_row2.addWidget(self.btn_stop_sfx)
+
         sfx_row2.addWidget(self._lbl("Vol:"))
         self.spin_sound_vol = QSpinBox()
         self.spin_sound_vol.setRange(0, 100)
+        self.spin_sound_vol.setSingleStep(5)
         self.spin_sound_vol.setSuffix("%")
         self.spin_sound_vol.setValue(cfg.sound_volume)
-        sfx_row2.addWidget(self._wrap_pm(self.spin_sound_vol, width=60))
-        l_sfx.addLayout(sfx_row2)
-        left_lay.addWidget(c_sfx)
+        sfx_row2.addWidget(self._wrap_pm(self.spin_sound_vol, width=58))
+        l_zero.addLayout(sfx_row2)
 
-        # Output, START & ZERO action card
-        c_zero, l_zero = self._card("4 · USCITA, AVVIO TIMER & EVENTO ALLO ZERO")
-        out_row = QHBoxLayout()
-        out_row.addWidget(self._lbl("Schermo:"))
-        self.combo_output = QComboBox()
-        self.combo_output.addItem("Uscita A (Proiettore principale)", "A")
-        self.combo_output.addItem("Uscita B (Monitor servizio / Palco)", "B")
-        self.combo_output.setCurrentIndex(0 if cfg.output_target == "A" else 1)
-        out_row.addWidget(self.combo_output, 1)
-        out_row.addWidget(self._lbl("Layer:"))
-        self.combo_layer = QComboBox()
-        for l_idx in (3, 2, 1):
-            self.combo_layer.addItem(f"Layer {l_idx}", l_idx)
-        self.combo_layer.setCurrentIndex(max(0, self.combo_layer.findData(cfg.layer)))
-        out_row.addWidget(self.combo_layer)
-        l_zero.addLayout(out_row)
+        sep_zero = QFrame()
+        sep_zero.setFrameShape(QFrame.Shape.HLine)
+        sep_zero.setStyleSheet("color: #1e293b; background-color: #1e293b; max-height: 1px; border: none;")
+        l_zero.addWidget(sep_zero)
 
-        self.chk_clear_layers_on_start = QCheckBox("Dissolvi e svuota tutti i layer attivi all'avvio")
-        self.chk_clear_layers_on_start.setStyleSheet("border: none; background: transparent; color: #cbd5e1;")
-        self.chk_clear_layers_on_start.setToolTip(
-            "Opzionale: quando il timer parte, dissolve in fade out tutti i layer attivi prima "
-            "di lanciare l'eventuale cue di avvio o mostrare il countdown su sfondo pulito."
-        )
-        self.chk_clear_layers_on_start.setChecked(cfg.clear_layers_on_start)
-        l_zero.addWidget(self.chk_clear_layers_on_start)
-
-        start_act_row = QHBoxLayout()
-        start_act_row.addWidget(self._lbl("All'avvio:"))
-        self.combo_start_action = QComboBox()
-        self.combo_start_action.addItem("Nessuna azione (solo timer)", "none")
-        self.combo_start_action.addItem("Lancia Cue / Gruppo specifico…", "fire_cue")
-        self.combo_start_action.addItem("Esegui GO (prossima in Standby)", "go_next")
-        self.combo_start_action.setCurrentIndex(max(0, self.combo_start_action.findData(cfg.start_action)))
-        start_act_row.addWidget(self.combo_start_action, 1)
-        l_zero.addLayout(start_act_row)
-
-        start_cue_row = QHBoxLayout()
-        start_cue_row.addWidget(self._lbl("Cue di avvio:"))
-        self.combo_start_cue = QComboBox()
-        self.combo_start_cue.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        start_cue_row.addWidget(self.combo_start_cue, 1)
-        l_zero.addLayout(start_cue_row)
+        lbl_sub_act = self._sub_header("🎬 Evento Automatico allo Scoccare di 00:00")
+        l_zero.addWidget(lbl_sub_act)
 
         act_row = QHBoxLayout()
-        act_row.addWidget(self._lbl("Allo ZERO:"))
+        act_row.setSpacing(8)
+        act_row.addWidget(self._lbl("Azione a 00:00:"))
         self.combo_zero_action = QComboBox()
-        self.combo_zero_action.addItem("Nessuna azione (solo timer)", "none")
+        self.combo_zero_action.addItem("Nessuna azione (chiudi solo il timer)", "none")
         self.combo_zero_action.addItem("Lancia Cue / Gruppo specifico…", "fire_cue")
-        self.combo_zero_action.addItem("Esegui GO (prossima in Standby)", "go_next")
+        self.combo_zero_action.addItem("Esegui GO (prossima Cue in Standby)", "go_next")
         self.combo_zero_action.setCurrentIndex(max(0, self.combo_zero_action.findData(cfg.zero_action)))
         act_row.addWidget(self.combo_zero_action, 1)
         l_zero.addLayout(act_row)
 
-        cue_row = QHBoxLayout()
-        cue_row.addWidget(self._lbl("Cue da avviare:"))
+        self._zero_cue_row_widget = QWidget()
+        self._zero_cue_row_widget.setObjectName("subRow")
+        cue_row = QHBoxLayout(self._zero_cue_row_widget)
+        cue_row.setContentsMargins(0, 0, 0, 0)
+        cue_row.setSpacing(8)
+        cue_row.addWidget(self._lbl("Cue allo ZERO:"))
         self.combo_zero_cue = QComboBox()
         self.combo_zero_cue.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         cue_row.addWidget(self.combo_zero_cue, 1)
-        l_zero.addLayout(cue_row)
+        l_zero.addWidget(self._zero_cue_row_widget)
 
         msg_row = QHBoxLayout()
-        msg_row.addWidget(self._lbl("Testo allo ZERO:"))
+        msg_row.setSpacing(6)
+        msg_row.addWidget(self._lbl("Scritta a 00:00:"))
         self.edit_zero_msg = QLineEdit(cfg.zero_message)
-        self.edit_zero_msg.setPlaceholderText("Opzionale (es. BUON 2026! oppure TEMPO SCADUTO)")
+        self.edit_zero_msg.setPlaceholderText("Opzionale (es. BUON 2027! o TEMPO SCADUTO — vuoto = nascondi subito)")
+        self.edit_zero_msg.setToolTip(
+            "Se compilato, a 00:00 mostra questo messaggio a centro schermo per i secondi indicati.\n"
+            "Consiglio: se allo ZERO lanci già un Video con grafica propria, lascialo vuoto."
+        )
         msg_row.addWidget(self.edit_zero_msg, 1)
         self.spin_zero_msg_sec = QSpinBox()
         self.spin_zero_msg_sec.setRange(1, 30)
         self.spin_zero_msg_sec.setSuffix(" s")
+        self.spin_zero_msg_sec.setToolTip("Durata di permanenza a schermo della scritta finale")
         self.spin_zero_msg_sec.setValue(round(cfg.zero_message_sec))
         msg_row.addWidget(self._wrap_pm(self.spin_zero_msg_sec, width=54))
         l_zero.addLayout(msg_row)
-        left_lay.addWidget(c_zero)
+
+        left_lay.addWidget(self._card_zero)
         left_lay.addStretch(1)
 
         scroll = QScrollArea(self)
@@ -838,75 +1128,142 @@ class CountdownDialog(QDialog):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setWidget(left_widget)
 
-        # Right column: live 16:9 preview + action buttons
+        # ══════════════════════════════════════════════════════════════
+        # COLONNA DESTRA · CONSOLE DI REGIA, ANTEPRIMA & GUIDA
+        # ══════════════════════════════════════════════════════════════
         right_col = QVBoxLayout()
-        right_col.setSpacing(8)
-        lbl_p = QLabel("Anteprima grafica trasparente (16:9):")
-        lbl_p.setStyleSheet("color: #e2e8f0; font-weight: bold; font-size: 11px;")
-        right_col.addWidget(lbl_p)
+        right_col.setSpacing(6)
+
+        prev_card = QFrame()
+        prev_card.setObjectName("stepCard")
+        prev_lay = QVBoxLayout(prev_card)
+        prev_lay.setContentsMargins(10, 7, 10, 7)
+        prev_lay.setSpacing(5)
+
+        prev_hdr = QHBoxLayout()
+        lbl_p = QLabel("👁 ANTEPRIMA LIVE (16:9 TRASPARENTE)")
+        lbl_p.setStyleSheet("color: #38bdf8; font-weight: bold; font-size: 10.5px; border: none; background: transparent;")
+        prev_hdr.addWidget(lbl_p)
+        prev_hdr.addStretch(1)
+        self.chk_preview_climax = _CrispCheckBox("✨ −8 s (Climax)")
+        self.chk_preview_climax.setToolTip("Simula sull'anteprima l'effetto numeri giganti degli ultimi 10 secondi")
+        self.chk_preview_climax.setStyleSheet("color: #fbbf24; font-size: 10px; font-weight: bold;")
+        prev_hdr.addWidget(self.chk_preview_climax)
+        self.chk_preview_zero_msg = _CrispCheckBox("🎉 00:00")
+        self.chk_preview_zero_msg.setToolTip("Simula sull'anteprima la scritta finale allo ZERO")
+        self.chk_preview_zero_msg.setStyleSheet("color: #7dd3fc; font-size: 10px; font-weight: bold;")
+        prev_hdr.addWidget(self.chk_preview_zero_msg)
+        prev_lay.addLayout(prev_hdr)
+
         self.preview_box = _CountdownPreviewBox()
         self.preview_box.banner_dragged.connect(self._on_banner_dragged)
         self.preview_box.banner_reset.connect(self._on_banner_reset)
-        right_col.addWidget(self.preview_box, 0, Qt.AlignmentFlag.AlignCenter)
+        prev_lay.addWidget(self.preview_box, 0, Qt.AlignmentFlag.AlignCenter)
 
-        prev_mode_row = QHBoxLayout()
-        self.chk_preview_climax = QCheckBox("Mostra anteprima ultimi 10 s (zoom)")
-        self.chk_preview_climax.setStyleSheet("color: #fbbf24; font-size: 11px;")
-        prev_mode_row.addWidget(self.chk_preview_climax)
-        prev_mode_row.addStretch(1)
-        right_col.addLayout(prev_mode_row)
+        lbl_drag_hint = QLabel("Trascina sull'anteprima per spostare il Titolo fisso · Doppio clic per ricentrarlo")
+        lbl_drag_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lbl_drag_hint.setStyleSheet("color: #7c8da5; font-size: 9.5px; border: none; background: transparent;")
+        prev_lay.addWidget(lbl_drag_hint)
+        right_col.addWidget(prev_card)
 
-        # Main transport buttons
-        self.btn_arm_start = QPushButton("⏳ ARMA / AVVIA COUNTDOWN")
-        self.btn_arm_start.setMinimumHeight(40)
+        # Live Sequence Summary Card ("Cosa succederà")
+        sum_card, sum_lay, _ = self._step_card(
+            "✓",
+            "RIEPILOGO SEQUENZA PROGRAMMATA",
+            "",
+        )
+        self.lbl_flow_summary = QLabel("")
+        self.lbl_flow_summary.setWordWrap(True)
+        self.lbl_flow_summary.setStyleSheet(
+            "border: none; background: transparent; color: #e2e8f0; font-size: 11px;"
+        )
+        sum_lay.addWidget(self.lbl_flow_summary)
+        right_col.addWidget(sum_card)
+
+        # Transport Deck
+        self.btn_arm_start = QPushButton("⏳ ARMA / AVVIA TIMER")
+        self.btn_arm_start.setMinimumHeight(42)
         self.btn_arm_start.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_arm_start.setStyleSheet(
             "QPushButton { background-color: #059669; color: #ffffff; border: 1px solid #34d399; "
-            "border-radius: 6px; font-weight: bold; font-size: 13px; }"
+            "border-radius: 6px; font-weight: bold; font-size: 13px; padding: 0 10px; }"
             "QPushButton:hover { background-color: #10b981; }"
         )
         self.btn_arm_start.clicked.connect(self._on_arm_start)
         right_col.addWidget(self.btn_arm_start)
 
         sub_btns = QHBoxLayout()
+        sub_btns.setSpacing(6)
+        ctrl_btn_style = (
+            "QPushButton { background-color: #1e293b; color: #e2e8f0; border: 1px solid #475569; "
+            "border-radius: 5px; font-weight: bold; font-size: 11px; padding: 6px 8px; }"
+            "QPushButton:hover:enabled { border-color: #38bdf8; background-color: #263449; }"
+            "QPushButton:disabled { background-color: #0f172a; color: #475569; border-color: #1e293b; }"
+        )
         self.btn_pause = QPushButton("⏸ Pausa", self)
+        self.btn_pause.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_pause.setStyleSheet(ctrl_btn_style)
         self.btn_pause.clicked.connect(self._ctrl.pause_toggle)
+
+        self.btn_minus10 = QPushButton("−10 s", self)
+        self.btn_minus10.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_minus10.setStyleSheet(ctrl_btn_style)
+        self.btn_minus10.setToolTip("Sottrai 10 secondi al conto alla rovescia in corso")
+        self.btn_minus10.clicked.connect(self._on_sub_10s)
+
         self.btn_plus30 = QPushButton("+30 s", self)
+        self.btn_plus30.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_plus30.setStyleSheet(ctrl_btn_style)
+        self.btn_plus30.setToolTip("Aggiungi 30 secondi al conto alla rovescia in corso")
         self.btn_plus30.clicked.connect(self._on_add_30s)
+
         self.btn_stop = QPushButton("⏹ Ferma / Disarma", self)
+        self.btn_stop.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_stop.setStyleSheet(
             "QPushButton { background-color: #7f1d1d; color: #fecaca; border: 1px solid #ef4444; "
-            "border-radius: 5px; font-weight: bold; padding: 6px 10px; }"
-            "QPushButton:hover { background-color: #991b1b; }"
+            "border-radius: 5px; font-weight: bold; font-size: 11px; padding: 6px 10px; }"
+            "QPushButton:hover { background-color: #991b1b; color: #ffffff; }"
         )
         self.btn_stop.clicked.connect(self._on_stop_clicked)
-        sub_btns.addWidget(self.btn_pause)
-        sub_btns.addWidget(self.btn_plus30)
-        sub_btns.addWidget(self.btn_stop)
+
+        sub_btns.addWidget(self.btn_pause, 2)
+        sub_btns.addWidget(self.btn_minus10, 1)
+        sub_btns.addWidget(self.btn_plus30, 1)
+        sub_btns.addWidget(self.btn_stop, 2)
         right_col.addLayout(sub_btns)
 
-        self.btn_quick_test = QPushButton("🧪 Prova rapida 15 s (simula climax + ZERO)")
+        self.btn_quick_test = QPushButton("🧪 Prova Completa 15 s (collauda Avvio → Climax 10 s → Audio → ZERO)")
         self.btn_quick_test.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_quick_test.setToolTip(
+            "Esegue un vero ciclo di prova di 15 secondi sullo schermo selezionato,\n"
+            "inclusi suoni Master Sala ed eventuali Cue di avvio / Cue allo ZERO."
+        )
         self.btn_quick_test.setStyleSheet(
-            "QPushButton { background-color: #1e3a5f; color: #bae6fd; border: 1px solid #38bdf8; "
-            "border-radius: 5px; font-weight: bold; padding: 7px 10px; }"
-            "QPushButton:hover { background-color: #0284c7; color: #ffffff; }"
+            "QPushButton { background-color: #172b46; color: #bae6fd; border: 1px solid #38bdf8; "
+            "border-radius: 5px; font-weight: bold; font-size: 11px; padding: 7px 10px; }"
+            "QPushButton:hover:enabled { background-color: #0284c7; color: #ffffff; }"
+            "QPushButton:disabled { background-color: #0f172a; color: #475569; border-color: #1e293b; }"
         )
         self.btn_quick_test.clicked.connect(self._on_quick_test)
         right_col.addWidget(self.btn_quick_test)
 
-        # Compact quick-guide box filling the bottom-right area
-        guide_box, guide_lay = self._card("💡 GUIDA RAPIDA")
+        # Updated Clear Mini-Guide
+        guide_box, guide_lay, _ = self._step_card("💡", "GUIDA RAPIDA OPERATORE", "")
         guide_lbl = QLabel(
-            "• <b>Orologio (es. Capodanno 00:00:00)</b>: premi <b>ARMA</b> → resta in attesa e "
-            "<b>appare da solo sullo schermo</b> ai secondi impostati in <i>Appare prima di</i>, "
-            "poi allo ZERO avvia subito la Cue/Gruppo scelta.<br>"
-            "• <b>Conto alla rovescia</b>: parte subito per i min/sec impostati (con <b>Pausa</b> e <b>+30 s</b>).<br>"
-            "• <b>Cronometro</b>: conta in avanti da <code>00:00</code> (con <b>Pausa</b>, <b>Ferma</b> e azioni opzionali all'avvio).<br>"
-            "• <b>Sicurezza Live</b>: <b>PANIC (Esc ×2)</b> e <b>Blackout</b> fermano e disarmano subito il timer."
+            "<b>1. Flusso naturale (Passi 1 → 5):</b> scegli <i>Quando</i> (1) → <i>Dove</i> (2, "
+            "<b>Layer 3</b> sovrappone il timer in trasparenza sopra i video) → <i>Grafica</i> (3) → "
+            "eventuale <i>Cue d'Avvio</i> (4) e <i>Suoni/Cue a 00:00</i> (5).<br>"
+            "<b>2. Ora Esatta vs Durata:</b> in <i>Ora Esatta</i> premi <b>ARMA</b> anche molto prima "
+            "(resta invisibile e compare da solo a <i>Appare in scena</i>); in <i>Conto alla Rovescia</i> "
+            "parte subito e puoi usare <b>Pausa</b>, <b>−10 s</b> e <b>+30 s</b> dal vivo.<br>"
+            "<b>3. Audio & Salvataggio:</b> i suoni escono sul <b>Master Sala</b> (testabili con <b>🔊 Prova</b>). "
+            "Tutte le impostazioni del Timer vengono <b>salvate nel progetto <code>.blindcue</code></b> "
+            "(sempre disarmate all'apertura).<br>"
+            "<b>4. Emergenza Palco:</b> <b>⏹ Ferma</b>, <b>Blackout (Ctrl+B)</b>, <b>Fade All (Shift+Esc)</b> "
+            "e <b>PANIC (Esc ×2)</b> spengono all'istante timer, suoni e scatti automatici."
         )
         guide_lbl.setWordWrap(True)
-        guide_lbl.setStyleSheet("border: none; background: transparent; color: #94a3b8; font-size: 11px;")
+        guide_lbl.setStyleSheet("border: none; background: transparent; color: #94a3b8; font-size: 10.5px;")
         guide_lay.addWidget(guide_lbl)
         right_col.addWidget(guide_box)
         right_col.addStretch(1)
@@ -925,8 +1282,12 @@ class CountdownDialog(QDialog):
         self.refresh_cue_catalog()
         self._update_color_buttons()
         self._update_mode_visibility()
+        self._on_status_changed(self._ctrl.state(), "Disarmato" if not self._ctrl.is_active() else self.lbl_state.text())
         self._refresh_sys_clock()
         self._refresh_preview()
+        self._refresh_flow_summary()
+
+    # ── UI Builders ───────────────────────────────────────────────────
 
     @staticmethod
     def _lbl(text: str) -> QLabel:
@@ -935,26 +1296,35 @@ class CountdownDialog(QDialog):
         return lbl
 
     @staticmethod
+    def _muted_lbl(text: str) -> QLabel:
+        lbl = QLabel(text)
+        lbl.setStyleSheet("border: none; background: transparent; color: #64748b; font-size: 10px;")
+        return lbl
+
+    @staticmethod
+    def _sub_header(text: str) -> QLabel:
+        lbl = QLabel(text)
+        lbl.setStyleSheet(
+            "border: none; background: transparent; color: #93c5fd; font-size: 10.5px; font-weight: bold;"
+        )
+        return lbl
+
+    @staticmethod
     def _wrap_pm(spin: QAbstractSpinBox, *, width: int = 68) -> QWidget:
         """Wrap spinbox/timeedit in a crisp unified [ − | value | + ] control."""
-        spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         spin.setFixedWidth(width)
         spin.setFixedHeight(26)
-        spin.setStyleSheet(
-            "QSpinBox, QTimeEdit { background-color: #0b1220; color: #f8fafc; "
-            "border: 1px solid #475569; border-radius: 4px; padding: 2px 4px; font-weight: bold; } "
-            "QSpinBox:disabled, QTimeEdit:disabled { color: #64748b; border-color: #1e293b; background-color: #0d131f; }"
-        )
         box = QWidget()
+        box.setObjectName("pmBox")
         lay = QHBoxLayout(box)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(3)
         btn_style = (
             "QPushButton { background-color: #1e293b; color: #f8fafc; border: 1px solid #475569; "
             "border-radius: 4px; font-weight: bold; font-size: 14px; padding: 0; }"
-            "QPushButton:hover { background-color: #0284c7; border-color: #38bdf8; }"
-            "QPushButton:pressed { background-color: #0369a1; }"
+            "QPushButton:hover:enabled { background-color: #0284c7; border-color: #38bdf8; }"
+            "QPushButton:pressed:enabled { background-color: #0369a1; }"
             "QPushButton:disabled { background-color: #0f172a; color: #475569; border-color: #1e293b; }"
         )
         b_minus = QPushButton("−")
@@ -973,20 +1343,44 @@ class CountdownDialog(QDialog):
         return box
 
     @staticmethod
-    def _card(title: str) -> tuple[QFrame, QVBoxLayout]:
+    def _step_card(step_badge: str, title: str, subtitle: str) -> tuple[QFrame, QVBoxLayout, QLabel]:
         f = QFrame()
-        f.setStyleSheet(
-            "QFrame { background-color: #101723; border: 1px solid #223044; border-radius: 6px; }"
-        )
+        f.setObjectName("stepCard")
         lay = QVBoxLayout(f)
-        lay.setContentsMargins(8, 5, 8, 5)
-        lay.setSpacing(4)
-        lbl = QLabel(title)
-        lbl.setStyleSheet("color: #38bdf8; font-weight: bold; font-size: 10px; border: none; background: transparent;")
-        lay.addWidget(lbl)
-        return f, lay
+        lay.setContentsMargins(10, 7, 10, 8)
+        lay.setSpacing(5)
+
+        hdr = QHBoxLayout()
+        hdr.setSpacing(7)
+        badge = QLabel(step_badge)
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        badge.setFixedSize(20, 20)
+        badge.setStyleSheet(
+            "background-color: #0284c7; color: #ffffff; border: none; border-radius: 10px; "
+            "font-weight: bold; font-size: 10px;"
+        )
+        hdr.addWidget(badge)
+        lbl_title = QLabel(title)
+        lbl_title.setStyleSheet(
+            "color: #38bdf8; font-weight: bold; font-size: 10.5px; border: none; background: transparent;"
+        )
+        hdr.addWidget(lbl_title, 1)
+        lay.addLayout(hdr)
+
+        lbl_sub = QLabel(subtitle)
+        lbl_sub.setWordWrap(True)
+        lbl_sub.setStyleSheet(
+            "color: #7c8da5; font-size: 10px; border: none; background: transparent;"
+        )
+        lbl_sub.setVisible(bool(subtitle))
+        lay.addWidget(lbl_sub)
+        return f, lay, lbl_sub
+
+    # ── Wiring & Config Sync ──────────────────────────────────────────
 
     def _wire_preview_signals(self) -> None:
+        self.chk_preview_climax.toggled.connect(self._on_preview_climax_toggled)
+        self.chk_preview_zero_msg.toggled.connect(self._on_preview_zero_toggled)
         for sig in (
             self.rad_clock.toggled,
             self.rad_duration.toggled,
@@ -1011,34 +1405,220 @@ class CountdownDialog(QDialog):
             self.combo_start_cue.currentIndexChanged,
             self.combo_zero_action.currentIndexChanged,
             self.combo_zero_cue.currentIndexChanged,
-            self.chk_preview_climax.toggled,
+            self.edit_zero_msg.textChanged,
+            self.spin_zero_msg_sec.valueChanged,
         ):
             sig.connect(self._on_ui_changed)
 
+    def _on_preview_climax_toggled(self, checked: bool) -> None:
+        if checked and self.chk_preview_zero_msg.isChecked():
+            self.chk_preview_zero_msg.blockSignals(True)
+            self.chk_preview_zero_msg.setChecked(False)
+            self.chk_preview_zero_msg.blockSignals(False)
+        self._refresh_preview()
+
+    def _on_preview_zero_toggled(self, checked: bool) -> None:
+        if checked and self.chk_preview_climax.isChecked():
+            self.chk_preview_climax.blockSignals(True)
+            self.chk_preview_climax.setChecked(False)
+            self.chk_preview_climax.blockSignals(False)
+        self._refresh_preview()
+
+    def _set_duration_preset(self, mins: int) -> None:
+        if self._ctrl.is_active():
+            return
+        self.spin_dur_min.blockSignals(True)
+        self.spin_dur_sec.blockSignals(True)
+        self.spin_dur_min.setValue(max(0, int(mins)))
+        self.spin_dur_sec.setValue(0)
+        self.spin_dur_min.blockSignals(False)
+        self.spin_dur_sec.blockSignals(False)
+        self._on_ui_changed()
+
+    def load_config(self, cfg: CountdownConfig) -> None:
+        """Load a CountdownConfig into all UI widgets cleanly without intermediate signal storms."""
+        clean = CountdownConfig.from_dict(cfg.to_dict())
+        self._loading_cfg = True
+        try:
+            self._color = clean.color
+            self._accent = clean.accent_color
+            self._banner_pos_x = clean.banner_pos_x
+            self._banner_pos_y = clean.banner_pos_y
+
+            self.rad_clock.setChecked(clean.mode == "clock")
+            self.rad_duration.setChecked(clean.mode == "duration")
+            self.rad_stopwatch.setChecked(clean.mode == "stopwatch")
+
+            h, m, s = (int(x) for x in normalize_hms(clean.target_time).split(":"))
+            self.time_target.setTime(QTime(h, m, s))
+            self.spin_auto_show.setValue(clean.auto_show_sec)
+            self.spin_dur_min.setValue(clean.duration_sec // 60)
+            self.spin_dur_sec.setValue(clean.duration_sec % 60)
+
+            self.combo_output.setCurrentIndex(0 if clean.output_target == "A" else 1)
+            self.combo_layer.setCurrentIndex(max(0, self.combo_layer.findData(clean.layer)))
+
+            self.combo_style.setCurrentIndex(max(0, self.combo_style.findData(clean.style)))
+            pos_key = clean.position if clean.position in self._pos_buttons else "bottom_center"
+            self._pos_buttons[pos_key].setChecked(True)
+            self.spin_scale.setValue(round(clean.scale * 100))
+            self.chk_box.setChecked(clean.box)
+            self.chk_climax.setChecked(clean.climax_10s)
+            self.edit_banner_text.setText(clean.banner_text)
+            self.spin_banner_size.setValue(clean.banner_size)
+
+            self.chk_clear_layers_on_start.setChecked(clean.clear_layers_on_start)
+            self.combo_start_action.setCurrentIndex(max(0, self.combo_start_action.findData(clean.start_action)))
+
+            self.combo_tick_sound.setCurrentIndex(max(0, self.combo_tick_sound.findData(clean.tick_sound)))
+            self.combo_zero_sound.setCurrentIndex(max(0, self.combo_zero_sound.findData(clean.zero_sound)))
+            self.spin_sound_vol.setValue(clean.sound_volume)
+            self.combo_zero_action.setCurrentIndex(max(0, self.combo_zero_action.findData(clean.zero_action)))
+            self.edit_zero_msg.setText(clean.zero_message)
+            self.spin_zero_msg_sec.setValue(round(clean.zero_message_sec))
+
+            cues = self._cue_catalog_provider() or []
+            self._populate_cue_combo(self.combo_start_cue, clean.start_cue_id, cues, preserve_current=False)
+            self._populate_cue_combo(self.combo_zero_cue, clean.zero_cue_id, cues, preserve_current=False)
+            self._update_color_buttons()
+        finally:
+            self._loading_cfg = False
+        self._update_mode_visibility()
+        self._refresh_sys_clock()
+        self._refresh_preview()
+        self._refresh_flow_summary()
+
     def _on_ui_changed(self, *_args) -> None:
+        if self._loading_cfg:
+            return
         self._update_mode_visibility()
         self._ctrl.set_config(self.current_config())
         self._refresh_sys_clock()
         self._refresh_preview()
+        self._refresh_flow_summary()
 
     def _update_mode_visibility(self) -> None:
         is_clock = self.rad_clock.isChecked()
         is_dur = self.rad_duration.isChecked()
         is_sw = self.rad_stopwatch.isChecked()
-        self._clock_row_widget.setEnabled(is_clock)
-        self.time_target.setEnabled(is_clock)
-        self.spin_auto_show.setEnabled(is_clock)
-        self.lbl_resolved_target.setEnabled(is_clock)
-        self._dur_row_widget.setEnabled(is_dur)
-        self.spin_dur_min.setEnabled(is_dur)
-        self.spin_dur_sec.setEnabled(is_dur)
-        self.btn_pause.setEnabled(is_dur or is_sw)
-        self.btn_plus30.setEnabled(is_dur)
-        self.combo_start_cue.setEnabled(self.combo_start_action.currentData() == "fire_cue")
-        self.combo_zero_cue.setEnabled(self.combo_zero_action.currentData() == "fire_cue")
+        active = self._ctrl.is_active()
+        state = self._ctrl.state()
 
-    def _populate_cue_combo(self, combo: QComboBox, fallback_id: int | None, cues: list[Any]) -> None:
-        cur_id = combo.currentData()
+        # Show ONLY the timing sub-panel of the chosen mode so Step 1 is clean and self-explanatory
+        self._clock_row_widget.setVisible(is_clock)
+        self._dur_row_widget.setVisible(is_dur)
+        self._sw_row_widget.setVisible(is_sw)
+
+        if is_clock:
+            self.lbl_mode_sub.setText(
+                "Agganciato all'orologio del PC: premi ARMA in anticipo, entrerà in scena da solo prima dello scatto."
+            )
+        elif is_dur:
+            self.lbl_mode_sub.setText(
+                "Parte subito al tuo comando per la durata impostata (controllabile dal vivo con Pausa, −10 s e +30 s)."
+            )
+        else:
+            self.lbl_mode_sub.setText(
+                "Conta il tempo trascorso in avanti partendo da 00:00 (con Pausa e Ferma)."
+            )
+
+        # Lock structural mode/time/output routing while armed or on-air to avoid mid-flight desyncs
+        self.lbl_active_lock.setVisible(active)
+        for w in (
+            self.rad_clock,
+            self.rad_duration,
+            self.rad_stopwatch,
+            self._clock_row_widget,
+            self.time_target,
+            self.spin_auto_show,
+            self._pm_time_target,
+            self._pm_auto_show,
+            self._dur_row_widget,
+            self.spin_dur_min,
+            self.spin_dur_sec,
+            self._pm_dur_min,
+            self._pm_dur_sec,
+            self.combo_output,
+            self.combo_layer,
+        ):
+            w.setEnabled(not active)
+        for pb in self._preset_dur_btns:
+            pb.setEnabled(not active and is_dur)
+        self.lbl_resolved_target.setEnabled(is_clock)
+
+        # Stopwatch never counts down to 10..0: disable countdown-only options cleanly
+        has_countdown_end = not is_sw
+        self.chk_climax.setEnabled(has_countdown_end)
+        self.chk_preview_climax.setEnabled(has_countdown_end)
+        self.chk_preview_zero_msg.setEnabled(has_countdown_end)
+        self._card_zero.setEnabled(has_countdown_end)
+        self.lbl_zero_sub.setText(
+            "Suoni sull'uscita Master Sala e lancio automatico della scena finale all'istante esatto dello ZERO."
+            if has_countdown_end
+            else "Non applicabile in modalità Cronometro (il cronometro conta solo in avanti e non ha uno ZERO)."
+        )
+
+        # Enable cue selectors only when "fire_cue" is chosen
+        want_start_cue = self.combo_start_action.currentData() == "fire_cue"
+        self.combo_start_cue.setEnabled(want_start_cue)
+        self._start_cue_row_widget.setVisible(want_start_cue)
+
+        want_zero_cue = self.combo_zero_action.currentData() == "fire_cue"
+        self.combo_zero_cue.setEnabled(has_countdown_end and want_zero_cue)
+        self._zero_cue_row_widget.setVisible(want_zero_cue)
+
+        self.btn_reset_banner.setEnabled(bool(self.edit_banner_text.text().strip()))
+
+        # Transport buttons adaptation
+        is_quick = getattr(self._ctrl, "_is_quick_test", False)
+        can_pause = (is_dur or is_sw or is_quick) and state in ("RUNNING", "PAUSED")
+        can_nudge = (is_dur or is_quick) and state in ("RUNNING", "PAUSED")
+        self.btn_pause.setEnabled(is_dur or is_sw or is_quick)
+        self.btn_minus10.setEnabled(can_nudge or (is_dur and not active))
+        self.btn_plus30.setEnabled(can_nudge or (is_dur and not active))
+        self.btn_quick_test.setEnabled(has_countdown_end)
+
+        if state == "PAUSED":
+            self.btn_pause.setText("▶ Riprendi")
+            self.btn_pause.setStyleSheet(
+                "QPushButton { background-color: #78350f; color: #fde68a; border: 1px solid #f59e0b; "
+                "border-radius: 5px; font-weight: bold; font-size: 11px; padding: 6px 8px; }"
+                "QPushButton:hover { background-color: #92400e; color: #ffffff; }"
+            )
+        else:
+            self.btn_pause.setText("⏸ Pausa")
+            self.btn_pause.setStyleSheet(
+                "QPushButton { background-color: #1e293b; color: #e2e8f0; border: 1px solid #475569; "
+                "border-radius: 5px; font-weight: bold; font-size: 11px; padding: 6px 8px; }"
+                "QPushButton:hover:enabled { border-color: #38bdf8; background-color: #263449; }"
+                "QPushButton:disabled { background-color: #0f172a; color: #475569; border-color: #1e293b; }"
+            )
+            if active and not can_pause:
+                self.btn_pause.setEnabled(False)
+
+        t = self.time_target.time()
+        hms = f"{t.hour():02d}:{t.minute():02d}:{t.second():02d}"
+        dur_sec = max(3, self.spin_dur_min.value() * 60 + self.spin_dur_sec.value())
+        if active:
+            self.btn_arm_start.setText("🔄 RIAVVIA / RI-ARMA DALL'INIZIO")
+        elif is_clock:
+            self.btn_arm_start.setText(f"⏳ ARMA TIMER PER LE {hms}")
+        elif is_sw:
+            self.btn_arm_start.setText("▶ AVVIA CRONOMETRO DA 00:00")
+        else:
+            self.btn_arm_start.setText(
+                f"▶ AVVIA CONTO ALLA ROVESCIA ({format_countdown_text(float(dur_sec))})"
+            )
+
+    def _populate_cue_combo(
+        self,
+        combo: QComboBox,
+        fallback_id: int | None,
+        cues: list[Any],
+        *,
+        preserve_current: bool = True,
+    ) -> None:
+        cur_id = combo.currentData() if preserve_current else None
         if cur_id is None:
             cur_id = fallback_id
         combo.blockSignals(True)
@@ -1060,13 +1640,19 @@ class CountdownDialog(QDialog):
         cfg = self._ctrl.config()
         self._populate_cue_combo(self.combo_start_cue, cfg.start_cue_id, cues)
         self._populate_cue_combo(self.combo_zero_cue, cfg.zero_cue_id, cues)
+        if hasattr(self, "lbl_flow_summary"):
+            self._refresh_flow_summary()
 
     def current_config(self) -> CountdownConfig:
         t = self.time_target.time()
         hms = f"{t.hour():02d}:{t.minute():02d}:{t.second():02d}"
         dur = max(3, self.spin_dur_min.value() * 60 + self.spin_dur_sec.value())
         pos_key = next((k for k, b in self._pos_buttons.items() if b.isChecked()), "bottom_center")
-        mode_val = "clock" if self.rad_clock.isChecked() else ("stopwatch" if self.rad_stopwatch.isChecked() else "duration")
+        mode_val = (
+            "clock"
+            if self.rad_clock.isChecked()
+            else ("stopwatch" if self.rad_stopwatch.isChecked() else "duration")
+        )
         return CountdownConfig(
             mode=mode_val,
             target_time=hms,
@@ -1097,6 +1683,67 @@ class CountdownDialog(QDialog):
             banner_size=self.spin_banner_size.value(),
         )
 
+    def _describe_action_html(self, action: str, combo_cue: QComboBox, empty_label: str) -> str:
+        if action == "go_next":
+            return "esegue <b style='color:#6ee7b7;'>GO (prossima Cue in Standby)</b>"
+        if action == "fire_cue":
+            if combo_cue.currentData() is None:
+                return "<b style='color:#f87171;'>⚠ nessuna Cue selezionata (sceglila dal menu!)</b>"
+            return f"avvia <b style='color:#6ee7b7;'>{combo_cue.currentText()}</b>"
+        return empty_label
+
+    def _refresh_flow_summary(self) -> None:
+        """Build a concise plain-Italian summary of the full programmed sequence."""
+        cfg = self.current_config()
+        dest = f"<b>Uscita {cfg.output_target} · Layer {cfg.layer}</b>"
+
+        start_parts: list[str] = []
+        if cfg.clear_layers_on_start:
+            start_parts.append("sfuma i layer in onda")
+        if cfg.start_action != "none":
+            start_parts.append(self._describe_action_html(cfg.start_action, self.combo_start_cue, ""))
+        start_suffix = f" ({' + '.join(start_parts)})" if start_parts else ""
+
+        if cfg.mode == "stopwatch":
+            line1 = f"<b>1. Avvio:</b> parte subito da <code>00:00</code> su {dest}{start_suffix}."
+            line2 = "<b>2. Scorrimento:</b> conta in avanti finché non premi <b>Pausa</b> o <b>Ferma</b>."
+            self.lbl_flow_summary.setText(f"{line1}<br>{line2}")
+            return
+
+        if cfg.mode == "clock":
+            appear = (
+                f"entra in automatico <b>{cfg.auto_show_sec} s prima</b>"
+                if cfg.auto_show_sec > 0
+                else "compare <b>subito all'armamento</b>"
+            )
+            line1 = f"<b>1. Ingresso:</b> {appear} su {dest}{start_suffix} verso le <b>{cfg.target_time}</b>."
+        else:
+            line1 = (
+                f"<b>1. Ingresso:</b> parte subito per <b>{format_countdown_text(float(cfg.duration_sec))}</b> "
+                f"su {dest}{start_suffix}."
+            )
+
+        climax_bits: list[str] = []
+        if cfg.climax_10s:
+            climax_bits.append("Climax numeri giganti al centro")
+        else:
+            climax_bits.append(f"stile <i>{self.combo_style.currentText()}</i>")
+        if cfg.tick_sound != "none":
+            climax_bits.append(f"audio <i>{self.combo_tick_sound.currentText()}</i> ({cfg.sound_volume}%)")
+        line2 = f"<b>2. Ultimi 10 s:</b> {' + '.join(climax_bits)}."
+
+        zero_bits: list[str] = []
+        if cfg.zero_sound != "none":
+            zero_bits.append(f"suono <i>{self.combo_zero_sound.currentText()}</i>")
+        zero_bits.append(
+            self._describe_action_html(cfg.zero_action, self.combo_zero_cue, "chiude il timer")
+        )
+        if cfg.zero_message:
+            zero_bits.append(f"scritta <b>“{cfg.zero_message}”</b> ({cfg.zero_message_sec:.0f} s)")
+        line3 = f"<b>3. A 00:00:</b> {' → '.join(zero_bits)}."
+
+        self.lbl_flow_summary.setText(f"{line1}<br>{line2}<br>{line3}")
+
     def _on_banner_dragged(self, nx: float, ny: float) -> None:
         if not self.edit_banner_text.text().strip():
             return
@@ -1119,17 +1766,38 @@ class CountdownDialog(QDialog):
             hms = f"{t.hour():02d}:{t.minute():02d}:{t.second():02d}"
             target_dt = resolve_next_clock_target(hms, now)
             rem = max(0.0, (target_dt - now).total_seconds())
+            auto_s = self.spin_auto_show.value()
+            if auto_s > 0:
+                enter_dt = target_dt - timedelta(seconds=auto_s)
+                enter_txt = (
+                    f"entra alle {enter_dt.strftime('%H:%M:%S')}"
+                    if enter_dt > now
+                    else "entrerebbe subito (già dentro la finestra di anticipo)"
+                )
+            else:
+                enter_txt = "visibile subito appena premi ARMA"
             self.lbl_resolved_target.setText(
-                f"Prossimo scatto: {target_dt.strftime('%d/%m/%Y %H:%M:%S')} (mancano {format_countdown_text(rem)})"
+                f"🎯 Scatto: {target_dt.strftime('%d/%m/%Y alle %H:%M:%S')} · "
+                f"Mancano {format_countdown_text(rem)} · {enter_txt}"
             )
 
     def _refresh_preview(self) -> None:
         cfg = self.current_config()
-        sample_rem = 7.92 if self.chk_preview_climax.isChecked() else 42.0
-        sample_tot = 60.0
-        img = render_countdown_image(
-            sample_rem, sample_tot, cfg, target_image=self._preview_buffer
-        )
+        if cfg.mode == "stopwatch":
+            sw_cfg = CountdownConfig.from_dict({**cfg.to_dict(), "climax_10s": False})
+            img = render_countdown_image(
+                42.0, 60.0, sw_cfg, target_image=self._preview_buffer
+            )
+        elif self.chk_preview_zero_msg.isChecked():
+            msg = cfg.zero_message or "BUON 2027!"
+            img = render_countdown_image(
+                0.0, 60.0, cfg, final_message=msg, target_image=self._preview_buffer
+            )
+        else:
+            sample_rem = 7.92 if self.chk_preview_climax.isChecked() else 42.0
+            img = render_countdown_image(
+                sample_rem, 60.0, cfg, target_image=self._preview_buffer
+            )
         self._preview_buffer = img
         self.preview_box.set_image(img)
 
@@ -1140,28 +1808,52 @@ class CountdownDialog(QDialog):
         self._ctrl.start_quick_test(15, self.current_config())
 
     def _on_test_tick_sfx(self) -> None:
-        self._ctrl.tick_sound_requested.emit(
-            str(self.combo_tick_sound.currentData() or "none"),
-            self.spin_sound_vol.value(),
-        )
+        kind = str(self.combo_tick_sound.currentData() or "none")
+        if kind == "none":
+            return
+        self._ctrl.tick_sound_requested.emit(kind, max(5, self.spin_sound_vol.value()))
 
     def _on_test_zero_sfx(self) -> None:
-        self._ctrl.zero_sound_requested.emit(
-            str(self.combo_zero_sound.currentData() or "none"),
-            self.spin_sound_vol.value(),
-        )
+        kind = str(self.combo_zero_sound.currentData() or "none")
+        if kind == "none":
+            return
+        self._ctrl.zero_sound_requested.emit(kind, max(5, self.spin_sound_vol.value()))
+
+    def _on_sub_10s(self) -> None:
+        if self._ctrl.is_active():
+            self._ctrl.add_seconds(-10)
+        elif self.rad_duration.isChecked():
+            tot = max(3, self.spin_dur_min.value() * 60 + self.spin_dur_sec.value() - 10)
+            self.spin_dur_min.blockSignals(True)
+            self.spin_dur_sec.blockSignals(True)
+            self.spin_dur_min.setValue(tot // 60)
+            self.spin_dur_sec.setValue(tot % 60)
+            self.spin_dur_min.blockSignals(False)
+            self.spin_dur_sec.blockSignals(False)
+            self._on_ui_changed()
 
     def _on_add_30s(self) -> None:
-        self._ctrl.add_seconds(30)
+        if self._ctrl.is_active():
+            self._ctrl.add_seconds(30)
+        elif self.rad_duration.isChecked():
+            tot = min(999 * 60 + 59, self.spin_dur_min.value() * 60 + self.spin_dur_sec.value() + 30)
+            self.spin_dur_min.blockSignals(True)
+            self.spin_dur_sec.blockSignals(True)
+            self.spin_dur_min.setValue(tot // 60)
+            self.spin_dur_sec.setValue(tot % 60)
+            self.spin_dur_min.blockSignals(False)
+            self.spin_dur_sec.blockSignals(False)
+            self._on_ui_changed()
 
     def _on_stop_clicked(self) -> None:
-        self._ctrl.stop(clear_overlay=True)
+        self._ctrl.stop(clear_overlay=True, stop_sound=True)
 
     def _on_status_changed(self, state: str, text: str) -> None:
-        self.lbl_state.setText(text)
+        display_txt = f"⏹ {text}" if state == "IDLE" and not text.startswith("⏹") else text
+        self.lbl_state.setText(display_txt)
         if state == "RUNNING":
             bg, fg, bd = "#064e3b", "#6ee7b7", "#10b981"
-        elif state == "ARMED_WAITING":
+        elif state in ("ARMED_WAITING", "PAUSED"):
             bg, fg, bd = "#451a03", "#fcd34d", "#f59e0b"
         elif state == "ZERO_MESSAGE":
             bg, fg, bd = "#1e3a8a", "#93c5fd", "#3b82f6"
@@ -1169,8 +1861,9 @@ class CountdownDialog(QDialog):
             bg, fg, bd = "#1e293b", "#cbd5e1", "#334155"
         self.lbl_state.setStyleSheet(
             f"background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
-            "border-radius: 4px; padding: 4px 10px; font-weight: bold; font-size: 11px;"
+            "border-radius: 5px; padding: 4px 12px; font-weight: bold; font-size: 11px;"
         )
+        self._update_mode_visibility()
 
     def _style_btn(self, btn: QPushButton, hex_col: str) -> None:
         fg = "#000000" if QColor(hex_col).lightness() > 128 else "#ffffff"
@@ -1185,14 +1878,14 @@ class CountdownDialog(QDialog):
         self._style_btn(self.btn_accent, self._accent)
 
     def _pick_color(self) -> None:
-        col = QColorDialog.getColor(QColor(self._color), self, "Colore testo timer")
+        col = QColorDialog.getColor(QColor(self._color), self, "Colore numeri e titolo timer")
         if col.isValid():
             self._color = col.name()
             self._update_color_buttons()
             self._on_ui_changed()
 
     def _pick_accent(self) -> None:
-        col = QColorDialog.getColor(QColor(self._accent), self, "Colore enfasi / barra")
+        col = QColorDialog.getColor(QColor(self._accent), self, "Colore accento / barra / climax")
         if col.isValid():
             self._accent = col.name()
             self._update_color_buttons()

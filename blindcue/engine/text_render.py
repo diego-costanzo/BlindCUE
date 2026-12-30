@@ -499,7 +499,7 @@ def render_text_png(spec: dict[str, Any] | None) -> str:
     os.close(fd)
     tmp_path = Path(tmp_name)
     try:
-        if not render_text_image(s).save(str(tmp_path), "PNG"):
+        if not render_text_image(s).save(str(tmp_path), "PNG"):  # type: ignore[call-overload]
             raise OSError(f"Cannot write text cue image: {path}")
         os.replace(tmp_path, path)
     except BaseException:

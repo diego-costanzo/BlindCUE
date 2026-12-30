@@ -40,12 +40,76 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSpinBox,
+    QStyle,
+    QStyleOptionButton,
     QVBoxLayout,
     QWidget,
 )
 
 _POSITIONS = (("top", "In alto"), ("center", "Al centro"), ("bottom", "In basso"))
 _ALIGNS = (("left", "SX"), ("center", "Centro"), ("right", "DX"))
+
+_CRISP_CHECKBOX_STYLE = (
+    "QCheckBox { spacing: 7px; color: #e2e8f0; font-size: 11px; "
+    "background: transparent; border: none; }"
+    "QCheckBox:disabled { color: #64748b; }"
+    "QCheckBox::indicator { width: 16px; height: 16px; border-radius: 4px; "
+    "border: 1.5px solid #64748b; background-color: #0b1220; }"
+    "QCheckBox::indicator:hover:enabled { border-color: #38bdf8; background-color: #132033; }"
+    "QCheckBox::indicator:checked { background-color: #0284c7; border-color: #38bdf8; }"
+    "QCheckBox::indicator:disabled { background-color: #0d131f; border-color: #1e293b; }"
+)
+
+_SPINBOX_STYLE = (
+    "QSpinBox { background-color: #0b1220; color: #f8fafc; "
+    "border: 1px solid #3b4b63; border-radius: 4px; padding: 1px 4px; "
+    "font-weight: bold; font-size: 11px; min-height: 24px; max-height: 26px; }"
+    "QSpinBox:focus { border-color: #38bdf8; }"
+    "QSpinBox::up-button, QSpinBox::down-button { width: 0px; height: 0px; border: none; }"
+    "QSpinBox QLineEdit { background: transparent; color: #f8fafc; border: none; "
+    "padding: 0px; margin: 0px; min-height: 0px; }"
+    "QSpinBox:disabled, QSpinBox:disabled QLineEdit { background-color: #0d131f; "
+    "color: #64748b; border-color: #1e293b; }"
+)
+
+
+class CrispCheckBox(QCheckBox):
+    """Dark-themed QCheckBox with clearly visible box border and crisp white checkmark."""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setStyleSheet(_CRISP_CHECKBOX_STYLE)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if not self.isChecked():
+            return
+        opt = QStyleOptionButton()
+        self.initStyleOption(opt)
+        ind = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, opt, self)
+        if not ind.isValid():
+            return
+        p = QPainter(self)
+        try:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            col = QColor("#ffffff" if self.isEnabled() else "#94a3b8")
+            pen = QPen(col, 2.0)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            x, y, w, h = float(ind.x()), float(ind.y()), float(ind.width()), float(ind.height())
+            p.drawLine(QPointF(x + w * 0.22, y + h * 0.52), QPointF(x + w * 0.44, y + h * 0.75))
+            p.drawLine(QPointF(x + w * 0.44, y + h * 0.75), QPointF(x + w * 0.78, y + h * 0.27))
+        finally:
+            p.end()
+
+
+def _style_spinbox(spin: QSpinBox, width: int = 66) -> None:
+    spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    spin.setFixedWidth(width)
+    spin.setFixedHeight(26)
+    spin.setStyleSheet(_SPINBOX_STYLE)
 
 
 class TextPreviewCanvas(QWidget):
@@ -57,17 +121,23 @@ class TextPreviewCanvas(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setMinimumSize(320, 180)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.setToolTip(
             "Trascina liberamente il testo sull'area 16:9 del proiettore.\n"
             "Doppio click per tornare alla posizione del preset."
         )
         self._image: QImage | None = None
+        self._bg_image: QImage | None = None
         self._dragging = False
         self._pos_x: float = 0.5
         self._pos_y: float = 0.82
         self._free_pos: bool = False
+
+    def set_background_image(self, img: QImage | None) -> None:
+        """Set an optional reference cue frame displayed behind the caption."""
+        self._bg_image = img if (img is not None and not img.isNull()) else None
+        self.update()
 
     @staticmethod
     def _opt_finite(val: float | None) -> float | None:
@@ -158,22 +228,39 @@ class TextPreviewCanvas(QWidget):
             p.fillRect(self.rect(), QColor("#0b1118"))
             canvas = self._canvas_rect()
 
-            # Subtle dark checkerboard inside the 16:9 area so transparency is unmistakable
-            tile = 16
             p.save()
             p.setClipRect(canvas)
-            c1, c2 = QColor("#1e293b"), QColor("#17202e")
-            y = canvas.top()
-            row = 0
-            while y < canvas.bottom():
-                x = canvas.left()
-                col = row % 2
-                while x < canvas.right():
-                    p.fillRect(QRectF(x, y, tile, tile), c1 if col % 2 == 0 else c2)
-                    x += tile
-                    col += 1
-                y += tile
-                row += 1
+            has_bg = self._bg_image is not None and not self._bg_image.isNull()
+            if has_bg:
+                # Real projector black backdrop + reference cue frame fitted KeepAspectRatio
+                p.fillRect(canvas, QColor("#000000"))
+                bw = float(self._bg_image.width())
+                bh = float(self._bg_image.height())
+                if bw > 0.0 and bh > 0.0:
+                    scale = min(canvas.width() / bw, canvas.height() / bh)
+                    dw, dh = bw * scale, bh * scale
+                    bg_rect = QRectF(
+                        canvas.x() + (canvas.width() - dw) / 2.0,
+                        canvas.y() + (canvas.height() - dh) / 2.0,
+                        dw,
+                        dh,
+                    )
+                    p.drawImage(bg_rect, self._bg_image)
+            else:
+                # Subtle dark checkerboard inside the 16:9 area so transparency is unmistakable
+                tile = 16
+                c1, c2 = QColor("#1e293b"), QColor("#17202e")
+                y = canvas.top()
+                row = 0
+                while y < canvas.bottom():
+                    x = canvas.left()
+                    col = row % 2
+                    while x < canvas.right():
+                        p.fillRect(QRectF(x, y, tile, tile), c1 if col % 2 == 0 else c2)
+                        x += tile
+                        col += 1
+                    y += tile
+                    row += 1
 
             # Safe-area guide (5% action/title margin)
             safe = canvas.adjusted(
@@ -182,7 +269,8 @@ class TextPreviewCanvas(QWidget):
                 -canvas.width() * 0.05,
                 -canvas.height() * 0.05,
             )
-            p.setPen(QPen(QColor(148, 163, 184, 70), 1.0, Qt.PenStyle.DashLine))
+            guide_col = QColor(226, 232, 240, 100) if has_bg else QColor(148, 163, 184, 75)
+            p.setPen(QPen(guide_col, 1.0, Qt.PenStyle.DashLine))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRect(safe)
 
@@ -279,8 +367,13 @@ class TextCueEditorWidget(QWidget):
         # ── Text input ────────────────────────────────────────────────
         self.edit_text = QPlainTextEdit(s["text"])
         self.edit_text.setPlaceholderText("Scrivi il testo da mostrare sul proiettore…")
-        self.edit_text.setMinimumHeight(68 if compact else 92)
-        self.edit_text.setMaximumHeight(110 if compact else 140)
+        self.edit_text.setMinimumHeight(62 if compact else 72)
+        self.edit_text.setMaximumHeight(92 if compact else 104)
+        self.edit_text.setStyleSheet(
+            "QPlainTextEdit { background-color: #0b1220; color: #f8fafc; "
+            "border: 1px solid #334155; border-radius: 6px; padding: 6px 8px; font-size: 13px; }"
+            "QPlainTextEdit:focus { border-color: #38bdf8; }"
+        )
         root.addWidget(self.edit_text)
 
         # ── Card: Font & Size (+ / − explicit buttons!) ───────────────
@@ -309,7 +402,7 @@ class TextCueEditorWidget(QWidget):
             "QPushButton:pressed { background-color: #0369a1; }"
         )
         self.btn_size_minus = QPushButton("−")
-        self.btn_size_minus.setFixedSize(28, 26)
+        self.btn_size_minus.setFixedSize(26, 26)
         self.btn_size_minus.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_size_minus.setStyleSheet(pm_style)
         self.btn_size_minus.setToolTip("Riduci dimensione (-2 px, con Shift -10 px)")
@@ -319,13 +412,11 @@ class TextCueEditorWidget(QWidget):
         self.spin_size.setRange(12, 400)
         self.spin_size.setValue(s["size"])
         self.spin_size.setSuffix(" px")
-        self.spin_size.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
-        self.spin_size.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.spin_size.setFixedWidth(74)
+        _style_spinbox(self.spin_size, width=72)
         self.spin_size.setToolTip("Dimensione in pixel su canvas 1920×1080 (12–400 px).")
 
         self.btn_size_plus = QPushButton("+")
-        self.btn_size_plus.setFixedSize(28, 26)
+        self.btn_size_plus.setFixedSize(26, 26)
         self.btn_size_plus.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_size_plus.setStyleSheet(pm_style)
         self.btn_size_plus.setToolTip("Aumenta dimensione (+2 px, con Shift +10 px)")
@@ -343,81 +434,88 @@ class TextCueEditorWidget(QWidget):
         self.spin_line_spacing.setSingleStep(5)
         self.spin_line_spacing.setSuffix("%")
         self.spin_line_spacing.setValue(s["line_spacing"])
-        self.spin_line_spacing.setFixedWidth(64)
+        _style_spinbox(self.spin_line_spacing, width=58)
+        self.spin_line_spacing.setToolTip("Interlinea (70–200%). Digita o usa la rotellina del mouse.")
         size_row.addWidget(self.spin_line_spacing)
         size_row.addStretch(1)
         l_font.addLayout(size_row)
 
         style_row = QHBoxLayout()
-        style_row.setSpacing(6)
+        style_row.setSpacing(10)
         self.btn_color = QPushButton()
         self.btn_color.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_color.setFixedHeight(26)
+        self.btn_color.setFixedSize(78, 26)
+        self.btn_color.setToolTip("Scegli il colore del testo")
         self.btn_color.clicked.connect(self._pick_text_color)
-        style_row.addWidget(self.btn_color, 1)
+        style_row.addWidget(self.btn_color)
 
-        self.chk_bold = QCheckBox("Grassetto")
-        self.chk_bold.setStyleSheet("border: none; background: transparent;")
+        self.chk_bold = CrispCheckBox("Grassetto")
         self.chk_bold.setChecked(s["bold"])
-        self.chk_italic = QCheckBox("Corsivo")
-        self.chk_italic.setStyleSheet("border: none; background: transparent;")
+        self.chk_italic = CrispCheckBox("Corsivo")
         self.chk_italic.setChecked(s["italic"])
-        self.chk_shadow = QCheckBox("Ombra")
-        self.chk_shadow.setStyleSheet("border: none; background: transparent;")
+        self.chk_shadow = CrispCheckBox("Ombra")
         self.chk_shadow.setChecked(s["shadow"])
         for w in (self.chk_bold, self.chk_italic, self.chk_shadow):
             style_row.addWidget(w)
+        style_row.addStretch(1)
         l_font.addLayout(style_row)
         root.addWidget(c_font)
 
         # ── Card: Box & Outline ───────────────────────────────────────
         c_bg, l_bg = _make_card("FASCIA & CONTORNO")
         box_row = QHBoxLayout()
-        box_row.setSpacing(6)
-        self.chk_box = QCheckBox("Fascia sfondo")
-        self.chk_box.setStyleSheet("border: none; background: transparent;")
+        box_row.setSpacing(8)
+        self.chk_box = CrispCheckBox("Fascia sfondo")
+        self.chk_box.setMinimumWidth(124)
         self.chk_box.setChecked(s["box"])
         box_row.addWidget(self.chk_box)
 
         self.btn_box_color = QPushButton()
-        self.btn_box_color.setFixedSize(64, 24)
+        self.btn_box_color.setFixedSize(68, 24)
         self.btn_box_color.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_box_color.setToolTip("Colore della fascia di sfondo")
         self.btn_box_color.clicked.connect(self._pick_box_color)
         box_row.addWidget(self.btn_box_color)
 
         lbl_bo = QLabel("Opacità:")
+        lbl_bo.setFixedWidth(56)
         lbl_bo.setStyleSheet("border: none; background: transparent; color: #cbd5e1; font-size: 11px;")
         box_row.addWidget(lbl_bo)
         self.spin_box_opacity = QSpinBox()
         self.spin_box_opacity.setRange(0, 100)
+        self.spin_box_opacity.setSingleStep(5)
         self.spin_box_opacity.setSuffix("%")
         self.spin_box_opacity.setValue(s["box_opacity"])
-        self.spin_box_opacity.setFixedWidth(60)
+        _style_spinbox(self.spin_box_opacity, width=58)
+        self.spin_box_opacity.setToolTip("Opacità fascia sfondo (0–100%). Digita o usa la rotellina.")
         box_row.addWidget(self.spin_box_opacity)
         box_row.addStretch(1)
         l_bg.addLayout(box_row)
 
         out_row = QHBoxLayout()
-        out_row.setSpacing(6)
-        self.chk_outline = QCheckBox("Contorno testo")
-        self.chk_outline.setStyleSheet("border: none; background: transparent;")
+        out_row.setSpacing(8)
+        self.chk_outline = CrispCheckBox("Contorno testo")
+        self.chk_outline.setMinimumWidth(124)
         self.chk_outline.setChecked(s["outline"])
         out_row.addWidget(self.chk_outline)
 
         self.btn_outline_color = QPushButton()
-        self.btn_outline_color.setFixedSize(64, 24)
+        self.btn_outline_color.setFixedSize(68, 24)
         self.btn_outline_color.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_outline_color.setToolTip("Colore del contorno testo")
         self.btn_outline_color.clicked.connect(self._pick_outline_color)
         out_row.addWidget(self.btn_outline_color)
 
         lbl_ow = QLabel("Spessore:")
+        lbl_ow.setFixedWidth(56)
         lbl_ow.setStyleSheet("border: none; background: transparent; color: #cbd5e1; font-size: 11px;")
         out_row.addWidget(lbl_ow)
         self.spin_outline_width = QSpinBox()
         self.spin_outline_width.setRange(1, 20)
         self.spin_outline_width.setSuffix(" px")
         self.spin_outline_width.setValue(s["outline_width"])
-        self.spin_outline_width.setFixedWidth(64)
+        _style_spinbox(self.spin_outline_width, width=58)
+        self.spin_outline_width.setToolTip("Spessore contorno (1–20 px). Digita o usa la rotellina.")
         out_row.addWidget(self.spin_outline_width)
         out_row.addStretch(1)
         l_bg.addLayout(out_row)
@@ -512,7 +610,8 @@ class TextCueEditorWidget(QWidget):
         self.spin_effect_amount.setRange(20, 200)
         self.spin_effect_amount.setSingleStep(10)
         self.spin_effect_amount.setSuffix("%")
-        self.spin_effect_amount.setFixedWidth(68)
+        _style_spinbox(self.spin_effect_amount, width=62)
+        self.spin_effect_amount.setToolTip("Intensità dello spostamento/zoom (20–200%). Digita o usa la rotellina.")
         fx_row2.addWidget(lbl_amt)
         fx_row2.addWidget(self.spin_effect_amount)
         lbl_fx_hint = QLabel("Usa la durata Fade In/Out (o 0.6 s se 0).")

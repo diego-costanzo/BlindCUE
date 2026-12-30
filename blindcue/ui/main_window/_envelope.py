@@ -21,6 +21,8 @@ class _EnvelopeMixin:
         sel_cues = self._selected_cues()
         if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
             return
+        if sel_cues[0].media_type not in (MediaType.AUDIO, MediaType.VIDEO):
+            return
         val = round(max(0.0, new_fi), 2)
         for cue in sel_cues:
             cue.fade_in = val
@@ -31,7 +33,7 @@ class _EnvelopeMixin:
             self.live_automation_updated.emit(anchor)
         self._schedule_undo_point()
         self._mark_modified(True)
-        self._status_label.setText(f"Fade IN: {val:.2f}s")
+        self._status_label.setText(f"Fade IN Audio: {val:.2f}s")
 
     @Slot(float)
     def _on_waveform_fade_out_changed(self, new_fo: float) -> None:
@@ -39,6 +41,8 @@ class _EnvelopeMixin:
             return
         sel_cues = self._selected_cues()
         if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
+            return
+        if sel_cues[0].media_type not in (MediaType.AUDIO, MediaType.VIDEO):
             return
         val = round(max(0.0, new_fo), 2)
         for cue in sel_cues:
@@ -50,24 +54,95 @@ class _EnvelopeMixin:
             self.live_automation_updated.emit(anchor)
         self._schedule_undo_point()
         self._mark_modified(True)
-        self._status_label.setText(f"Fade OUT: {val:.2f}s")
+        self._status_label.setText(f"Fade OUT Audio: {val:.2f}s")
 
     @Slot(str)
     def _on_waveform_fade_curve_changed(self, curve: str) -> None:
         if self._live_mode:
+            cue = self._selected_cue()
+            if cue:
+                self._sync_timeline_for_cue(cue)
             return
         sel_cues = self._selected_cues()
         if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
             return
+        if sel_cues[0].media_type not in (MediaType.AUDIO, MediaType.VIDEO):
+            return
+        clean_curve = curve if curve in ("log", "scurve", "linear") else "log"
         for cue in sel_cues:
-            cue.fade_curve = curve
+            cue.fade_curve = clean_curve
         anchor = self._selected_cue()
         if anchor:
             self._sync_timeline_for_cue(anchor)
             self.live_automation_updated.emit(anchor)
         self._schedule_undo_point()
         self._mark_modified(True)
-        self._status_label.setText(f"Curva Fade impostata: {curve}")
+        self._status_label.setText(f"Curva Fade Audio impostata: {clean_curve}")
+
+    @Slot(float)
+    def _on_waveform_opacity_fade_in_changed(self, new_fi: float) -> None:
+        if self._live_mode or not math.isfinite(new_fi):
+            return
+        sel_cues = self._selected_cues()
+        if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
+            return
+        if sel_cues[0].media_type not in (MediaType.VIDEO, MediaType.IMAGE):
+            return
+        val = round(max(0.0, new_fi), 2)
+        for cue in sel_cues:
+            cue.opacity_fade_in = val
+        anchor = self._selected_cue()
+        if anchor:
+            self._inspector.set_opacity_fades_silent(fade_in=val)
+            self._sync_timeline_for_cue(anchor)
+            self.live_automation_updated.emit(anchor)
+        self._schedule_undo_point()
+        self._mark_modified(True)
+        self._status_label.setText(f"Fade IN Opacità: {val:.2f}s")
+
+    @Slot(float)
+    def _on_waveform_opacity_fade_out_changed(self, new_fo: float) -> None:
+        if self._live_mode or not math.isfinite(new_fo):
+            return
+        sel_cues = self._selected_cues()
+        if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
+            return
+        if sel_cues[0].media_type not in (MediaType.VIDEO, MediaType.IMAGE):
+            return
+        val = round(max(0.0, new_fo), 2)
+        for cue in sel_cues:
+            cue.opacity_fade_out = val
+        anchor = self._selected_cue()
+        if anchor:
+            self._inspector.set_opacity_fades_silent(fade_out=val)
+            self._sync_timeline_for_cue(anchor)
+            self.live_automation_updated.emit(anchor)
+        self._schedule_undo_point()
+        self._mark_modified(True)
+        self._status_label.setText(f"Fade OUT Opacità: {val:.2f}s")
+
+    @Slot(str)
+    def _on_waveform_opacity_fade_curve_changed(self, curve: str) -> None:
+        if self._live_mode:
+            cue = self._selected_cue()
+            if cue:
+                self._sync_timeline_for_cue(cue)
+            return
+        sel_cues = self._selected_cues()
+        if not sel_cues or len({c.media_type for c in sel_cues}) != 1:
+            return
+        if sel_cues[0].media_type not in (MediaType.VIDEO, MediaType.IMAGE):
+            return
+        clean_curve = curve if curve in ("log", "scurve", "linear") else "log"
+        for cue in sel_cues:
+            cue.opacity_fade_curve = clean_curve
+        anchor = self._selected_cue()
+        if anchor:
+            self._sync_timeline_for_cue(anchor)
+            self.live_automation_updated.emit(anchor)
+        self._schedule_undo_point()
+        self._mark_modified(True)
+        self._status_label.setText(f"Curva Fade Opacità impostata: {clean_curve}")
 
     @Slot(str)
     def _on_envelope_mode_changed(self, mode: str) -> None:

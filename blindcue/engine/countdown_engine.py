@@ -172,13 +172,17 @@ class CountdownConfig:
         z_sfx = str(d.get("zero_sound", "none"))
         raw_cid = d.get("zero_cue_id")
         try:
-            cid = int(raw_cid) if raw_cid is not None else None
-        except (TypeError, ValueError):
+            cid = int(raw_cid) if raw_cid is not None and not isinstance(raw_cid, bool) else None
+        except (TypeError, ValueError, OverflowError):
+            cid = None
+        if cid is not None and not (1 <= cid <= (1 << 31) - 1):
             cid = None
         raw_scid = d.get("start_cue_id")
         try:
-            scid = int(raw_scid) if raw_scid is not None else None
-        except (TypeError, ValueError):
+            scid = int(raw_scid) if raw_scid is not None and not isinstance(raw_scid, bool) else None
+        except (TypeError, ValueError, OverflowError):
+            scid = None
+        if scid is not None and not (1 <= scid <= (1 << 31) - 1):
             scid = None
         return cls(
             mode=mode if mode in _VALID_MODES else "clock",
