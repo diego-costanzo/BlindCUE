@@ -48,7 +48,7 @@ class ProjectManager:
         """Ensure config and autosave directories exist."""
         try:
             self.autosave_dir.mkdir(parents=True, exist_ok=True)
-        except Exception as exc:  # noqa: BLE001 - directory autosave best-effort
+        except OSError as exc:
             logger.warning("[PROJECT] Could not create autosave dir %s: %s", self.autosave_dir, exc)
 
     # ── Atomic JSON File Write ────────────────────────────────────────
@@ -75,7 +75,7 @@ class ProjectManager:
             # Atomic rename replaces existing file in a single operation
             os.replace(temp_path, str(file_path))
             logger.debug("[PROJECT] Atomically wrote: %s", file_path)
-        except Exception:
+        except BaseException:
             if not fd_owned:
                 try:
                     os.close(temp_fd)
@@ -212,7 +212,7 @@ class ProjectManager:
             rel = f"{media_dir.name}/{target.name}"
             mapping[key] = rel
             return rel
-        except Exception as exc:  # noqa: BLE001 - cleanup atomico prima del rilancio
+        except (OSError, ValueError) as exc:
             if temp_target is not None and temp_target.exists():
                 try:
                     temp_target.unlink()
@@ -522,18 +522,24 @@ class ProjectManager:
                     # Check if file exists at recorded absolute path
                     file_p = Path(cue.file_path)
                     if not file_p.is_file():
+                        # Normalize Windows backslashes when falling back on POSIX
+                        fallback_name = Path(cue.file_path.replace("\\", "/")).name
+                        if fallback_name in ("", ".", ".."):
+                            cue.status = CueStatus.OFFLINE
+                            loaded_cues.append(cue)
+                            continue
                         # Attempt safe resolution by base filename in project folder
-                        base_candidate = (proj_dir / file_p.name).resolve()
+                        base_candidate = (proj_dir / fallback_name).resolve()
                         if not base_candidate.is_relative_to(proj_dir):
                             raise ValueError(
-                                f"Path traversal detected: '{file_p.name}' resolves outside project root '{proj_dir}'"
+                                f"Path traversal detected: '{fallback_name}' resolves outside project root '{proj_dir}'"
                             )
                         if base_candidate.is_file():
                             cue.file_path = str(base_candidate)
                         else:
                             # A bundle saved with absolute paths: its copy sits
                             # in <name>_media/ next to the show.
-                            media_candidate = (self.media_dir_for(path) / file_p.name).resolve()
+                            media_candidate = (self.media_dir_for(path) / fallback_name).resolve()
                             if media_candidate.is_relative_to(proj_dir) and media_candidate.is_file():
                                 cue.file_path = str(media_candidate)
 
@@ -593,7 +599,7 @@ class ProjectManager:
             self._atomic_write_json(self.autosave_file, payload)
             logger.debug("[AUTOSAVE] Saved %d cues to %s", payload.get("cues_count", 0), self.autosave_file)
             return True
-        except Exception as exc:  # noqa: BLE001 - autosave non deve bloccare lo show
+        except (OSError, TypeError, ValueError) as exc:
             logger.warning("[AUTOSAVE] Autosave failed: %s", exc)
             return False
 
@@ -629,7 +635,7 @@ class ProjectManager:
                 data["exit_at"] = datetime.now().isoformat()
                 self._atomic_write_json(self.autosave_file, data)
                 logger.info("[PROJECT] Marked session clean exit")
-        except Exception as exc:  # noqa: BLE001 - marcatura clean exit best-effort
+        except (OSError, ValueError, TypeError) as exc:
             logger.debug("[PROJECT] Could not mark clean exit: %s", exc)
 
     def check_crash_recovery(self) -> dict[str, Any] | None:
@@ -659,7 +665,7 @@ class ProjectManager:
             logger.info("[PROJECT] Unclean session found! (saved_at: %s, cues: %d)",
                         data.get("saved_at"), len(cues_list))
             return data
-        except Exception as exc:  # noqa: BLE001 - lettura recovery best-effort
+        except (OSError, ValueError, TypeError) as exc:
             logger.warning("[PROJECT] Failed to read autosave for recovery check: %s", exc)
             return None
 
@@ -676,7 +682,7 @@ class ProjectManager:
                 self.autosave_file.replace(target)
                 logger.info("[PROJECT] Autosave set aside as %s", target)
                 return target
-        except Exception as exc:  # noqa: BLE001 - archiviazione autosave best-effort
+        except OSError as exc:
             logger.warning("[PROJECT] Could not set the autosave aside: %s", exc)
         return None
 
@@ -686,6 +692,6 @@ class ProjectManager:
             if self.autosave_file.is_file():
                 self.autosave_file.unlink()
                 logger.info("[PROJECT] Cleared autosave file")
-        except Exception as exc:  # noqa: BLE001 - eliminazione autosave best-effort
+        except OSError as exc:
             logger.warning("[PROJECT] Could not delete autosave file: %s", exc)
 

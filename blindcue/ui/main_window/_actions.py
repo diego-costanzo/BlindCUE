@@ -47,9 +47,11 @@ class _ActionsMixin:
         self._reset_live_label(layer)
         runtime = int(layer)
         if runtime > 3:
+            if not self._dual_output_active:
+                return
             ShowEngine.clear_layer(
                 self._cues, runtime - 3, output_target="B",
-                dual_active=self._dual_output_active,
+                dual_active=True,
             )
         else:
             ShowEngine.clear_layer(

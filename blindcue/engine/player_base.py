@@ -7,6 +7,7 @@ Warm Deck, loop crossfades, or signal definitions.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -20,6 +21,21 @@ from engine.envelope import (
     clamp_loop_crossfade,
     prepare_points_envelope,
 )
+
+
+def _safe_nonneg(value: float, max_val: float | None = None) -> float:
+    v = float(value)
+    if not math.isfinite(v):
+        return 0.0
+    v = max(0.0, v)
+    return min(max_val, v) if max_val is not None else v
+
+
+def _safe_unit(value: float, default: float = 1.0) -> float:
+    v = float(value)
+    if not math.isfinite(v):
+        return default
+    return max(0.0, min(1.0, v))
 
 
 class _BaseCuePlayer(QObject):
@@ -50,6 +66,9 @@ class _BaseCuePlayer(QObject):
         self._fade_in_sec: float = 0.0
         self._fade_out_sec: float = 0.0
         self._fade_curve: str = "log"
+        self._opacity_fade_in_sec: float = 0.0
+        self._opacity_fade_out_sec: float = 0.0
+        self._opacity_fade_curve: str = "log"
         self._volume_points: list[list[float]] = []
         self._opacity_points: list[list[float]] = []
         self._volume_points_prepared: PreparedPointsEnvelope = prepare_points_envelope(())
@@ -120,17 +139,25 @@ class _BaseCuePlayer(QObject):
         fade_in: float,
         fade_out: float,
         fade_curve: str,
+        opacity_fade_in: float = 0.0,
+        opacity_fade_out: float = 0.0,
+        opacity_fade_curve: str = "log",
         volume_points: Sequence[Sequence[float]],
         opacity_points: Sequence[Sequence[float]],
         sections: Sequence[CueSection],
         is_video: bool,
         loop_fade: float | None,
     ) -> None:
-        self._base_volume = max(0.0, min(1.0, float(base_volume)))
-        self._base_opacity = max(0.0, min(1.0, float(base_opacity)))
-        self._fade_in_sec = max(0.0, float(fade_in))
-        self._fade_out_sec = max(0.0, float(fade_out))
+        self._base_volume = _safe_unit(base_volume, 1.0)
+        self._base_opacity = _safe_unit(base_opacity, 1.0)
+        self._fade_in_sec = _safe_nonneg(fade_in)
+        self._fade_out_sec = _safe_nonneg(fade_out)
         self._fade_curve = fade_curve if fade_curve in ("log", "scurve", "linear") else "log"
+        self._opacity_fade_in_sec = _safe_nonneg(opacity_fade_in)
+        self._opacity_fade_out_sec = _safe_nonneg(opacity_fade_out)
+        self._opacity_fade_curve = (
+            opacity_fade_curve if opacity_fade_curve in ("log", "scurve", "linear") else "log"
+        )
         self._volume_points = [list(p) for p in volume_points]
         self._opacity_points = [list(p) for p in opacity_points]
         self._volume_points_prepared = prepare_points_envelope(self._volume_points)
@@ -138,7 +165,7 @@ class _BaseCuePlayer(QObject):
         self._sections_cfg = [CueSection(**s.to_dict()) for s in sections]
         self._is_video_cue = is_video
         if loop_fade is not None:
-            self._loop_fade_sec = max(0.0, min(10.0, float(loop_fade)))
+            self._loop_fade_sec = _safe_nonneg(loop_fade, max_val=10.0)
         self._last_emitted_opacity = None
 
     def _update_automation_fields(
@@ -149,20 +176,31 @@ class _BaseCuePlayer(QObject):
         fade_in: float | None = None,
         fade_out: float | None = None,
         fade_curve: str | None = None,
+        opacity_fade_in: float | None = None,
+        opacity_fade_out: float | None = None,
+        opacity_fade_curve: str | None = None,
         volume_points: Sequence[Sequence[float]] | None = None,
         opacity_points: Sequence[Sequence[float]] | None = None,
         loop_fade: float | None = None,
     ) -> None:
         if base_volume is not None:
-            self._base_volume = max(0.0, min(1.0, float(base_volume)))
+            self._base_volume = _safe_unit(base_volume, 1.0)
         if base_opacity is not None:
-            self._base_opacity = max(0.0, min(1.0, float(base_opacity)))
+            self._base_opacity = _safe_unit(base_opacity, 1.0)
         if fade_in is not None:
-            self._fade_in_sec = max(0.0, float(fade_in))
+            self._fade_in_sec = _safe_nonneg(fade_in)
         if fade_out is not None:
-            self._fade_out_sec = max(0.0, float(fade_out))
+            self._fade_out_sec = _safe_nonneg(fade_out)
         if fade_curve is not None:
             self._fade_curve = fade_curve if fade_curve in ("log", "scurve", "linear") else "log"
+        if opacity_fade_in is not None:
+            self._opacity_fade_in_sec = _safe_nonneg(opacity_fade_in)
+        if opacity_fade_out is not None:
+            self._opacity_fade_out_sec = _safe_nonneg(opacity_fade_out)
+        if opacity_fade_curve is not None:
+            self._opacity_fade_curve = (
+                opacity_fade_curve if opacity_fade_curve in ("log", "scurve", "linear") else "log"
+            )
         if volume_points is not None:
             self._volume_points = [list(p) for p in volume_points]
             self._volume_points_prepared = prepare_points_envelope(self._volume_points)
@@ -170,7 +208,7 @@ class _BaseCuePlayer(QObject):
             self._opacity_points = [list(p) for p in opacity_points]
             self._opacity_points_prepared = prepare_points_envelope(self._opacity_points)
         if loop_fade is not None:
-            self._loop_fade_sec = max(0.0, min(10.0, float(loop_fade)))
+            self._loop_fade_sec = _safe_nonneg(loop_fade, max_val=10.0)
 
     def _emit_opacity_if_changed(self, op: float) -> None:
         if self._opacity_cb is not None and (

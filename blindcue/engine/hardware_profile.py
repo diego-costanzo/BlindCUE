@@ -54,7 +54,7 @@ def get_memory_details() -> dict:
                         total_mb = int(line.split()[1]) // 1024
                     elif line.startswith("MemAvailable:"):
                         avail_mb = int(line.split()[1]) // 1024
-        except Exception as exc:  # noqa: BLE001 - probe hardware best-effort
+        except (OSError, ValueError) as exc:
             logger.debug("[HW-INFO] Could not read /proc/meminfo: %s", exc)
 
     elif sys.platform == "darwin":
@@ -70,7 +70,7 @@ def get_memory_details() -> dict:
                 total_b = int(res.stdout.strip())
                 total_mb = total_b // (1024 * 1024)
                 avail_mb = max(1024, total_mb // 2)
-        except Exception as exc:  # noqa: BLE001 - probe hardware best-effort
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
             logger.debug("[HW-INFO] macOS sysctl hw.memsize failed: %s", exc)
 
     elif sys.platform.startswith("win"):
@@ -124,7 +124,7 @@ def _probe_linux_vaapi(is_software_gl: bool) -> bool:
             )
             combined = (res.stdout or "") + "\n" + (res.stderr or "")
             return res.returncode == 0 and "VAEntrypointVLD" in combined
-        except Exception as exc:  # noqa: BLE001 - probe hardware best-effort
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
             logger.debug("[HW-INFO] vainfo probe failed: %s", exc)
 
     # Fallback when vainfo CLI is not installed: require any DRM render node (renderD128, renderD129, ...)
@@ -150,7 +150,7 @@ def _probe_static_hardware() -> dict[str, object]:
                         if "model name" in line:
                             cpu_model = line.split(":", 1)[1].strip()
                             break
-            except Exception:
+            except OSError:
                 logger.debug("[HW] Could not read /proc/cpuinfo", exc_info=True)
         elif sys.platform.startswith("win"):
             cpu_model = os.environ.get("PROCESSOR_IDENTIFIER", cpu_model)
@@ -165,7 +165,7 @@ def _probe_static_hardware() -> dict[str, object]:
 
     app = QGuiApplication.instance()
     try:
-        if app is not None and app.platformName() != "offscreen":
+        if isinstance(app, QGuiApplication) and app.platformName() != "offscreen":
             ctx = QOpenGLContext()
             if ctx.create():
                 surface = QOffscreenSurface()
@@ -201,10 +201,16 @@ def _probe_static_hardware() -> dict[str, object]:
         gpu_desc = "Direct3D / OpenGL Hardware Adapter"
         has_hw_gl = True
     else:
-        gpu_desc = "Software / Headless Renderer" if (app is not None and app.platformName() == "offscreen") else "Standard GPU Adapter"
+        gpu_desc = (
+            "Software / Headless Renderer"
+            if (isinstance(app, QGuiApplication) and app.platformName() == "offscreen")
+            else "Standard GPU Adapter"
+        )
 
     if sys.platform.startswith("linux"):
-        has_vaapi = _probe_linux_vaapi(is_software_gl or (app is not None and app.platformName() == "offscreen"))
+        has_vaapi = _probe_linux_vaapi(
+            is_software_gl or (isinstance(app, QGuiApplication) and app.platformName() == "offscreen")
+        )
     else:
         has_vaapi = has_hw_gl
 
@@ -333,13 +339,16 @@ class ShowRuntimeGuard:
         try:
             gc.set_threshold(*cls._original_thresholds)
             gc.collect()
-            if cls._saved_pool_max_threads is not None:
-                cls.analysis_pool().setMaxThreadCount(max(1, cls._saved_pool_max_threads))
-                cls._saved_pool_max_threads = None
-            cls._active = False
-            logger.info("[RUNTIME-GUARD] Live Show Guard RESTORED to standard GC: %s", cls._original_thresholds)
-        except Exception as exc:  # noqa: BLE001 - guard runtime non fatale
+        except (ValueError, TypeError, RuntimeError) as exc:
             logger.warning("[RUNTIME-GUARD] Could not restore GC thresholds: %s", exc)
+        if cls._saved_pool_max_threads is not None:
+            try:
+                cls.analysis_pool().setMaxThreadCount(max(1, cls._saved_pool_max_threads))
+            except RuntimeError as exc:
+                logger.warning("[RUNTIME-GUARD] Could not restore analysis pool thread count: %s", exc)
+            cls._saved_pool_max_threads = None
+        cls._active = False
+        logger.info("[RUNTIME-GUARD] Live Show Guard RESTORED to standard GC: %s", cls._original_thresholds)
 
     @classmethod
     def configure_thread_pool(cls, profile: str) -> None:

@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import io
 
-import qrcode
-import qrcode.constants
-import qrcode.image.svg
+import qrcode  # type: ignore[import-untyped]
+import qrcode.constants  # type: ignore[import-untyped]
+import qrcode.image.svg  # type: ignore[import-untyped]
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 

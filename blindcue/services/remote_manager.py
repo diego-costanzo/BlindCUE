@@ -70,7 +70,7 @@ def get_local_lan_ips(*, force_refresh: bool = False) -> list[str]:
             primary_ip = s.getsockname()[0]
             if primary_ip and not primary_ip.startswith("127."):
                 ips.add(primary_ip)
-    except Exception:
+    except OSError:
         logger.debug("[REMOTE] Primary route detection failed", exc_info=True)
 
     if not ips:

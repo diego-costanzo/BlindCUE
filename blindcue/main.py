@@ -18,6 +18,7 @@ import contextlib
 import gc
 import locale
 import logging
+import math
 import os
 import shutil
 import signal
@@ -880,7 +881,7 @@ def main() -> int:
     # processEvents() of OutputWindow.configure_screen(), half-way through
     # this boot: the output stayed full screen and on top, and unplugging the
     # projector left it covering the director screen.
-    QTimer.singleShot(150, main_win._check_crash_recovery)
+    QTimer.singleShot(150, main_win, main_win._check_crash_recovery)
 
     try:
         exit_code = app.exec()
@@ -970,6 +971,8 @@ def wire_live_controller(
         if countdown_sfx is not None:
             countdown_ctrl.tick_sound_requested.connect(countdown_sfx.play)
             countdown_ctrl.zero_sound_requested.connect(countdown_sfx.play)
+            if hasattr(countdown_ctrl, "stop_sound_requested") and hasattr(countdown_sfx, "stop_all"):
+                countdown_ctrl.stop_sound_requested.connect(countdown_sfx.stop_all)
 
     # ── Wire per-layer video deck swap + real-time opacity callbacks ──
     for layer, lp in live_players.items():
@@ -1056,6 +1059,9 @@ def wire_live_controller(
             "fade_in": cue.fade_in,
             "fade_out": cue.fade_out,
             "fade_curve": cue.fade_curve,
+            "opacity_fade_in": cue.opacity_fade_in,
+            "opacity_fade_out": cue.opacity_fade_out,
+            "opacity_fade_curve": cue.opacity_fade_curve,
             "volume_points": cue.volume_points,
             "opacity_points": cue.opacity_points,
             "sections": cue.sections,
@@ -1075,9 +1081,9 @@ def wire_live_controller(
             start_sec=0.0,
             end_sec=cue.hold_time if cue.hold_time > 0 else None,
             duration_sec=dur,
-            fade_in=cue.fade_in,
-            fade_out=cue.fade_out,
-            fade_curve=cue.fade_curve,
+            fade_in=cue.opacity_fade_in,
+            fade_out=cue.opacity_fade_out,
+            fade_curve=cue.opacity_fade_curve,
             points=cue.opacity_points,
             base_level=cue.opacity,
             apply_fade_out_at_end=(cue.hold_time > 0),
@@ -1167,10 +1173,10 @@ def wire_live_controller(
                     dx, dy, sm = compute_text_motion_transform(
                         cue_item.text_spec,
                         elapsed,
-                        fade_in=cue_item.fade_in,
-                        fade_out=cue_item.fade_out,
+                        fade_in=cue_item.opacity_fade_in,
+                        fade_out=cue_item.opacity_fade_out,
                         hold_time=cue_item.hold_time,
-                        fade_curve=cue_item.fade_curve,
+                        fade_curve=cue_item.opacity_fade_curve,
                     )
                     out_win = _out_window(l_idx)
                     local_layer = _local_layer(l_idx)
@@ -1437,7 +1443,7 @@ def wire_live_controller(
 
             if cue.media_type == MediaType.VIDEO:
                 if lp is not None:
-                    init_op = 0.0 if cue.fade_in > 0 else (
+                    init_op = 0.0 if cue.opacity_fade_in > 0 else (
                         cue.opacity_points[0][1] if cue.opacity_points else cue.opacity
                     )
                     _out_window(layer).show_video_widget(
@@ -1506,10 +1512,10 @@ def wire_live_controller(
                     compute_text_motion_transform(
                         cue.text_spec,
                         0.0,
-                        fade_in=cue.fade_in,
-                        fade_out=cue.fade_out,
+                        fade_in=cue.opacity_fade_in,
+                        fade_out=cue.opacity_fade_out,
                         hold_time=cue.hold_time,
-                        fade_curve=cue.fade_curve,
+                        fade_curve=cue.opacity_fade_curve,
                     )
                     if text_motion
                     else (0.0, 0.0, 1.0)
@@ -1529,11 +1535,11 @@ def wire_live_controller(
                     mask_feather=cue.mask_feather,
                 )
                 anim_end = max(
-                    cue.fade_in,
-                    motion_animation_end(cue.text_spec, cue.fade_in),
+                    cue.opacity_fade_in,
+                    motion_animation_end(cue.text_spec, cue.opacity_fade_in),
                     max((float(p[0]) for p in cue.opacity_points), default=0.0),
                 )
-                if cue.fade_in > 0 or cue.opacity_points or cue.hold_time > 0 or text_motion:
+                if cue.opacity_fade_in > 0 or cue.opacity_points or cue.hold_time > 0 or text_motion:
                     live_image_envelopes[layer] = {
                         "cue": cue,
                         "started": time.monotonic(),
@@ -1581,6 +1587,9 @@ def wire_live_controller(
                     _run_action_now(current, win.generation)
                 elif win.phase == "POST":
                     main_win.trigger_auto_follow_from(current)
+                    if ShowEngine.demote_idle_live_groups(main_win._cues, main_win._live_phase_tags):
+                        main_win._refresh_cue_list(keep_selection=True)
+                        main_win._sync_live_view()
             elif win.phase == "PRE":
                 current = _find_current_cue(win.cue.cue_id)
                 if current is None:
@@ -1790,6 +1799,9 @@ def wire_live_controller(
             # floor keeps a looping group of instant actions from spinning.
             wait = max(0.1, action_duration(spec) + max(0.0, float(cue.post_delay)))
             scheduler.schedule("POST", cue, _action_slot(cue), wait, generation=gen)
+        elif ShowEngine.demote_idle_live_groups(main_win._cues, main_win._live_phase_tags):
+            main_win._refresh_cue_list(keep_selection=True)
+            main_win._sync_live_view()
 
     def _on_cue_fired(cue: Cue) -> None:
         """Handle GO: schedule Pre-Delay if set or immediately start cue on its target layer.
@@ -1820,7 +1832,7 @@ def wire_live_controller(
             logger.info("[MAIN] Cue '%s' scheduled with Pre-Delay %.2fs on Layer %d", cue.name, pre_d, layer)
         else:
             _launch_cue_now(cue, layer, cur_gen)
-        QTimer.singleShot(0, _sync_standby_warm_deck)
+        QTimer.singleShot(0, main_win, _sync_standby_warm_deck)
 
     main_win.cue_fired.connect(_on_cue_fired)
 
@@ -2069,9 +2081,11 @@ def wire_live_controller(
             paused_layers_by_global.discard(layer)
             fading_layers.add(layer)
             if fade_override is not None:
-                fade_time = max(0.05, fade_override)
+                audio_fade = max(0.05, fade_override)
+                visual_fade = max(0.05, fade_override)
             else:
-                fade_time = max(0.2, cue.fade_out) if cue and cue.fade_out > 0 else 0.2
+                audio_fade = max(0.2, cue.fade_out) if cue and cue.fade_out > 0 else 0.2
+                visual_fade = max(0.2, cue.opacity_fade_out) if cue and cue.opacity_fade_out > 0 else 0.2
             lp = live_players.get(layer)
             if lp is not None:
                 lp.invalidate_warm_cue()
@@ -2086,18 +2100,26 @@ def wire_live_controller(
 
             if cue and cue.media_type == MediaType.VIDEO:
                 if lp is not None:
-                    lp.fade_out(fade_time, stop_after=True)
-                _out_window(layer).fade_out_video(fade_time, callback=_clear_active_if_same, layer=_local_layer(layer))
+                    lp.fade_out(
+                        audio_fade,
+                        stop_after=True,
+                        callback=(_clear_active_if_same if audio_fade > visual_fade else None),
+                    )
+                _out_window(layer).fade_out_video(
+                    visual_fade,
+                    callback=(_clear_active_if_same if (lp is None or visual_fade >= audio_fade) else None),
+                    layer=_local_layer(layer),
+                )
             elif cue and cue.media_type == MediaType.AUDIO:
                 if lp is not None:
-                    lp.fade_out(fade_time, stop_after=True, callback=_clear_active_if_same)
+                    lp.fade_out(audio_fade, stop_after=True, callback=_clear_active_if_same)
                 else:
                     _clear_active_if_same()
             elif cue and cue.media_type == MediaType.IMAGE:
                 live_image_envelopes.pop(layer, None)
                 if not live_state.has_running_image_envelopes():
                     live_img_timer.stop()
-                _out_window(layer).fade_out_layer(_local_layer(layer), fade_time, callback=_clear_active_if_same)
+                _out_window(layer).fade_out_layer(_local_layer(layer), visual_fade, callback=_clear_active_if_same)
             else:
                 _clear_layer(layer)
                 removed = live_state.clear_active_layer(layer)
@@ -2105,55 +2127,111 @@ def wire_live_controller(
                     main_win.set_live_section_index(removed.cue_id, -1)
                 if not live_state.has_running_image_envelopes():
                     live_img_timer.stop()
-            logger.info("[MAIN] Layer %d cleared (fade %.2fs)", layer, fade_time)
-        except Exception as exc:  # noqa: BLE001 - failsafe pulizia layer
+            logger.info("[MAIN] Layer %d cleared (fade A:%.2fs / V:%.2fs)", layer, audio_fade, visual_fade)
+        except Exception as exc:  # noqa: BLE001 - failsafe pulizia layer con rollback completo
             logger.error("[MAIN] Error clearing layer %d: %s", layer, exc)
+            lp_fallback = live_players.get(layer)
+            if lp_fallback is not None:
+                with contextlib.suppress(Exception):
+                    lp_fallback.stop()
+            with contextlib.suppress(Exception):
+                _clear_layer(layer)
+            removed = live_state.clear_active_layer(layer)
+            if removed is not None:
+                with contextlib.suppress(Exception):
+                    main_win.set_live_section_index(removed.cue_id, -1)
+            if not live_state.has_running_image_envelopes():
+                live_img_timer.stop()
 
     def _on_blackout_requested() -> None:
         """Master Blackout: micro-fade out ALL active layers and reveal Layer 0 (Tappo)."""
-        try:
-            if countdown_ctrl is not None:
+        if countdown_ctrl is not None:
+            try:
                 countdown_ctrl.emergency_stop()
+            except Exception as exc:  # noqa: BLE001 - failsafe blackout isolato per sottosistema
+                logger.error("[MAIN] Error stopping countdown during blackout: %s", exc)
+        if countdown_sfx is not None and hasattr(countdown_sfx, "stop_all"):
+            try:
+                countdown_sfx.stop_all()
+            except Exception as exc:  # noqa: BLE001 - failsafe blackout isolato per sottosistema
+                logger.error("[MAIN] Error stopping countdown SFX during blackout: %s", exc)
+        try:
             scheduler.cancel_all()
             scheduler.set_paused(False)
-            for out in (output_win, output_win_b):
+        except Exception as exc:  # noqa: BLE001 - failsafe blackout isolato per sottosistema
+            logger.error("[MAIN] Error resetting scheduler during blackout: %s", exc)
+        for out in (output_win, output_win_b):
+            try:
                 out.set_master_fades_paused(False)
+            except Exception as exc:  # noqa: BLE001 - failsafe blackout isolato per output
+                logger.error("[MAIN] Error unpausing output fades during blackout: %s", exc)
+        try:
             main_win.set_global_paused(False, silent=True)
-            live_img_timer.stop()
-            prev_cues = live_state.reset_all()
-            for prev_c in prev_cues:
+        except Exception as exc:  # noqa: BLE001 - failsafe blackout isolato
+            logger.error("[MAIN] Error clearing global pause during blackout: %s", exc)
+        live_img_timer.stop()
+        prev_cues = live_state.reset_all()
+        for prev_c in prev_cues:
+            try:
                 main_win.set_live_section_index(prev_c.cue_id, -1)
-            for lp in live_players.values():
+            except Exception as exc:  # noqa: BLE001 - failsafe blackout isolato per cue
+                logger.error("[MAIN] Error clearing section index during blackout: %s", exc)
+        for l_idx, lp in live_players.items():
+            try:
                 lp.fade_out(0.2, stop_after=True)
                 lp.invalidate_warm_cue()
-            logger.info("[MAIN] Master Blackout executed across all layers (0.2s micro-fade)")
-        except Exception as exc:  # noqa: BLE001 - failsafe blackout
-            logger.error("[MAIN] Error executing blackout: %s", exc)
+            except Exception as exc:  # noqa: BLE001 - failsafe blackout isolato per layer
+                logger.error("[MAIN] Error fading out L%d during blackout: %s", l_idx, exc)
+                with contextlib.suppress(Exception):
+                    lp.stop()
+        logger.info("[MAIN] Master Blackout executed across all layers (0.2s micro-fade)")
 
     def _on_panic_requested() -> None:
         """Immediate 0ms PANIC hard stop across every player, timer, and output layer."""
-        try:
-            if countdown_ctrl is not None:
+        if countdown_ctrl is not None:
+            try:
                 countdown_ctrl.emergency_stop()
+            except Exception as exc:  # noqa: BLE001 - failsafe PANIC isolato per sottosistema
+                logger.error("[MAIN] Error stopping countdown during PANIC: %s", exc)
+        if countdown_sfx is not None and hasattr(countdown_sfx, "stop_all"):
+            try:
+                countdown_sfx.stop_all()
+            except Exception as exc:  # noqa: BLE001 - failsafe PANIC isolato per sottosistema
+                logger.error("[MAIN] Error stopping countdown SFX during PANIC: %s", exc)
+        try:
             scheduler.cancel_all()
             scheduler.set_paused(False)
-            for out in (output_win, output_win_b):
+        except Exception as exc:  # noqa: BLE001 - failsafe PANIC isolato per sottosistema
+            logger.error("[MAIN] Error resetting scheduler during PANIC: %s", exc)
+        for out in (output_win, output_win_b):
+            try:
                 out.set_master_fades_paused(False)
+            except Exception as exc:  # noqa: BLE001 - failsafe PANIC isolato per output
+                logger.error("[MAIN] Error unpausing output fades during PANIC: %s", exc)
+        try:
             main_win.set_global_paused(False, silent=True)
-            live_img_timer.stop()
-            prev_cues = live_state.reset_all()
-            for prev_c in prev_cues:
+        except Exception as exc:  # noqa: BLE001 - failsafe PANIC isolato
+            logger.error("[MAIN] Error clearing global pause during PANIC: %s", exc)
+        live_img_timer.stop()
+        prev_cues = live_state.reset_all()
+        for prev_c in prev_cues:
+            try:
                 main_win.set_live_section_index(prev_c.cue_id, -1)
-            for lp in live_players.values():
+            except Exception as exc:  # noqa: BLE001 - failsafe PANIC isolato per cue
+                logger.error("[MAIN] Error clearing section index during PANIC: %s", exc)
+        for l_idx, lp in live_players.items():
+            try:
                 lp.stop()
                 lp.invalidate_warm_cue()
-            logger.warning("[MAIN] 0ms PANIC STOP ALL completed")
-        except Exception as exc:  # noqa: BLE001 - failsafe PANIC
-            logger.error("[MAIN] Error executing PANIC: %s", exc)
+            except Exception as exc:  # noqa: BLE001 - failsafe PANIC isolato per layer
+                logger.error("[MAIN] Error stopping L%d during PANIC: %s", l_idx, exc)
+        logger.warning("[MAIN] 0ms PANIC STOP ALL completed")
 
     def _on_fade_all_requested(seconds: float) -> None:
         """Fade All: every live layer fades out together over *seconds*, then stops."""
         try:
+            if countdown_sfx is not None and hasattr(countdown_sfx, "stop_all"):
+                countdown_sfx.stop_all()
             _execute_fade_all(
                 seconds,
                 countdown_ctrl=countdown_ctrl,
@@ -2174,21 +2252,30 @@ def wire_live_controller(
 
     def _on_show_reset_requested() -> None:
         """Stop any armed countdown and release FFmpeg decoders and stage caches when switching shows."""
-        try:
-            cancel_probes = preview_cleanup.get("cancel")
-            if callable(cancel_probes):
+        cancel_probes = preview_cleanup.get("cancel")
+        if callable(cancel_probes):
+            try:
                 cancel_probes(True)
-            if countdown_ctrl is not None and countdown_ctrl.is_active():
+            except Exception as exc:  # noqa: BLE001 - failsafe reset risorse isolato
+                logger.error("[MAIN] Error cancelling preview probes on show reset: %s", exc)
+        if countdown_ctrl is not None and countdown_ctrl.is_active():
+            try:
                 countdown_ctrl.emergency_stop()
-            for lp in live_players.values():
-                if hasattr(lp, "release_media"):
+            except Exception as exc:  # noqa: BLE001 - failsafe reset risorse isolato
+                logger.error("[MAIN] Error stopping countdown on show reset: %s", exc)
+        for l_idx, lp in live_players.items():
+            if hasattr(lp, "release_media"):
+                try:
                     lp.release_media()
-            for out in (output_win, output_win_b):
-                if out is not None and hasattr(out, "clear_media_caches"):
+                except Exception as exc:  # noqa: BLE001 - failsafe reset risorse isolato per layer
+                    logger.error("[MAIN] Error releasing L%d media on show reset: %s", l_idx, exc)
+        for out in (output_win, output_win_b):
+            if out is not None and hasattr(out, "clear_media_caches"):
+                try:
                     out.clear_media_caches()
-            logger.info("[MAIN] Released live decoders and stage caches for new show")
-        except Exception as exc:  # noqa: BLE001 - failsafe reset risorse
-            logger.error("[MAIN] Error releasing show media caches: %s", exc)
+                except Exception as exc:  # noqa: BLE001 - failsafe reset risorse isolato per output
+                    logger.error("[MAIN] Error clearing output media caches on show reset: %s", exc)
+        logger.info("[MAIN] Released live decoders and stage caches for new show")
 
     main_win.layer_clear_requested.connect(_on_layer_clear_requested)
     main_win.fade_all_requested.connect(_on_fade_all_requested)
@@ -2242,6 +2329,8 @@ def wire_live_controller(
 
     def _on_layer_seek_requested(layer: int, position_sec: float) -> None:
         """Seek active Audio/Video live player to position_sec (rehearsal scrub & skip)."""
+        if not math.isfinite(position_sec):
+            return
         live_cue = active_live_cues.get(layer)
         lp = live_players.get(layer)
         if live_cue is None or lp is None or live_cue.media_type not in (MediaType.VIDEO, MediaType.AUDIO):
@@ -2251,6 +2340,7 @@ def wire_live_controller(
             dur = lp.duration_seconds()
             live_durations[layer] = dur
         start_sec, eff_end, is_inf = _live_effective_bounds(live_cue, dur if dur > 0 else 999999.0)
+        known_end = dur > 0 or (live_cue.out_point is not None and live_cue.out_point > start_sec)
         target = max(start_sec, min(eff_end, position_sec))
         lp.seek(target)
         live_positions[layer] = target
@@ -2258,12 +2348,14 @@ def wire_live_controller(
             layer,
             target,
             start_sec=start_sec,
-            end_sec=eff_end,
+            end_sec=(eff_end if known_end else None),
             is_looping_inf=is_inf,
         )
         sel = main_win._selected_cue()
         if sel is not None and sel.cue_id == live_cue.cue_id:
-            main_win.set_waveform_playhead_seconds(target, eff_end, "LIVE")
+            wf_dur = eff_end if known_end else main_win._active_test_duration
+            if wf_dur > 0:
+                main_win.set_waveform_playhead_seconds(target, wf_dur, "LIVE")
         logger.info("[MAIN] Live Layer %d seeked to %.2fs for cue '%s'", layer, target, live_cue.name)
 
     main_win.layer_seek_requested.connect(_on_layer_seek_requested)
@@ -2700,9 +2792,51 @@ def wire_live_controller(
         or leaving dual mode because B-targeted cues change runtime layer (1-3 ↔ 4-6).
         """
         if str(mode) == "dual":
+            # Any Output-B cue that was temporarily routed to Output A (1-3)
+            # while single-output mode was active now resolves to slots 4-6:
+            # stop/clear it from Output A so runtime slots never split-brain.
+            stopped_reassigned: list[str] = []
+            had_pending_reassigned = False
+            for layer in (1, 2, 3):
+                for ph in ("PRE", "POST"):
+                    pw = scheduler.pending_for_layer(layer, ph)
+                    if pw is not None and resolve_output_target(
+                        getattr(_resolve_current_cue(pw.cue), "output_target", "A"), True
+                    ) == "B":
+                        had_pending_reassigned = True
+                        main_win.set_cue_phase_badge(pw.cue.cue_id, "")
+                        scheduler.cancel_layer(layer, ph)
+                active_c = active_live_cues.get(layer)
+                if active_c is not None and resolve_output_target(
+                    getattr(_resolve_current_cue(active_c), "output_target", "A"), True
+                ) == "B":
+                    cue = live_state.clear_active_layer(layer, bump_gen=True)
+                    player = live_players.get(layer)
+                    if player is not None:
+                        player.stop()
+                    _clear_layer(layer)
+                    main_win._reset_live_label(layer)
+                    if cue is not None:
+                        resolved = _resolve_current_cue(cue)
+                        main_win.finish_live_cue_status(resolved)
+                        main_win.set_live_section_index(cue.cue_id, -1)
+                        stopped_reassigned.append(resolved.name)
+            if had_pending_reassigned:
+                demoted = ShowEngine.demote_idle_live_groups(
+                    main_win._cues, main_win._live_phase_tags
+                )
+                if demoted:
+                    main_win._refresh_cue_list(keep_selection=True)
+                    main_win._sync_live_view()
+            if not live_state.has_running_image_envelopes():
+                live_img_timer.stop()
             for lp in live_players.values():
                 lp.invalidate_warm_cue()
             _sync_standby_warm_deck()
+            if stopped_reassigned:
+                main_win._status_label.setText(
+                    "Uscita B attivata: interrotte su A " + ", ".join(stopped_reassigned)
+                )
             return
         stopped: list[str] = []
         had_pending_b = False

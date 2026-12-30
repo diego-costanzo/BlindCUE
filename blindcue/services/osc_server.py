@@ -170,12 +170,12 @@ class OscServer(QObject):
                 # Defer the backlog to the next event-loop turn (single timer) to avoid GUI starvation
                 if not self._drain_scheduled:
                     self._drain_scheduled = True
-                    QTimer.singleShot(0, self._on_ready_read)
+                    QTimer.singleShot(0, self, self._on_ready_read)
                 break
             processed += 1
             try:
                 datagram: QNetworkDatagram = self._socket.receiveDatagram()
-                raw_data = bytes(datagram.data())
+                raw_data = bytes(datagram.data().data())
                 sender_addr = datagram.senderAddress().toString()
                 # Clean IPv6-mapped IPv4 address if present (e.g. "::ffff:192.168.1.10" -> "192.168.1.10")
                 sender_addr = sender_addr.removeprefix("::ffff:")

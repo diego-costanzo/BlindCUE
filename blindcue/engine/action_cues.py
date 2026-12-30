@@ -216,8 +216,8 @@ def level_trim_after(spec: Mapping[str, object], current_trim: float, cue_volume
     else:
         trim = cur
     if not math.isfinite(trim):
-        return 0.0
-    return max(0.0, min(MAX_LEVEL_TRIM, trim))
+        return MAX_LEVEL_TRIM if (math.isinf(trim) and trim > 0.0) else 0.0
+    return float(max(0.0, min(MAX_LEVEL_TRIM, trim)))
 
 
 def action_duration(spec: Mapping[str, object]) -> float:
@@ -281,7 +281,7 @@ def describe_action(spec: Mapping[str, object], cues: Iterable[Cue] = ()) -> str
         return f"Livello {round(float(spec['level']) * 100)}% in {secs} s: {target}"
     if kind == ACTION_OPACITY:
         return f"Opacità {round(float(spec['level']) * 100)}% in {secs} s: {target}"
-    return kind
+    return str(kind)
 
 
 def default_action_name(kind: str) -> str:

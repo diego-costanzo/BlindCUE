@@ -108,21 +108,21 @@ class SingleInstance(QObject):
             self._on_ready_read(sock)
 
     def _on_ready_read(self, sock: QLocalSocket | None = None) -> None:
-        sock = sock or self.sender()
-        if not isinstance(sock, QLocalSocket):
+        target = sock if sock is not None else self.sender()
+        if not isinstance(target, QLocalSocket):
             return
-        if not sock.canReadLine():
-            if sock.bytesAvailable() > 64:
-                sock.disconnectFromServer()
+        if not target.canReadLine():
+            if target.bytesAvailable() > 64:
+                target.disconnectFromServer()
             return
-        line = bytes(sock.readLine(64).data())
+        line = bytes(target.readLine(64).data())
         if line == _ACTIVATE:
-            sock.write(_ACK)
-            sock.flush()
+            target.write(_ACK)
+            target.flush()
             logger.info("[INSTANCE] Another launch asked for this window")
             self.activation_requested.emit()
         else:
-            sock.disconnectFromServer()
+            target.disconnectFromServer()
 
 
 def bring_to_front(window: QWidget) -> None:

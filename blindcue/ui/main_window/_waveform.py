@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 
+from PySide6.QtGui import QImageIOHandler
+
 from ui.main_window._common import *
 from ui.main_window._common import (  # noqa: F401
     _DEFAULT_TOP_RATIOS,
@@ -110,7 +112,14 @@ class _WaveformMixin:
             self._waveform.set_in_out_seconds(cue.in_point, cue.out_point, dur)
             self._waveform_panel.set_in_out_display(cue.in_point, cue.out_point, dur)
 
-        self._waveform.set_fades(cue.fade_in, cue.fade_out, cue.fade_curve)
+        self._waveform.set_fades(
+            cue.fade_in,
+            cue.fade_out,
+            cue.fade_curve,
+            opacity_fade_in=cue.opacity_fade_in,
+            opacity_fade_out=cue.opacity_fade_out,
+            opacity_fade_curve=cue.opacity_fade_curve,
+        )
         self._waveform.set_envelopes(
             base_volume=cue.volume,
             base_opacity=cue.opacity,
@@ -139,6 +148,7 @@ class _WaveformMixin:
         self._waveform_panel.sync_controls_for_cue(
             media_type=cue.media_type,
             fade_curve=cue.fade_curve,
+            opacity_fade_curve=cue.opacity_fade_curve,
             has_points=bool(active_pts),
             has_sections=len(cue.sections) >= 2,
             can_split=can_split,
@@ -154,9 +164,14 @@ class _WaveformMixin:
             self._inspector.set_crop_reference_size(cached[0], cached[1])
             return
         if cue.media_type == MediaType.IMAGE and cue.file_path and os.path.isfile(cue.file_path):
-            sz = QImageReader(cue.file_path).size()
+            reader = QImageReader(cue.file_path)
+            reader.setAutoTransform(True)
+            sz = reader.size()
             if sz.isValid() and sz.width() > 0 and sz.height() > 0:
-                res = (sz.width(), sz.height())
+                w, h = sz.width(), sz.height()
+                if bool(reader.transformation() & QImageIOHandler.Transformation.TransformationRotate90):
+                    w, h = h, w
+                res = (w, h)
                 self._media_res_cache[cue.file_path] = res
                 self._inspector.set_crop_reference_size(res[0], res[1])
                 return

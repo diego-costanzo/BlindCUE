@@ -72,12 +72,25 @@ class _UndoRedoMixin:
 
             old_cues = list(self._cues)
             live_ids = {c.cue_id for c in old_cues if c.status == CueStatus.LIVE}
+            old_live_slots = {
+                c.cue_id: self._runtime_slot(c)
+                for c in old_cues
+                if c.status == CueStatus.LIVE and c.media_type != MediaType.GROUP
+            }
+            old_phase_slots = {
+                c.cue_id: self._runtime_slot(c)
+                for c in old_cues
+                if c.cue_id in self._live_phase_tags
+                and c.media_type not in (MediaType.GROUP, MediaType.ACTION)
+            }
             prev_row = self._cue_list.currentRow()
             prev_cue_id = old_cues[prev_row].cue_id if 0 <= prev_row < len(old_cues) else None
             prev_file = old_cues[prev_row].file_path if 0 <= prev_row < len(old_cues) else None
 
             restored: list[Cue] = []
             seen_live_slots: set[tuple[str, int]] = set()
+            reassigned_live_slots: set[int] = set()
+            reassigned_wait_slots: set[int] = set()
             dual_active = bool(getattr(self, "_dual_output_active", False))
             for raw in snapshot.get("cues", []):
                 cue = Cue.from_dict(raw)
@@ -85,19 +98,33 @@ class _UndoRedoMixin:
                     if cue.media_type == MediaType.GROUP:
                         cue.status = CueStatus.LIVE
                     else:
+                        new_slot = self._runtime_slot(cue)
+                        old_slot = old_live_slots.get(cue.cue_id)
                         slot_key = (
                             resolve_output_target(getattr(cue, "output_target", "A"), dual_active),
                             cue.layer,
                         )
-                        if slot_key not in seen_live_slots:
+                        if (old_slot is None or new_slot == old_slot) and slot_key not in seen_live_slots:
                             seen_live_slots.add(slot_key)
                             cue.status = CueStatus.LIVE
                         else:
                             cue.status = CueStatus.LOADED
+                            self._live_phase_tags.pop(cue.cue_id, None)
+                            self._live_fractions.pop(cue.cue_id, None)
+                            if old_slot is not None:
+                                reassigned_live_slots.add(old_slot)
                 elif raw.get("status") == CueStatus.OFFLINE.value:
                     cue.status = CueStatus.OFFLINE
                 else:
                     cue.status = CueStatus.LOADED
+                if (
+                    cue.cue_id in old_phase_slots
+                    and cue.status != CueStatus.LIVE
+                    and self._runtime_slot(cue) != old_phase_slots[cue.cue_id]
+                ):
+                    self._live_phase_tags.pop(cue.cue_id, None)
+                    self._live_fractions.pop(cue.cue_id, None)
+                    reassigned_wait_slots.add(old_phase_slots[cue.cue_id])
                 restored.append(cue)
 
             if hasattr(self, "_ensure_text_cues_rendered"):
@@ -106,6 +133,14 @@ class _UndoRedoMixin:
             restored_ids = {c.cue_id for c in restored}
             cleared_slots: set[int] = set()
             cancelled_wait_slots: set[int] = set()
+            for slot in reassigned_live_slots:
+                cleared_slots.add(slot)
+                self._reset_live_label(slot)
+                self.layer_clear_requested.emit(slot)
+            for slot in reassigned_wait_slots:
+                if slot not in cleared_slots:
+                    cancelled_wait_slots.add(slot)
+                    self.waiting_cancel_requested.emit(slot)
             for old in old_cues:
                 if old.cue_id in restored_ids:
                     continue

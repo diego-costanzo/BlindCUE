@@ -26,6 +26,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from models.cue import Cue, MediaType
 from models.project_manager import MEDIA_DIR_SUFFIX
@@ -119,8 +120,37 @@ def probe_image_dimensions(file_path: str) -> tuple[int, int] | None:
     return w, h
 
 
+def _extract_stream_rotation(stream: dict[str, Any]) -> int:
+    """Return video rotation degrees from Display Matrix side_data or legacy stream tags."""
+    side_data = stream.get("side_data_list")
+    if isinstance(side_data, list):
+        for entry in side_data:
+            if isinstance(entry, dict) and "rotation" in entry:
+                try:
+                    rot = float(entry["rotation"])
+                    if math.isfinite(rot):
+                        return round(rot)
+                except (TypeError, ValueError):
+                    pass
+    tags = stream.get("tags")
+    if isinstance(tags, dict):
+        for key in ("rotate", "ROTATE"):
+            if key in tags:
+                try:
+                    rot = float(tags[key])
+                    if math.isfinite(rot):
+                        return round(rot)
+                except (TypeError, ValueError):
+                    pass
+    return 0
+
+
 def probe_video_metadata(file_path: str, timeout_sec: float = 10.0) -> tuple[int, int, float] | None:
-    """Return ``(width, height, duration_sec)`` of the primary video stream via ``ffprobe``."""
+    """Return display ``(width, height, duration_sec)`` of the primary video stream via ``ffprobe``.
+
+    Accounts for 90°/270° Display Matrix or ``rotate`` stream tag metadata so
+    portrait smartphone/camera clips are never squashed during optimization.
+    """
     if not file_path or not os.path.isfile(file_path):
         return None
     ffprobe = shutil.which("ffprobe")
@@ -136,7 +166,7 @@ def probe_video_metadata(file_path: str, timeout_sec: float = 10.0) -> tuple[int
                 "-select_streams",
                 "v:0",
                 "-show_entries",
-                "stream=width,height:format=duration",
+                "stream=width,height:stream_side_data=rotation:stream_tags=rotate:format=duration",
                 "-of",
                 "json",
                 file_path,
@@ -160,6 +190,8 @@ def probe_video_metadata(file_path: str, timeout_sec: float = 10.0) -> tuple[int
             return None
         w = int(streams[0].get("width") or 0)
         h = int(streams[0].get("height") or 0)
+        if abs(_extract_stream_rotation(streams[0])) % 180 == 90:
+            w, h = h, w
         fmt = payload.get("format")
         raw_dur = fmt.get("duration") if isinstance(fmt, dict) else None
         dur = float(raw_dur) if raw_dur not in (None, "", "N/A") else 0.0

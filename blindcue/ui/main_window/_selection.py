@@ -297,6 +297,35 @@ class _SelectionMixin:
         except Exception as exc:  # noqa: BLE001 - ripristino output live non fatale
             logger.error("[LIVE MIRROR] Error restoring live output: %s", exc)
 
+    def _detach_cue_from_runtime_slot(self, cue: Cue, old_slot: int) -> None:
+        """Stop or cancel *cue* on *old_slot* when its layer/output routing changes."""
+        if cue.media_type in (MediaType.GROUP, MediaType.ACTION):
+            return
+        had_phase = cue.cue_id in self._live_phase_tags
+        if cue.status != CueStatus.LIVE and not had_phase:
+            return
+        self._live_phase_tags.pop(cue.cue_id, None)
+        self._live_fractions.pop(cue.cue_id, None)
+        was_live = cue.status == CueStatus.LIVE
+        if was_live:
+            cue.status = CueStatus.LOADED
+        other_live_on_slot = (
+            not was_live
+            and any(
+                c is not cue
+                and c.status == CueStatus.LIVE
+                and c.media_type != MediaType.GROUP
+                and self._runtime_slot(c) == old_slot
+                for c in self._cues
+            )
+        )
+        if other_live_on_slot:
+            self.waiting_cancel_requested.emit(old_slot)
+        else:
+            self._reset_live_label(old_slot)
+            self.layer_clear_requested.emit(old_slot)
+        ShowEngine.demote_idle_live_groups(self._cues, self._live_phase_tags)
+
     @Slot(int)
     def _set_layer(self, layer: int) -> None:
         sel_rows = self._selected_rows()
@@ -312,7 +341,10 @@ class _SelectionMixin:
             if self._undo.is_debounce_active():
                 self._commit_undo_point()
             for cue in sel_cues:
+                old_slot = self._runtime_slot(cue)
                 cue.layer = layer
+                if self._runtime_slot(cue) != old_slot:
+                    self._detach_cue_from_runtime_slot(cue, old_slot)
             self._refresh_rows_in_place(list(range(len(self._cues))))
             anchor_row, anchor = self._anchor_row_and_cue()
             if anchor:
@@ -341,7 +373,10 @@ class _SelectionMixin:
         if self._undo.is_debounce_active():
             self._commit_undo_point()
         for cue in sel_cues:
+            old_slot = self._runtime_slot(cue)
             cue.output_target = resolved
+            if self._runtime_slot(cue) != old_slot:
+                self._detach_cue_from_runtime_slot(cue, old_slot)
         self._refresh_rows_in_place(list(range(len(self._cues))))
         _anchor_row, anchor = self._anchor_row_and_cue()
         if anchor:

@@ -135,7 +135,7 @@ def parse_aspect_ratio(aspect_ratio: str | None) -> float | None:
             h = float(parts[1].split()[0])
             if math.isfinite(w) and math.isfinite(h) and w > 0 and h > 0:
                 return w / h
-        except ValueError:
+        except (ValueError, IndexError):
             return None
     return None
 

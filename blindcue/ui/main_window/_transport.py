@@ -272,7 +272,10 @@ class _TransportMixin:
             logger.info("[GO] Fired cue #%d: %s", cue.cue_id, cue)
 
         if not self._live_mode:
+            ShowEngine.demote_idle_live_groups(self._cues, self._live_phase_tags)
             self._refresh_cue_list(keep_selection=False)
+        else:
+            ShowEngine.demote_idle_live_groups(self._cues, self._live_phase_tags)
 
         first_cue = self._cues[start_idx]
         ref = format_cue_ref(start_idx, first_cue)
@@ -467,6 +470,12 @@ class _TransportMixin:
                 else:
                     target_standby_idx = self._go_target_index()
 
+        if (
+            depth == 0
+            and ShowEngine.demote_idle_live_groups(self._cues, self._live_phase_tags)
+            and not self._live_mode
+        ):
+            self._refresh_cue_list(keep_selection=True)
         if not self._live_mode and self._live_resume_id is not None and depth == 0 and 0 <= target_standby_idx < len(self._cues):
             self._live_resume_id = self._cues[target_standby_idx].cue_id
 

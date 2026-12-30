@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from PySide6.QtCore import QObject, QRunnable, QStandardPaths, Signal, Slot
@@ -157,7 +158,7 @@ def _resolve_binary(name: str) -> str | None:
     return shutil.which(name)
 
 
-def _no_window_kwargs() -> dict[str, object]:
+def _no_window_kwargs() -> dict[str, Any]:
     """Platform flags that keep child processes invisible and low priority.
 
     On Windows a GUI application spawning ``ffmpeg``/``ffprobe`` via a console
@@ -708,6 +709,8 @@ def render_normalized_media(
         cmd = [
             *_ffmpeg_cmd(ffmpeg),
             "-y", "-nostats", "-nostdin", "-i", file_path,
+            "-map", "0:v:0?",
+            "-map", "0:a:0",
             "-c:v", "copy",
             "-af", filter_str,
             *audio_codec_args,
@@ -717,6 +720,7 @@ def render_normalized_media(
         cmd = [
             *_ffmpeg_cmd(ffmpeg),
             "-y", "-nostats", "-nostdin", "-i", file_path,
+            "-map", "0:a:0",
             "-af", filter_str,
             "-c:a", "pcm_s16le",
             tmp_path,

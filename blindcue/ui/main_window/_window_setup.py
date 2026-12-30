@@ -39,9 +39,10 @@ class _WindowSetupMixin:
 
         stylesheet = set_active_theme(theme_id)
         app = QApplication.instance()
-        if app is not None:
+        if app is not None and app.styleSheet() != stylesheet:
             app.setStyleSheet(stylesheet)
-        self.setStyleSheet(stylesheet)
+        if self.styleSheet() != stylesheet:
+            self.setStyleSheet(stylesheet)
 
         if save_pref:
             settings = QSettings("BlindCue", "BlindCue")

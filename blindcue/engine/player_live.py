@@ -202,7 +202,7 @@ class LivePlayer(_BaseCuePlayer):
         target = self._active_deck if idx is None else idx
         if target == 1 and self._standby_player is not None and self._standby_audio is not None:
             return self._standby_player, self._standby_audio
-        return self._player, self._audio
+        return self._player, self._audio  # type: ignore[return-value]
 
     def _idle_deck_idx(self) -> int:
         return 1 if self._active_deck == 0 else 0
@@ -273,6 +273,9 @@ class LivePlayer(_BaseCuePlayer):
         fade_in: float = 0.0,
         fade_out: float = 0.0,
         fade_curve: str = "log",
+        opacity_fade_in: float = 0.0,
+        opacity_fade_out: float = 0.0,
+        opacity_fade_curve: str = "log",
         volume_points: Sequence[Sequence[float]] = (),
         opacity_points: Sequence[Sequence[float]] = (),
         sections: Sequence[CueSection] = (),
@@ -288,6 +291,9 @@ class LivePlayer(_BaseCuePlayer):
             fade_in=fade_in,
             fade_out=fade_out,
             fade_curve=fade_curve,
+            opacity_fade_in=opacity_fade_in,
+            opacity_fade_out=opacity_fade_out,
+            opacity_fade_curve=opacity_fade_curve,
             volume_points=volume_points,
             opacity_points=opacity_points,
             sections=sections,
@@ -321,6 +327,9 @@ class LivePlayer(_BaseCuePlayer):
         fade_in: float | None = None,
         fade_out: float | None = None,
         fade_curve: str | None = None,
+        opacity_fade_in: float | None = None,
+        opacity_fade_out: float | None = None,
+        opacity_fade_curve: str | None = None,
         volume_points: Sequence[Sequence[float]] | None = None,
         opacity_points: Sequence[Sequence[float]] | None = None,
         sections: Sequence[CueSection] | None = None,
@@ -334,6 +343,9 @@ class LivePlayer(_BaseCuePlayer):
             fade_in=fade_in,
             fade_out=fade_out,
             fade_curve=fade_curve,
+            opacity_fade_in=opacity_fade_in,
+            opacity_fade_out=opacity_fade_out,
+            opacity_fade_curve=opacity_fade_curve,
             volume_points=volume_points,
             opacity_points=opacity_points,
             loop_fade=loop_fade,
@@ -395,7 +407,14 @@ class LivePlayer(_BaseCuePlayer):
             or self._fade_in_sec > 0
             or self._fade_out_sec > 0
             or self._volume_points
-            or (self._is_video_cue and self._opacity_points)
+            or (
+                self._is_video_cue
+                and (
+                    self._opacity_fade_in_sec > 0
+                    or self._opacity_fade_out_sec > 0
+                    or self._opacity_points
+                )
+            )
             or self._end_ms is not None
             or self._is_looping
         )
@@ -804,9 +823,9 @@ class LivePlayer(_BaseCuePlayer):
                 start_sec=self._start_ms / 1000.0 if not self._sequencer.active else self._sequencer.cue_in,
                 end_sec=self._end_ms / 1000.0 if self._end_ms else None,
                 duration_sec=self._duration_sec,
-                fade_in=self._fade_in_sec if allow_fi else 0.0,
-                fade_out=self._fade_out_sec if allow_fo else 0.0,
-                fade_curve=self._fade_curve,
+                fade_in=self._opacity_fade_in_sec if allow_fi else 0.0,
+                fade_out=self._opacity_fade_out_sec if allow_fo else 0.0,
+                fade_curve=self._opacity_fade_curve,
                 points=self._opacity_points_prepared,
                 base_level=self._base_opacity,
                 apply_fade_out_at_end=allow_fo,
@@ -1344,9 +1363,9 @@ class LivePlayer(_BaseCuePlayer):
                 # re-align so skip/loop settings are honoured from the first frame.
                 idx = self._sequencer.section_index_for_time(pos_ms / 1000.0)
                 if idx is not None and idx != self._sequencer.current_index:
-                    target = self._sequencer.jump_to(idx)
-                    if target is not None and target * 1000.0 > pos_ms + 20:
-                        pos_ms = round(target * 1000)
+                    jump_target = self._sequencer.jump_to(idx)
+                    if jump_target is not None and jump_target * 1000.0 > pos_ms + 20:
+                        pos_ms = round(jump_target * 1000)
                         player.setPosition(pos_ms)
             if self._sequencer.active and self._sequencer.last_playable_index() is None:
                 self._handle_cue_finished()
@@ -1381,8 +1400,12 @@ class LivePlayer(_BaseCuePlayer):
             self._ensure_driver_timer()
             if self._sequencer.active:
                 self.signals.section_changed.emit(self._sequencer.current_index)
-        except Exception:
+        except Exception as exc:
             logger.exception("[LIVE] play() failed")
+            self._load_watchdog.stop()
+            self._watchdog_armed = False
+            self._driver_timer.stop()
+            self.signals.error_occurred.emit(f"Play failed: {exc}")
 
     def _arm_load_watchdog(self) -> None:
         """Watch the deck after play(): recover if the backend never starts."""
@@ -1448,8 +1471,12 @@ class LivePlayer(_BaseCuePlayer):
                 )
             else:
                 self._arm_load_watchdog()
-        except Exception:
+        except Exception as exc:
             logger.exception("[LIVE] watchdog recovery failed")
+            self._load_watchdog.stop()
+            self._watchdog_armed = False
+            self._driver_timer.stop()
+            self.signals.error_occurred.emit(f"Watchdog recovery failed: {exc}")
 
     def pause(self) -> None:
         """Pause playback and stop the precision driver, keeping the current position."""
@@ -1520,53 +1547,64 @@ class LivePlayer(_BaseCuePlayer):
 
     def stop(self) -> None:
         """Stop all active/standby decks cleanly."""
+        self._manual_fade_active = False
+        self._boundary_armed = True
+        self._finished = False
+        self._driver_timer.stop()
+        self._load_watchdog.stop()
+        self._watchdog_trials = 0
+        self._watchdog_armed = False
         try:
-            self._manual_fade_active = False
-            self._boundary_armed = True
-            self._finished = False
-            self._driver_timer.stop()
-            self._load_watchdog.stop()
-            self._watchdog_trials = 0
-            self._watchdog_armed = False
             self._cancel_loop_crossfade()
+        except Exception:
+            logger.exception("[LIVE] stop() failed cancelling loop crossfade")
+        try:
             self._stop_fade_timer()
+        except Exception:
+            logger.exception("[LIVE] stop() failed stopping fade timer")
+        try:
             self._reset_level_trim()
-            self._warm_file_path = None
-            self._warm_file_sig = None
-            self._warm_in_ms = None
-            self._warm_is_video = False
-            self._warm_duration_sec = 0.0
-            self._is_looping = False
-            self._loop_count = 0
-            self._loop_fade_sec = 0.0
-            self._current_loop_iteration = 0
-            self._last_loop_pos_ms = 0
-            self._is_video_cue = False
+        except Exception:
+            logger.exception("[LIVE] stop() failed resetting level trim")
+        self._warm_file_path = None
+        self._warm_file_sig = None
+        self._warm_in_ms = None
+        self._warm_is_video = False
+        self._warm_duration_sec = 0.0
+        self._is_looping = False
+        self._loop_count = 0
+        self._loop_fade_sec = 0.0
+        self._current_loop_iteration = 0
+        self._last_loop_pos_ms = 0
+        self._is_video_cue = False
+        try:
             if hasattr(self._player, "setLoops"):
                 self._player.setLoops(QMediaPlayer.Loops.Once)
             self._player.stop()
-            if self._standby_player is not None:
+        except Exception:
+            logger.exception("[LIVE] stop() failed on primary deck")
+        if self._standby_player is not None:
+            try:
                 if self._standby_audio is not None:
                     self._standby_audio.setVolume(0.0)
                 if hasattr(self._standby_player, "setLoops"):
                     self._standby_player.setLoops(QMediaPlayer.Loops.Once)
                 self._standby_player.stop()
-                self._standby_target_ms = None
-                self._standby_ready = False
-                self._standby_seek_pending = False
-            else:
-                self._standby_target_ms = None
-                self._standby_ready = False
-                self._standby_seek_pending = False
-            prev_deck = self._active_deck
-            self._active_deck = 0
-            if self._deck_switch_cb is not None and prev_deck != 0:
+            except Exception:
+                logger.exception("[LIVE] stop() failed on standby deck")
+        self._standby_target_ms = None
+        self._standby_ready = False
+        self._standby_seek_pending = False
+        prev_deck = self._active_deck
+        self._active_deck = 0
+        if self._deck_switch_cb is not None and prev_deck != 0:
+            try:
                 self._deck_switch_cb(0)
-            self._sections_cfg.clear()
-            self._sequencer.configure([], 0.0, 0.0)
-            logger.debug("[LIVE] stop()")
-        except Exception:
-            logger.exception("[LIVE] stop() failed")
+            except Exception:
+                logger.exception("[LIVE] stop() deck_switch_cb failed")
+        self._sections_cfg.clear()
+        self._sequencer.configure([], 0.0, 0.0)
+        logger.debug("[LIVE] stop()")
 
     def release_media(self) -> None:
         """Stop playback and detach media URLs from primary and standby decks.
@@ -1576,16 +1614,19 @@ class LivePlayer(_BaseCuePlayer):
         worker threads when switching to a new or different project.
         """
         self.stop()
+        self._file_path = None
+        self._loaded_file_sig = None
+        self._duration_sec = 0.0
         try:
-            self._file_path = None
-            self._loaded_file_sig = None
-            self._duration_sec = 0.0
             self._player.setSource(QUrl())
-            if self._standby_player is not None:
-                self._standby_player.setSource(QUrl())
-            logger.debug("[LIVE] release_media()")
         except Exception:
-            logger.exception("[LIVE] release_media() failed")
+            logger.exception("[LIVE] release_media() failed on primary deck")
+        if self._standby_player is not None:
+            try:
+                self._standby_player.setSource(QUrl())
+            except Exception:
+                logger.exception("[LIVE] release_media() failed on standby deck")
+        logger.debug("[LIVE] release_media()")
 
     def seek(self, position: float) -> None:
         """Jump to *position* seconds, re-aligning the section index and envelope.
@@ -1723,10 +1764,14 @@ class LivePlayer(_BaseCuePlayer):
                 nonlocal current_step
                 if self._fade_timer is not timer:
                     return
-                current_step += 1
-                new_vol = min(target_norm, current_step * step_increment)
-                self._deck_pair()[1].setVolume(new_vol)
-                if current_step >= steps:
+                try:
+                    current_step += 1
+                    new_vol = min(target_norm, current_step * step_increment)
+                    self._deck_pair()[1].setVolume(new_vol)
+                    if current_step >= steps:
+                        self._stop_fade_timer()
+                except Exception as exc:  # noqa: BLE001 - failsafe live fade_in tick
+                    logger.error("[LIVE] fade_in() tick failed: %s", exc)
                     self._stop_fade_timer()
 
             timer.timeout.connect(_tick)
@@ -1779,18 +1824,27 @@ class LivePlayer(_BaseCuePlayer):
             def _tick() -> None:
                 if self._fade_timer is not timer:
                     return
-                progress = min(1.0, (time.monotonic() - started) / duration_sec)
-                rem = max(0.0, 1.0 - progress)
-                self._deck_pair()[1].setVolume(start_norm * rem)
-                if xfade_in_deck is not None:
-                    self._deck_pair(xfade_in_deck)[1].setVolume(xfade_in_start * rem)
-                if progress >= 1.0:
-                    self._stop_fade_timer()
-                    self._deck_pair()[1].setVolume(0.0)
+                try:
+                    progress = min(1.0, (time.monotonic() - started) / duration_sec)
+                    rem = max(0.0, 1.0 - progress)
+                    self._deck_pair()[1].setVolume(start_norm * rem)
                     if xfade_in_deck is not None:
-                        in_p, in_a = self._deck_pair(xfade_in_deck)
-                        in_a.setVolume(0.0)
-                        _pause_unless_at_end(in_p)
+                        self._deck_pair(xfade_in_deck)[1].setVolume(xfade_in_start * rem)
+                    if progress >= 1.0:
+                        self._stop_fade_timer()
+                        self._deck_pair()[1].setVolume(0.0)
+                        if xfade_in_deck is not None:
+                            in_p, in_a = self._deck_pair(xfade_in_deck)
+                            in_a.setVolume(0.0)
+                            _pause_unless_at_end(in_p)
+                        if stop_after:
+                            self.stop()
+                        if callback is not None:
+                            callback()
+                except Exception as exc:  # noqa: BLE001 - failsafe live fade_out tick
+                    logger.error("[LIVE] fade_out() tick failed: %s", exc)
+                    self._stop_fade_timer()
+                    self._manual_fade_active = False
                     if stop_after:
                         self.stop()
                     if callback is not None:
@@ -1800,7 +1854,11 @@ class LivePlayer(_BaseCuePlayer):
             timer.start(15)
         except Exception as exc:  # noqa: BLE001 - failsafe live media
             logger.error("[LIVE] fade_out() failed: %s", exc)
-            self._deck_pair()[1].setVolume(0.0)
+            self._manual_fade_active = False
+            try:
+                self._deck_pair()[1].setVolume(0.0)
+            except Exception:
+                logger.debug("[LIVE] fade_out() fallback setVolume failed", exc_info=True)
             if stop_after:
                 self.stop()
             if callback is not None:
@@ -1909,6 +1967,7 @@ class LivePlayer(_BaseCuePlayer):
         # start in the past (the level would jump down at once).
         remaining = max(0.0, (end_ms - player.position()) / 1000.0)
         self._fade_out_sec = min(self._fade_out_sec, remaining)
+        self._opacity_fade_out_sec = min(self._opacity_fade_out_sec, remaining)
         self._ensure_driver_timer()
         return True
 

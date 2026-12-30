@@ -19,6 +19,7 @@ import logging
 import os
 import shutil
 import subprocess
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +81,7 @@ def low_priority_prefix() -> list[str]:
     return [nice, "-n", "15"] if nice else []
 
 
-def child_process_kwargs() -> dict[str, object]:
+def child_process_kwargs() -> dict[str, Any]:
     """Extra keyword arguments for ``subprocess`` on the current platform.
 
     On Windows this hides the console window (which would otherwise steal

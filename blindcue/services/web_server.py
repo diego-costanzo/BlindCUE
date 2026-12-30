@@ -2564,11 +2564,21 @@ _HTML_MONITOR_PAGE = """<!DOCTYPE html>
         let sbLoc = `<span class="standby-meta-item"><b>Layer:</b> ${sbOut}L${escapeHtml(state.standby_cue.layer)}</span>`;
         if (sbType === 'ACTION') sbLoc = '<span class="standby-meta-item"><b>⚡ Action</b></span>';
         else if (sbType === 'GROUP') sbLoc = '<span class="standby-meta-item"><b>📁 Scena</b></span>';
+        const fmtFade = (cueObj) => {
+          const t = String((cueObj && cueObj.type) || '').toUpperCase();
+          const afi = escapeHtml((cueObj && cueObj.fade_in) || 0);
+          const afo = escapeHtml((cueObj && cueObj.fade_out) || 0);
+          const ofi = escapeHtml((cueObj && cueObj.opacity_fade_in) || 0);
+          const ofo = escapeHtml((cueObj && cueObj.opacity_fade_out) || 0);
+          if (t === 'IMAGE') return `${ofi}s / ${ofo}s`;
+          if (t === 'VIDEO') return `A ${afi}/${afo}s · O ${ofi}/${ofo}s`;
+          return `${afi}s / ${afo}s`;
+        };
         sbName.textContent = stripBidi(`${state.standby_cue.ref} · ${state.standby_cue.name}`);
         sbMeta.innerHTML = `
           ${sbLoc}
           <span class="standby-meta-item"><b>Durata:</b> ${formatTime(state.standby_cue.duration)}</span>
-          <span class="standby-meta-item"><b>Fade:</b> ${escapeHtml(state.standby_cue.fade_in || 0)}s IN / ${escapeHtml(state.standby_cue.fade_out || 0)}s OUT</span>
+          <span class="standby-meta-item"><b>Fade:</b> ${fmtFade(state.standby_cue)}</span>
           ${state.standby_cue.notes ? `<span class="standby-meta-item"><b>Note:</b> ${escapeHtml(state.standby_cue.notes)}</span>` : ''}
         `;
       } else {
@@ -2624,6 +2634,12 @@ _HTML_MONITOR_PAGE = """<!DOCTYPE html>
             ? `<div class="cue-notes" style="color:#fda4af;">${escapeHtml(c.action_label)}</div>`
             : '';
 
+          const fadeTxt = (safeType === "image")
+            ? `${escapeHtml(c.opacity_fade_in || 0)}s / ${escapeHtml(c.opacity_fade_out || 0)}s`
+            : (safeType === "video")
+              ? `A ${escapeHtml(c.fade_in || 0)}/${escapeHtml(c.fade_out || 0)}s · O ${escapeHtml(c.opacity_fade_in || 0)}/${escapeHtml(c.opacity_fade_out || 0)}s`
+              : `${escapeHtml(c.fade_in || 0)}s / ${escapeHtml(c.fade_out || 0)}s`;
+
           html += `
             <tr class="${rowClass}">
               <td>${stBadge}</td>
@@ -2636,7 +2652,7 @@ _HTML_MONITOR_PAGE = """<!DOCTYPE html>
               <td><span class="${typeClass}">${icon} ${escapeHtml(safeType.toUpperCase())}</span></td>
               <td>${layerCell}</td>
               <td style="font-family:ui-monospace, monospace;">${formatTime(c.duration)}</td>
-              <td style="font-family:ui-monospace, monospace; color:#94a3b8;">${escapeHtml(c.fade_in || 0)}s / ${escapeHtml(c.fade_out || 0)}s</td>
+              <td style="font-family:ui-monospace, monospace; color:#94a3b8;">${fadeTxt}</td>
               <td style="font-size:11px; color:#a1a1aa;">${followTxt}</td>
             </tr>
           `;
@@ -2870,6 +2886,7 @@ class _ThreadingHttpServer(http.server.ThreadingHTTPServer):
 class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
     """Handles HTTP requests, REST actions, and SSE (Server-Sent Events) live streaming."""
 
+    server: _ThreadingHttpServer
     # Protect request threads against Slowloris / half-open mobile Wi-Fi drops
     timeout = 10
 
@@ -2891,6 +2908,13 @@ class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
         except OSError as exc:
             logger.debug("[WEB] Client disconnected during response: %s", exc)
             return False
+
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        """Send an HTTP error response tolerating clients that disconnect mid-write."""
+        try:
+            super().send_error(code, message, explain)
+        except OSError as exc:
+            logger.debug("[WEB] Client disconnected while sending HTTP %d: %s", code, exc)
 
     def _is_authenticated(self) -> tuple[bool, str]:
         if not self.controller.is_pin_required():
@@ -3023,7 +3047,7 @@ class _BlindCueHttpRequestHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
 
             # Send initial full state immediately
-            init_state = self.controller.get_state_snapshot()
+            init_state = dict(self.controller.get_state_snapshot())
             init_state["authenticated"] = True
             init_state["pin_required"] = self.controller.is_pin_required()
             msg = f"data: {json.dumps(init_state)}\n\n".encode()
@@ -3164,6 +3188,7 @@ class WebRemoteServer:
         self._httpd: _ThreadingHttpServer | None = None
         self._thread: threading.Thread | None = None
         self._serve_started = threading.Event()
+        self._stop_event = threading.Event()
         self._running = False
         self._state_provider: Callable[[], dict[str, Any]] | None = None
         self._sse_clients: set[queue.Queue] = set()
@@ -3389,6 +3414,7 @@ class WebRemoteServer:
                 self._running = True
                 self._last_broadcast_payload = None
                 self._serve_started.clear()
+                self._stop_event = threading.Event()
 
                 self._thread = threading.Thread(
                     target=self._run_server, daemon=True, name="BlindCue-WebServer"
@@ -3423,44 +3449,59 @@ class WebRemoteServer:
                 return False
 
     def _run_server(self) -> None:
-        if not self._httpd:
+        httpd = self._httpd
+        stop_ev = self._stop_event
+        if httpd is None or stop_ev.is_set():
+            self._serve_started.set()
             return
-        self._serve_started.set()
         try:
-            self._httpd.serve_forever()
+            if isinstance(httpd, _ThreadingHttpServer):
+                # Avoid BaseServer.serve_forever()/shutdown() startup race:
+                # poll with a short timeout and check stop_ev every iteration.
+                httpd.timeout = 0.1
+                self._serve_started.set()
+                while not stop_ev.is_set():
+                    httpd.handle_request()
+            else:
+                self._serve_started.set()
+                if not stop_ev.is_set():
+                    httpd.serve_forever()
         except Exception:
             logger.debug("[WEB] HTTP server loop terminated unexpectedly", exc_info=True)
 
     def stop(self) -> None:
         """Stop HTTP server and unblock all worker threads immediately."""
         self._running = False
+        self._stop_event.set()
         # Wake and terminate active SSE streams first so handler threads exit promptly
         self._close_all_sse_clients()
-        if self._httpd:
+        httpd = self._httpd
+        thread = self._thread
+        if httpd is not None:
             # Close accepted client sockets so Windows releases exclusive port ownership promptly
             try:
-                self._httpd.close_active_requests()
+                httpd.close_active_requests()
             except Exception:
                 logger.debug("[WEB] Error closing active client sockets", exc_info=True)
-            if (self._thread is not None
-                    and threading.current_thread() is not self._thread):
-                # shutdown() deadlocks unless serve_forever() is already running
+            if thread is not None and threading.current_thread() is not thread:
                 self._serve_started.wait(timeout=2.0)
+                if not isinstance(httpd, _ThreadingHttpServer):
+                    try:
+                        httpd.shutdown()
+                    except Exception:
+                        logger.debug("[WEB] Error shutting down HTTP server", exc_info=True)
+                # Join the server loop before closing the listening socket so no
+                # orphan thread survives stop() and select() never sees fd == -1.
+                thread.join(timeout=3.0)
+                if thread.is_alive():
+                    logger.warning("[WEB] HTTP server thread did not terminate within timeout")
                 try:
-                    self._httpd.shutdown()
-                except Exception:
-                    logger.debug("[WEB] Error shutting down HTTP server", exc_info=True)
-                try:
-                    self._httpd.server_close()
+                    httpd.server_close()
                 except Exception:
                     logger.debug("[WEB] Error closing HTTP socket", exc_info=True)
-                # Join the server loop so no orphan thread survives stop()
-                self._thread.join(timeout=3.0)
-                if self._thread.is_alive():
-                    logger.warning("[WEB] HTTP server thread did not terminate within timeout")
             else:
                 try:
-                    self._httpd.server_close()
+                    httpd.server_close()
                 except Exception:
                     logger.debug("[WEB] Error closing HTTP socket", exc_info=True)
             self._httpd = None

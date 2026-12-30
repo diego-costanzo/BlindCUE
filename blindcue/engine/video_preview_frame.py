@@ -18,7 +18,7 @@ import shutil
 import subprocess
 import threading
 import time
-from typing import BinaryIO
+from typing import IO
 
 from PySide6.QtCore import QObject, QRunnable, Signal
 from PySide6.QtGui import QImage
@@ -116,7 +116,7 @@ def is_image_mostly_black(
     return mean_luma < mean_threshold and max_luma < max_threshold
 
 
-def _read_exact(stream: BinaryIO, n: int) -> bytes | None:
+def _read_exact(stream: IO[bytes], n: int) -> bytes | None:
     buf = bytearray()
     while len(buf) < n:
         chunk = stream.read(n - len(buf))
@@ -126,7 +126,7 @@ def _read_exact(stream: BinaryIO, n: int) -> bytes | None:
     return bytes(buf)
 
 
-def _read_next_ppm(stream: BinaryIO) -> tuple[int, int, bytes] | None:
+def _read_next_ppm(stream: IO[bytes]) -> tuple[int, int, bytes] | None:
     magic = stream.readline().strip()
     if magic != b"P6":
         return None
@@ -274,7 +274,7 @@ def extract_first_visible_frame(
                     best_fallback = (score, w, h, data, offset)
             if offset > 0.0 and (mean_l >= VISIBLE_MEAN_LUMA or max_l >= VISIBLE_MAX_LUMA):
                 return _rgb24_to_qimage(w, h, data), offset
-    except Exception:
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError):
         logger.debug("[PREVIEW_PROBE] ffmpeg probe failed for %s", file_path, exc_info=True)
         return None
     finally:
@@ -382,7 +382,7 @@ def _run_single_frame_ffmpeg(
             return None
         w, h, data = frame
         return _rgb24_to_qimage(w, h, data)
-    except Exception:
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError):
         logger.debug("[PREVIEW_PROBE] extract_frame_at failed for %s @ %.2fs (input_seek=%s)", file_path, safe_sec, input_seek, exc_info=True)
         return None
     finally:

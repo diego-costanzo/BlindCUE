@@ -88,17 +88,26 @@ class _RemoteMixin:
                 "phase": "IDLE",
             }
 
+        def _safe_nonneg_sec(val: object) -> float:
+            try:
+                num = float(val)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                return 0.0
+            if not math.isfinite(num) or num < 0.0:
+                return 0.0
+            return round(num, 2)
+
         if hasattr(self, "_live_status") and hasattr(self._live_status, "_layer_labels"):
             for l_idx, bar in self._live_status._layer_labels.items():
-                if bar._is_live:
+                if bar._is_live and bar._layer_idx in active_slot_ids:
                     cue_entry = {
                         "layer": bar._layer_idx,
                         "cue_id": bar._cue_id,
                         "title": bar._title or f"Media L{bar._layer_idx}",
                         "q_label": bar._q_label,
-                        "pos_sec": round(bar._pos_sec, 2),
-                        "end_sec": round(bar._end_sec, 2),
-                        "start_sec": round(bar._start_sec, 2),
+                        "pos_sec": _safe_nonneg_sec(bar._pos_sec),
+                        "end_sec": _safe_nonneg_sec(bar._end_sec),
+                        "start_sec": _safe_nonneg_sec(bar._start_sec),
                         "is_paused": bool(bar._is_paused),
                         "is_looping_inf": bool(getattr(bar, "_is_looping_inf", False)),
                         "phase": bar._phase or "ON AIR",
@@ -110,9 +119,9 @@ class _RemoteMixin:
                         "title": bar._title or f"Media L{bar._layer_idx}",
                         "q_label": bar._q_label,
                         "cue_id": bar._cue_id,
-                        "pos_sec": round(bar._pos_sec, 2),
-                        "end_sec": round(bar._end_sec, 2),
-                        "start_sec": round(bar._start_sec, 2),
+                        "pos_sec": _safe_nonneg_sec(bar._pos_sec),
+                        "end_sec": _safe_nonneg_sec(bar._end_sec),
+                        "start_sec": _safe_nonneg_sec(bar._start_sec),
                         "is_paused": bool(bar._is_paused),
                         "is_looping_inf": bool(getattr(bar, "_is_looping_inf", False)),
                         "phase": bar._phase or "ON AIR",
@@ -122,17 +131,20 @@ class _RemoteMixin:
 
         def _effective_cue_duration(cue: Cue) -> float:
             if cue.media_type in (MediaType.ACTION, MediaType.GROUP):
-                return float(getattr(cue, "target_duration", 0.0) or 0.0)
+                raw_td = float(getattr(cue, "target_duration", 0.0) or 0.0)
+                return max(0.0, raw_td) if math.isfinite(raw_td) else 0.0
             if cue.media_type == MediaType.IMAGE:
-                return max(0.0, float(cue.hold_time or 0.0))
+                raw_ht = float(cue.hold_time or 0.0)
+                return max(0.0, raw_ht) if math.isfinite(raw_ht) else 0.0
             in_pt = max(0.0, float(getattr(cue, "in_point", 0.0) or 0.0))
             out_pt = max(0.0, float(getattr(cue, "out_point", 0.0) or 0.0))
             if out_pt > 0.0:
                 return max(0.0, out_pt - in_pt)
             known = float(self._known_file_durations.get(cue.file_path, 0.0) or 0.0)
-            if known > 0.0:
+            if known > 0.0 and math.isfinite(known):
                 return max(0.0, known - in_pt)
-            return max(0.0, float(getattr(cue, "target_duration", 0.0) or 0.0))
+            raw_td = float(getattr(cue, "target_duration", 0.0) or 0.0)
+            return max(0.0, raw_td) if math.isfinite(raw_td) else 0.0
 
         cues_data = []
         for idx, c in enumerate(self._cues):
@@ -157,6 +169,8 @@ class _RemoteMixin:
                 "duration": round(float(c_dur), 2),
                 "fade_in": round(float(getattr(c, "fade_in", 0.0) or 0.0), 1),
                 "fade_out": round(float(getattr(c, "fade_out", 0.0) or 0.0), 1),
+                "opacity_fade_in": round(float(getattr(c, "opacity_fade_in", 0.0) or 0.0), 1),
+                "opacity_fade_out": round(float(getattr(c, "opacity_fade_out", 0.0) or 0.0), 1),
                 "follow_mode": getattr(c, "follow_mode", "MANUAL"),
                 "notes": getattr(c, "notes", ""),
                 "surface_id": getattr(c, "surface_id", "default"),
@@ -211,6 +225,8 @@ class _RemoteMixin:
                 "duration": round(float(sb_dur), 2),
                 "fade_in": round(float(getattr(standby_cue, "fade_in", 0.0) or 0.0), 1),
                 "fade_out": round(float(getattr(standby_cue, "fade_out", 0.0) or 0.0), 1),
+                "opacity_fade_in": round(float(getattr(standby_cue, "opacity_fade_in", 0.0) or 0.0), 1),
+                "opacity_fade_out": round(float(getattr(standby_cue, "opacity_fade_out", 0.0) or 0.0), 1),
                 "notes": getattr(standby_cue, "notes", ""),
             } if standby_cue else None,
             "active_cues": active_cues_data,
@@ -646,6 +662,7 @@ class _RemoteMixin:
             if self._live_mode else set()
         )
         ShowEngine.promote_to_live(self._cues, cue, dual_active=self._dual_output_active)
+        ShowEngine.demote_idle_live_groups(self._cues, self._live_phase_tags)
         self._update_live_layer_label(cue)
         if self._live_mode:
             self._live_design_dirty = True

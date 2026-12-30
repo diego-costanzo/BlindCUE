@@ -18,6 +18,7 @@ from models.cue import CueSection
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QAudioDevice, QAudioFormat, QAudioOutput, QMediaPlayer
 
+_QAudioBufferOutput: Any
 try:
     from PySide6.QtMultimedia import QAudioBufferOutput as _QAudioBufferOutput
 except ImportError:  # pragma: no cover - PySide6 < 6.8 fallback
@@ -115,6 +116,8 @@ class _TestSignals(QObject):
 class TestPlayer(_BaseCuePlayer):
     """Multimedia player for PRE-VIZ / TEST preview (silent by default)."""
 
+    __test__ = False
+
     def __init__(self, video_widget: Any | None = None,
                  video_output: Any | None = None,
                  parent: QObject | None = None) -> None:
@@ -201,6 +204,8 @@ class TestPlayer(_BaseCuePlayer):
         return self._is_muted
 
     def _enforce_mute(self) -> None:
+        if self._audio is None:
+            return
         try:
             if self._is_muted:
                 self._audio.setMuted(True)
@@ -221,6 +226,9 @@ class TestPlayer(_BaseCuePlayer):
         fade_in: float = 0.0,
         fade_out: float = 0.0,
         fade_curve: str = "log",
+        opacity_fade_in: float = 0.0,
+        opacity_fade_out: float = 0.0,
+        opacity_fade_curve: str = "log",
         volume_points: Sequence[Sequence[float]] = (),
         opacity_points: Sequence[Sequence[float]] = (),
         sections: Sequence[CueSection] = (),
@@ -235,6 +243,9 @@ class TestPlayer(_BaseCuePlayer):
             fade_in=fade_in,
             fade_out=fade_out,
             fade_curve=fade_curve,
+            opacity_fade_in=opacity_fade_in,
+            opacity_fade_out=opacity_fade_out,
+            opacity_fade_curve=opacity_fade_curve,
             volume_points=volume_points,
             opacity_points=opacity_points,
             sections=sections,
@@ -258,6 +269,9 @@ class TestPlayer(_BaseCuePlayer):
         fade_in: float | None = None,
         fade_out: float | None = None,
         fade_curve: str | None = None,
+        opacity_fade_in: float | None = None,
+        opacity_fade_out: float | None = None,
+        opacity_fade_curve: str | None = None,
         volume_points: Sequence[Sequence[float]] | None = None,
         opacity_points: Sequence[Sequence[float]] | None = None,
         sections: Sequence[CueSection] | None = None,
@@ -271,6 +285,9 @@ class TestPlayer(_BaseCuePlayer):
             fade_in=fade_in,
             fade_out=fade_out,
             fade_curve=fade_curve,
+            opacity_fade_in=opacity_fade_in,
+            opacity_fade_out=opacity_fade_out,
+            opacity_fade_curve=opacity_fade_curve,
             volume_points=volume_points,
             opacity_points=opacity_points,
             loop_fade=loop_fade,
@@ -364,7 +381,14 @@ class TestPlayer(_BaseCuePlayer):
             or self._fade_out_sec > 0
             or (self._is_looping and self._loop_fade_sec > 0)
             or self._volume_points
-            or (self._is_video_cue and self._opacity_points)
+            or (
+                self._is_video_cue
+                and (
+                    self._opacity_fade_in_sec > 0
+                    or self._opacity_fade_out_sec > 0
+                    or self._opacity_points
+                )
+            )
             or self._end_ms is not None
         )
 
@@ -395,7 +419,7 @@ class TestPlayer(_BaseCuePlayer):
         allow_fi, allow_fo, loop_fi, loop_fo = self._loop_fade_terms()
         return evaluate_cue_level(
             pos_sec,
-            start_sec=self._start_ms / 1000.0,
+            start_sec=self._start_ms / 1000.0 if not self._sequencer.active else self._sequencer.cue_in,
             end_sec=self._end_ms / 1000.0 if self._end_ms else None,
             duration_sec=self._duration_sec,
             fade_in=self._fade_in_sec if allow_fi else 0.0,
@@ -432,24 +456,25 @@ class TestPlayer(_BaseCuePlayer):
     def _apply_envelope_at(self, pos_sec: float) -> None:
         allow_fi, allow_fo, loop_fi, loop_fo = self._loop_fade_terms()
 
-        if self._is_muted:
-            self._audio.setMuted(True)
-            self._audio.setVolume(0.0)
-        else:
-            gain = self._evaluate_audio_gain(pos_sec)
-            self._audio.setMuted(False)
-            self._audio.setVolume(self._preview_volume * gain)
+        if self._audio is not None:
+            if self._is_muted:
+                self._audio.setMuted(True)
+                self._audio.setVolume(0.0)
+            else:
+                gain = self._evaluate_audio_gain(pos_sec)
+                self._audio.setMuted(False)
+                self._audio.setVolume(self._preview_volume * gain)
 
         if self._is_video_cue and self._opacity_cb is not None and not self.is_idle():
             # When actively paused before playback, keep exact opacity or preview envelope
             op = evaluate_cue_level(
                 pos_sec,
-                start_sec=self._start_ms / 1000.0,
+                start_sec=self._start_ms / 1000.0 if not self._sequencer.active else self._sequencer.cue_in,
                 end_sec=self._end_ms / 1000.0 if self._end_ms else None,
                 duration_sec=self._duration_sec,
-                fade_in=self._fade_in_sec if allow_fi else 0.0,
-                fade_out=self._fade_out_sec if allow_fo else 0.0,
-                fade_curve=self._fade_curve,
+                fade_in=self._opacity_fade_in_sec if allow_fi else 0.0,
+                fade_out=self._opacity_fade_out_sec if allow_fo else 0.0,
+                fade_curve=self._opacity_fade_curve,
                 points=self._opacity_points_prepared,
                 base_level=self._base_opacity,
                 apply_fade_out_at_end=allow_fo,
@@ -724,9 +749,9 @@ class TestPlayer(_BaseCuePlayer):
                 # re-align so skip/loop settings are honoured from the first frame.
                 idx = self._sequencer.section_index_for_time(pos_ms / 1000.0)
                 if idx is not None and idx != self._sequencer.current_index:
-                    target = self._sequencer.jump_to(idx)
-                    if target is not None and target * 1000.0 > pos_ms + 20:
-                        pos_ms = round(target * 1000)
+                    jump_target = self._sequencer.jump_to(idx)
+                    if jump_target is not None and jump_target * 1000.0 > pos_ms + 20:
+                        pos_ms = round(jump_target * 1000)
                         self._player.setPosition(pos_ms)
             if self._sequencer.active and self._sequencer.last_playable_index() is None:
                 self._handle_eof()
@@ -742,8 +767,10 @@ class TestPlayer(_BaseCuePlayer):
             if self._sequencer.active:
                 self.signals.section_changed.emit(self._sequencer.current_index)
             logger.debug("[TEST] play()")
-        except Exception:
+        except Exception as exc:
             logger.exception("[TEST] play() failed")
+            self._driver_timer.stop()
+            self.signals.error_occurred.emit(f"Test play failed: {exc}")
 
     def pause(self) -> None:
         """Pause the preview, keeping mute enforced."""

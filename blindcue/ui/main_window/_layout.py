@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 
+import shiboken6
+
 from ui.main_window._common import *
 from ui.main_window._common import (  # noqa: F401
     _DEFAULT_TOP_RATIOS,
@@ -15,9 +17,12 @@ from ui.main_window._common import (  # noqa: F401
 
 class _LayoutMixin:
     def _apply_top_splitter_ratios(self) -> None:
-        if not hasattr(self, "_top_splitter"):
+        if not shiboken6.isValid(self) or not hasattr(self, "_top_splitter"):
             return
-        total = self._top_splitter.width()
+        splitter = self._top_splitter
+        if splitter is None or not shiboken6.isValid(splitter):
+            return
+        total = splitter.width()
         if total <= 0:
             return
         ratios = self._top_ratios
@@ -34,12 +39,16 @@ class _LayoutMixin:
         w1 = max(380, total - w0 - w2)
         self._applying_splitter_layout = True
         try:
-            self._top_splitter.setSizes([w0, w1, w2])
+            splitter.setSizes([w0, w1, w2])
         finally:
             self._applying_splitter_layout = False
 
     def _on_top_splitter_moved(self, _pos: int, _index: int) -> None:
         if self._applying_splitter_layout or self._panels_locked:
+            return
+        if not shiboken6.isValid(self) or not hasattr(self, "_top_splitter"):
+            return
+        if not shiboken6.isValid(self._top_splitter):
             return
         sizes = self._top_splitter.sizes()
         total = sum(sizes)
@@ -73,7 +82,7 @@ class _LayoutMixin:
             self._btn_lock_layout.blockSignals(False)
 
         for splitter in (getattr(self, "_top_splitter", None), getattr(self, "_bottom_splitter", None)):
-            if splitter is None:
+            if splitter is None or not shiboken6.isValid(splitter):
                 continue
             splitter.setHandleWidth(5)
             splitter.setStyleSheet(
@@ -97,17 +106,21 @@ class _LayoutMixin:
 
     @Slot()
     def _reset_standard_layout(self) -> None:
+        if not shiboken6.isValid(self):
+            return
         self._top_ratios = _DEFAULT_TOP_RATIOS
         self._apply_top_splitter_ratios()
-        if hasattr(self, "_bottom_splitter"):
-            self._bottom_splitter.setSizes([460, 320, 220])
-        if hasattr(self, "_status_label"):
-            self._status_label.setText("Larghezze standard dei pannelli ripristinate")
+        bottom = getattr(self, "_bottom_splitter", None)
+        if bottom is not None and shiboken6.isValid(bottom):
+            bottom.setSizes([460, 320, 220])
+        status = getattr(self, "_status_label", None)
+        if status is not None and shiboken6.isValid(status):
+            status.setText("Larghezze standard dei pannelli ripristinate")
 
     def showEvent(self, event) -> None:
         """Restore the saved splitter ratios once the first layout is ready."""
         super().showEvent(event)
-        QTimer.singleShot(0, self._apply_top_splitter_ratios)
+        QTimer.singleShot(0, self, self._apply_top_splitter_ratios)
 
     def resizeEvent(self, event) -> None:
         """Keep the configured splitter ratios when the window is resized."""

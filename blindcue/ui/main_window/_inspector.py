@@ -53,7 +53,19 @@ class _InspectorMixin:
 
         _anchor_row, anchor = self._anchor_row_and_cue()
         if anchor is not None:
-            if field_key in ("in_point", "out_point", "volume", "opacity", "fade_in", "fade_out", "hold_time", "loop"):
+            if field_key in (
+                "in_point",
+                "out_point",
+                "volume",
+                "opacity",
+                "fade_in",
+                "fade_out",
+                "opacity_fade_in",
+                "opacity_fade_out",
+                "crossfade",
+                "hold_time",
+                "loop",
+            ):
                 self._sync_timeline_for_cue(anchor)
                 self.live_automation_updated.emit(anchor)
             if field_key in ("in_point", "out_point"):
@@ -101,6 +113,10 @@ class _InspectorMixin:
             cue.out_point,
             cue.fade_in,
             cue.fade_out,
+            cue.fade_curve,
+            cue.opacity_fade_in,
+            cue.opacity_fade_out,
+            cue.opacity_fade_curve,
             cue.crossfade,
             cue.hold_time,
             cue.loop,
@@ -110,7 +126,10 @@ class _InspectorMixin:
             cue.opacity,
             cue.normalize_audio,
         )
+        prev_slot = self._runtime_slot(cue)
         self._inspector.apply_to_cue(cue)
+        if self._runtime_slot(cue) != prev_slot:
+            self._detach_cue_from_runtime_slot(cue, prev_slot)
         if cue.media_type in (MediaType.ACTION, MediaType.GROUP):
             # No media: the volume slider must not reach a live player
             # (with Live Mirror on it would re-level layer 1).
@@ -120,6 +139,10 @@ class _InspectorMixin:
             cue.out_point,
             cue.fade_in,
             cue.fade_out,
+            cue.fade_curve,
+            cue.opacity_fade_in,
+            cue.opacity_fade_out,
+            cue.opacity_fade_curve,
             cue.crossfade,
             cue.hold_time,
             cue.loop,
@@ -301,9 +324,9 @@ class _InspectorMixin:
                 start_sec=0.0,
                 end_sec=cue.hold_time if cue.hold_time > 0 else None,
                 duration_sec=dur,
-                fade_in=cue.fade_in,
-                fade_out=cue.fade_out if cue.hold_time > 0 else 0.0,
-                fade_curve=cue.fade_curve,
+                fade_in=cue.opacity_fade_in,
+                fade_out=cue.opacity_fade_out if cue.hold_time > 0 else 0.0,
+                fade_curve=cue.opacity_fade_curve,
                 points=cue.opacity_points,
                 base_level=cue.opacity,
                 apply_fade_out_at_end=(cue.hold_time > 0),

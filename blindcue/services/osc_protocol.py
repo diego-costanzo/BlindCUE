@@ -106,6 +106,9 @@ def parse_osc_datagram(data: bytes) -> list[tuple[str, list[Any]]]:
         stack: list[tuple[bytes, int]] = [(raw, 0)]
         while stack and len(messages) < _MAX_BUNDLE_MESSAGES:
             buf, depth = stack.pop()
+            if depth == -1:
+                _collect_message_bytes(buf)
+                continue
             if depth > _MAX_BUNDLE_DEPTH or len(buf) < 16 or not buf.startswith(b"#bundle\x00"):
                 continue
             offset = 16  # 8-byte "#bundle\0" + 8-byte OSC timetag

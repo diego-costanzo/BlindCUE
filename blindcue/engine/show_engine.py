@@ -244,13 +244,15 @@ class ShowEngine:
     def demote_idle_live_groups(
         cues: list[Cue],
         active_phase_ids: set[int] | dict[int, str] | None = None,
-    ) -> None:
+    ) -> bool:
         """Demote LIVE GROUP containers that have children but no active descendant.
 
         Empty groups keep their LIVE badge until blackout/panic so the operator
         still sees that their GO fired. Groups with children stay LIVE as long
         as at least one descendant is LIVE or waiting in a PRE/POST phase, and
         return to LOADED once the last descendant stops.
+
+        Returns ``True`` when at least one GROUP status changed to LOADED.
         """
         phase_ids = set(active_phase_ids or ())
         by_parent: dict[int, list[Cue]] = {}
@@ -270,6 +272,7 @@ class ShowEngine:
                     return True
             return False
 
+        demoted = False
         for cue in cues:
             if cue.media_type != MediaType.GROUP or cue.status != CueStatus.LIVE:
                 continue
@@ -277,6 +280,8 @@ class ShowEngine:
                 continue
             if not _has_active_descendant(cue.cue_id, set()):
                 cue.status = CueStatus.LOADED
+                demoted = True
+        return demoted
 
     @staticmethod
     def group_parent(cues: list[Cue], cue: Cue) -> Cue | None:
