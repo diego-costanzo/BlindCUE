@@ -128,6 +128,10 @@ def test_device_settings_dialog_lifecycle_and_apply(qapp) -> None:
     mgr.get_target_screen.return_value = None
     mgr.get_output_mode.return_value = "single"
     mgr.set_output_mode.return_value = True
+    mgr.get_dual_screens.return_value = []
+    mgr.get_external_screens.return_value = []
+    mgr.dual_warning.return_value = ""
+    mgr.span_warning.return_value = ""
 
     dlg = DeviceSettingsDialog(mgr)
     assert "&lt;CPU&gt;" in dlg._lbl_sys_readout.text()

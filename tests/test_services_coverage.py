@@ -484,6 +484,8 @@ def test_v309_remote_dialog_apply_ports_warning_and_qr_cache(monkeypatch):
     from ui.remote_control_dialog import RemoteControlDialog
 
     rm = RemoteManager()
+    rm._web_port = 0
+    rm._osc_port = 0
     qr_calls = 0
 
     def _fake_qr(_url=None, size=220):
@@ -514,6 +516,7 @@ def test_v309_remote_dialog_apply_ports_warning_and_qr_cache(monkeypatch):
         assert warn_mock.call_count == 1
     finally:
         dlg.close()
+        rm.stop_all()
 
 
 def test_v309_main_window_remote_state_parity_and_volume_guards(monkeypatch):
@@ -528,7 +531,7 @@ def test_v309_main_window_remote_state_parity_and_volume_guards(monkeypatch):
     out = OutputWindow()
     win = MainWindow(output_window=out)
     try:
-        c_vid = Cue(name="Intro", media_type=MediaType.VIDEO, file_path="/tmp/intro.mp4", in_point=10.0, out_point=25.0)
+        c_vid = Cue(name="Intro", media_type=MediaType.VIDEO, file_path="/nonexistent/intro.mp4", in_point=10.0, out_point=25.0)
         c_vid.output_target = "B"
         c_act = Cue(name="Abbassa", media_type=MediaType.ACTION, file_path="", action_spec={"kind": "stop", "scope": "all"})
         c_grp = Cue(name="Scena", media_type=MediaType.GROUP, file_path="")

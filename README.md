@@ -65,7 +65,7 @@ below are implemented and tested, but the project is young.
 programming and verified on real hardware. It is not a commercial product with
 guaranteed support: it is an open-source project born from a real show.
 
-**How tested.** Every release passes over 640 automated `pytest` tests on Linux
+**How tested.** Every release passes over 840 automated `pytest` tests on Linux
 plus real-hardware dual-monitor stress tests (TV + projector, 6 simultaneous 4K/FHD
 video layers, dual-deck loop crossfades, quad keystone, GPU masks, remote OSC and
 continuous sessions over 35 minutes).
@@ -186,12 +186,12 @@ strumenti di intelligenza artificiale (pair programming), poi verificato a mano
 su hardware reale. Non è un prodotto commerciale con supporto garantito: è un
 progetto open source che nasce dal bisogno concreto di uno spettacolo dal vivo.
 
-**Quanto è testato.** Ogni rilascio passa oltre 700 verifiche automatiche su
+**Quanto è testato.** Ogni rilascio passa oltre 840 verifiche automatiche su
 Linux:
 
 | Verifica | Casi | Copre |
 |---|---|---|
-| `pytest tests/` | 640+ | Macchina a stati, sezioni, envelope, persistenza, robustezza, integrazione, regressioni live, sicurezza, fuzzing, parità backend |
+| `pytest tests/` | 844 | Macchina a stati, sezioni, envelope, persistenza, robustezza, integrazione, regressioni live, sicurezza, fuzzing, parità backend, collisioni multi-modulo, oracoli numerici/WYSIWYG, mutation guards, invarianti stateful, corpus media ostili |
 | suite funzionale | 49 | Rendering pixel-level, media reali, logica, gruppi, persistenza, doppia uscita |
 | sezioni live | 11 | Sezioni, skip, vamp, salti su playback audio e video reale |
 | gruppi live | 6 | STEP, SEQUENCE, SIMULTANEOUS, LOOP, RANDOM su media veri |
@@ -485,7 +485,7 @@ Dettaglio dei moduli, flusso dati e guida all'estensione: **[docs/ARCHITECTURE.m
 La suite gira **headless** (backend Qt `offscreen`) e non richiede un display:
 
 ```bash
-# Tutta la suite (oltre 640 test)
+# Tutta la suite (oltre 840 test)
 QT_QPA_PLATFORM=offscreen pytest -q tests/
 
 # Solo la macchina a stati dello show (nessuna dipendenza Qt, millisecondi)

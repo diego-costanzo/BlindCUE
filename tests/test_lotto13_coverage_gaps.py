@@ -134,7 +134,7 @@ def test_previz_mixin_lifecycle_and_nonfinite_duration() -> None:
     host_audio._on_img_previz_tick()
     host_audio._img_previz_timer.stop.assert_called()
 
-    img_cue = Cue(name="img", media_type=MediaType.IMAGE, file_path="i.png", fade_in=0.5, hold_time=2.0)
+    img_cue = Cue(name="img", media_type=MediaType.IMAGE, file_path="i.png", opacity_fade_in=0.5, hold_time=2.0)
     host = _DummyPrevizHost(img_cue, dur=2.0)
     host._img_previz_elapsed = 2.0
     host.start_image_preview_playback(img_cue)

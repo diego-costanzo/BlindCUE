@@ -1204,14 +1204,14 @@ def test_v3_08_live_mode_blocks_destructive_actions_and_flushes_pending_undo(qap
         win._is_modified = False
 
         # Start a debounced edit, then enter LIVE mode before the timer fires
-        win._inspector.spin_fade_in.setValue(1.3)
+        win._inspector.spin_opacity_fade_in.setValue(1.3)
         win._on_inspector_value_changed()
         assert win._undo.is_debounce_active()
 
         win.set_live_mode(True)
 
         assert not win._undo.is_debounce_active()
-        assert win._cues[0].fade_in == pytest.approx(1.3)
+        assert win._cues[0].opacity_fade_in == pytest.approx(1.3)
         assert not win._act_new_show.isEnabled()
         assert not win._act_open_show.isEnabled()
         assert not win._recent_menu.isEnabled()
@@ -1225,8 +1225,8 @@ def test_v3_08_live_mode_blocks_destructive_actions_and_flushes_pending_undo(qap
         assert len(win._cues) == 1
         win._on_file_dropped(str(f2))
         assert len(win._cues) == 1
-        win._on_waveform_fade_in_changed(4.0)
-        assert win._cues[0].fade_in == pytest.approx(1.3)
+        win._on_waveform_opacity_fade_in_changed(4.0)
+        assert win._cues[0].opacity_fade_in == pytest.approx(1.3)
 
         # Exiting LIVE re-enables editing actions and preserves the flushed undo step
         win.set_live_mode(False)
@@ -1262,3 +1262,54 @@ def test_v3_08_remove_child_syncs_current_index_and_loudness_commits_undo(qapp, 
         assert restored_child.normalize_audio is False
     finally:
         _cleanup_window(win, out)
+
+
+# ── Audit V4-01: Strict runtime, Shiboken lifetime, WebRemoteServer shutdown ──
+
+
+def test_v4_01_layout_guards_deleted_splitter(qapp, tmp_path):
+    """[V4-01] Late splitter callbacks after C++ deletion must never raise RuntimeError."""
+    from shiboken6 import delete as _shiboken_delete
+
+    win, out = _make_window(qapp, tmp_path)
+    try:
+        win.show()
+        QCoreApplication.processEvents()
+        # Simulate C++ QSplitter destroyed before deferred QTimer.singleShot(0, ...)
+        _shiboken_delete(win._top_splitter)
+        win._apply_top_splitter_ratios()
+        win._on_top_splitter_moved(0, 1)
+        win._set_panels_locked(True, announce=False)
+        win._reset_standard_layout()
+    finally:
+        _cleanup_window(win, out)
+
+
+def test_v4_01_web_server_rapid_start_stop_leaves_no_orphan_thread():
+    """[V4-01] Rapid WebRemoteServer start/stop cycles never leak BlindCue-WebServer threads."""
+    import threading
+
+    from services.web_server import WebRemoteServer
+
+    srv = WebRemoteServer(port=0)
+    try:
+        for _ in range(15):
+            assert srv.start(0) is True
+            srv.stop()
+    finally:
+        srv.stop()
+
+    orphans = [t.name for t in threading.enumerate() if t.name == "BlindCue-WebServer"]
+    assert orphans == [], f"Thread orfani rimasti dopo stop(): {orphans}"
+
+
+def test_v4_01_web_handler_send_error_tolerates_broken_pipe():
+    """[V4-01] Client disconnect during send_error() must not raise an unhandled OSError."""
+    from unittest.mock import patch
+
+    from services.web_server import _BlindCueHttpRequestHandler
+
+    handler = object.__new__(_BlindCueHttpRequestHandler)
+    with patch("http.server.BaseHTTPRequestHandler.send_error", side_effect=BrokenPipeError("gone")):
+        handler.send_error(400, "Malformed JSON")
+

@@ -943,7 +943,7 @@ def test_perform_shutdown_idempotent(live_harness, monkeypatch):
 
 
 def test_image_auto_follow_loop_group_full_cycle(live_harness, tmp_path):
-    """Timed IMAGE cues with fade_in/fade_out in GroupMode.LOOP advance through a full cycle and stay visible."""
+    """Timed IMAGE cues with opacity_fade_in/opacity_fade_out in GroupMode.LOOP advance through a full cycle and stay visible."""
     mw = live_harness["main_win"]
     out_a = live_harness["output_win"]
     ctrl = live_harness["controller"]
@@ -970,9 +970,9 @@ def test_image_auto_follow_loop_group_full_cycle(live_harness, tmp_path):
         layer=1,
         parent_id=100,
         hold_time=0.22,
-        fade_in=0.05,
-        fade_out=0.05,
-        fade_curve="scurve",
+        opacity_fade_in=0.05,
+        opacity_fade_out=0.05,
+        opacity_fade_curve="scurve",
         follow_mode=FollowMode.AUTO_FOLLOW.value,
     )
     img2 = Cue(
@@ -984,9 +984,9 @@ def test_image_auto_follow_loop_group_full_cycle(live_harness, tmp_path):
         layer=1,
         parent_id=100,
         hold_time=0.22,
-        fade_in=0.05,
-        fade_out=0.05,
-        fade_curve="scurve",
+        opacity_fade_in=0.05,
+        opacity_fade_out=0.05,
+        opacity_fade_curve="scurve",
         follow_mode=FollowMode.AUTO_FOLLOW.value,
     )
     img3 = Cue(
@@ -998,9 +998,9 @@ def test_image_auto_follow_loop_group_full_cycle(live_harness, tmp_path):
         layer=1,
         parent_id=100,
         hold_time=0.22,
-        fade_in=0.05,
-        fade_out=0.05,
-        fade_curve="scurve",
+        opacity_fade_in=0.05,
+        opacity_fade_out=0.05,
+        opacity_fade_curve="scurve",
         follow_mode=FollowMode.AUTO_FOLLOW.value,
     )
     mw._cues = [grp, img1, img2, img3]
@@ -1099,8 +1099,8 @@ def test_countdown_start_clear_layers_and_fire_cue_order(qapp, tmp_path):
             media_type=MediaType.IMAGE,
             layer=1,
             hold_time=30.0,
-            fade_in=1.0,
-            fade_out=1.0,
+            opacity_fade_in=1.0,
+            opacity_fade_out=1.0,
             follow_mode=FollowMode.AUTO_FOLLOW.value,
         )
         bg_audio = Cue(

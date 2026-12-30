@@ -1154,3 +1154,243 @@ def test_chaos_external_screen_hot_unplug_dual_span_and_destroyed_qscreen(
     screens[:] = [primary]
     dm._on_screens_changed()
     assert len(screen_changes) == before_count + 1
+
+
+# =====================================================================
+# 6. V4-03 — Fault-Injection su except Exception & Rollback Atomico
+# =====================================================================
+
+
+def test_v4_03_live_player_stop_and_release_isolate_standby_on_primary_fault(
+    qapp, tmp_path: Path
+) -> None:
+    """A fault on primary deck during stop()/release_media() must still silence standby and reset state."""
+    media = tmp_path / "show.wav"
+    media.write_bytes(b"RIFF0000WAVEfmt ")
+
+    lp = LivePlayer()
+    try:
+        d0, _a0, d1, a1 = _attach_fake_decks(lp)
+        lp.load(str(media))
+        lp._active_deck = 1
+        lp._standby_ready = True
+        lp._standby_target_ms = 500
+        a1.vol = 0.9
+        d1.state = QMediaPlayer.PlaybackState.PlayingState
+        d1.setSource(QUrl.fromLocalFile(str(media)))
+
+        def _boom_stop() -> None:
+            raise RuntimeError("primary deck stop crashed")
+
+        d0.stop = _boom_stop  # type: ignore[method-assign]
+        lp.stop()
+        assert d1.state == QMediaPlayer.PlaybackState.StoppedState
+        assert a1.vol == 0.0
+        assert lp._active_deck == 0
+        assert lp._standby_ready is False
+        assert lp._standby_target_ms is None
+        assert lp._sections_cfg == []
+
+        def _boom_set_source(_url: QUrl) -> None:
+            raise RuntimeError("primary deck setSource crashed")
+
+        d0.setSource = _boom_set_source  # type: ignore[method-assign]
+        lp.release_media()
+        assert d1.source().isEmpty()
+        assert lp._file_path is None
+        assert lp._duration_sec == 0.0
+    finally:
+        # Restore harmless methods before shutdown
+        lp._player = _FakeDeck()
+        lp.shutdown()
+
+
+def test_v4_03_live_player_fade_out_fault_resets_flag_stops_and_calls_callback(
+    qapp, tmp_path: Path
+) -> None:
+    """If audio backend raises during fade_out(), _manual_fade_active resets, stop runs, and callback fires."""
+    media = tmp_path / "fade.wav"
+    media.write_bytes(b"RIFF0000WAVEfmt ")
+
+    lp = LivePlayer()
+    try:
+        _d0, a0, d1, _a1 = _attach_fake_decks(lp)
+        lp.load(str(media))
+        d1.state = QMediaPlayer.PlaybackState.PlayingState
+
+        def _boom_volume(_v: float) -> None:
+            raise RuntimeError("audio sink disconnected")
+
+        a0.setVolume = _boom_volume  # type: ignore[method-assign]
+        a0.vol = 0.0  # forces immediate path -> a0.setVolume(0.0) raises
+
+        called: list[bool] = []
+        lp.fade_out(0.2, stop_after=True, callback=lambda: called.append(True))
+
+        assert called == [True]
+        assert lp._manual_fade_active is False
+        assert d1.state == QMediaPlayer.PlaybackState.StoppedState
+    finally:
+        lp._audio = _FakeAudio()
+        lp.shutdown()
+
+
+def test_v4_03_live_and_test_player_play_fault_emits_error_occurred(
+    qapp, tmp_path: Path
+) -> None:
+    """Exceptions inside LivePlayer.play(), watchdog recovery, and TestPlayer.play() emit error_occurred."""
+    from engine.player_test import TestPlayer
+
+    media = tmp_path / "clip.wav"
+    media.write_bytes(b"RIFF0000WAVEfmt ")
+
+    lp = LivePlayer()
+    live_errors: list[str] = []
+    lp.signals.error_occurred.connect(live_errors.append)
+    try:
+        d0, _a0, _d1, _a1 = _attach_fake_decks(lp)
+        lp.load(str(media))
+
+        def _boom_play() -> None:
+            raise RuntimeError("audio backend refused play")
+
+        d0.play = _boom_play  # type: ignore[method-assign]
+        lp.play()
+        assert len(live_errors) == 1
+        assert "play failed" in live_errors[-1].lower()
+        assert lp._watchdog_armed is False
+        assert not lp._driver_timer.isActive()
+
+        # Watchdog recovery fault must also emit error_occurred instead of stalling silently
+        lp._watchdog_armed = True
+        lp._media_progressed = False
+        d0.status = QMediaPlayer.MediaStatus.LoadingMedia
+        lp._recover_stalled_load()
+        assert len(live_errors) == 2
+        assert "watchdog recovery failed" in live_errors[-1].lower()
+        assert lp._watchdog_armed is False
+    finally:
+        lp._player = _FakeDeck()
+        lp.shutdown()
+
+    tp = TestPlayer()
+    test_errors: list[str] = []
+    tp.signals.error_occurred.connect(test_errors.append)
+    try:
+        fake_tp = _FakeDeck()
+        fake_tp.play = lambda: (_ for _ in ()).throw(RuntimeError("preview backend failed"))  # type: ignore[method-assign]
+        tp._player = fake_tp
+        tp.play()
+        assert len(test_errors) == 1
+        assert "test play failed" in test_errors[-1].lower()
+        assert not tp._driver_timer.isActive()
+    finally:
+        tp._player = _FakeDeck()
+        tp.shutdown()
+
+
+def test_v4_03_panic_blackout_show_reset_and_layer_clear_isolate_faults(
+    qapp, tmp_path: Path
+) -> None:
+    """PANIC, BLACKOUT, show reset, and layer clear must isolate per-layer/subsystem faults."""
+    import main as blindcue_main
+    from ui.main_window import MainWindow
+
+    out_a = OutputWindow()
+    out_b = OutputWindow()
+    mw = MainWindow(out_a)
+
+    def _make_mock_player(fail_on: set[str] | None = None) -> MagicMock:
+        p = MagicMock()
+        p.signals = SimpleNamespace(
+            position_changed=MagicMock(connect=MagicMock()),
+            duration_changed=MagicMock(connect=MagicMock()),
+            section_changed=MagicMock(connect=MagicMock()),
+            eof_reached=MagicMock(connect=MagicMock()),
+            error_occurred=MagicMock(connect=MagicMock()),
+            loop_crossfade_started=MagicMock(connect=MagicMock()),
+        )
+        p.is_playing.return_value = False
+        p.is_paused.return_value = False
+        p.duration_seconds.return_value = 5.0
+        p.level_trim.return_value = 1.0
+        for meth in (fail_on or set()):
+            getattr(p, meth).side_effect = RuntimeError(f"injected fault in {meth}")
+        return p
+
+    p1 = _make_mock_player(fail_on={"stop", "fade_out", "release_media"})
+    p2 = _make_mock_player()
+    p3 = _make_mock_player()
+    live_players = {1: p1, 2: p2, 3: p3}
+
+    broken_cd = MagicMock()
+    broken_cd.emergency_stop.side_effect = RuntimeError("countdown stop fault")
+    broken_cd.is_active.return_value = True
+    for sig_name in (
+        "zero_triggered",
+        "start_triggered",
+        "status_changed",
+        "tick_sound_requested",
+        "zero_sound_requested",
+        "stop_sound_requested",
+        "overlay_changed",
+    ):
+        setattr(broken_cd, sig_name, MagicMock(connect=MagicMock()))
+
+    fake_dm = MagicMock()
+    fake_dm.is_dual_output_active.return_value = False
+    fake_dm.output_mode_changed = MagicMock(connect=MagicMock())
+
+    wired = blindcue_main.wire_live_controller(
+        main_win=mw,
+        output_win=out_a,
+        output_win_b=out_b,
+        live_players=live_players,
+        test_player=None,
+        device_mgr=fake_dm,
+        remote_mgr=None,
+        countdown_ctrl=broken_cd,
+        countdown_sfx=None,
+        sleep_inhibitor=None,
+        app=None,
+    )
+    live_state = wired["live_state"]
+    try:
+        audio = tmp_path / "a.wav"
+        audio.write_bytes(b"RIFF0000WAVEfmt ")
+        c1 = Cue(cue_id=1, name="L1", file_path=str(audio), media_type=MediaType.AUDIO, layer=1)
+        c2 = Cue(cue_id=2, name="L2", file_path=str(audio), media_type=MediaType.AUDIO, layer=2)
+        mw._cues = [c1, c2]
+
+        # 1. PANIC with failing countdown + failing L1 must still stop L2 & L3 and reset live_state
+        live_state.active_live_cues[1] = c1
+        live_state.active_live_cues[2] = c2
+        mw.panic_requested.emit()
+        assert live_state.active_live_cues == {}
+        assert p2.stop.called
+        assert p3.stop.called
+
+        # 2. BLACKOUT with failing countdown + failing L1 must still fade_out L2 & L3 and reset live_state
+        live_state.active_live_cues[1] = c1
+        live_state.active_live_cues[2] = c2
+        mw.blackout_requested.emit()
+        assert live_state.active_live_cues == {}
+        assert p2.fade_out.called
+        assert p3.fade_out.called
+
+        # 3. Show reset with failing countdown + failing L1 must still release L2 & L3
+        mw.show_reset_requested.emit()
+        assert p2.release_media.called
+        assert p3.release_media.called
+
+        # 4. Layer clear on L1 when p1.fade_out raises must roll back active_live_cues & fading_layers
+        live_state.active_live_cues[1] = c1
+        mw.layer_clear_requested.emit(1)
+        assert 1 not in live_state.active_live_cues
+        assert 1 not in live_state.fading_layers
+    finally:
+        wired["perform_shutdown"](from_about_to_quit=True)
+        out_a.force_close()
+        out_b.force_close()
+        mw.close()
+
