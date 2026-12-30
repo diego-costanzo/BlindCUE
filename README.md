@@ -5,12 +5,12 @@
 <h1 align="center">BlindCUE — Open-Source Audio/Video Cue Player for Live Shows</h1>
 
 <p align="center">
-  <b>An open-source QLab alternative for Linux, Windows and macOS.</b><br>
-  Cue-based playback for theatre, dance, concerts and live events: a separate director console and a clean stage output,<br>
-  three projection layers (six with dual projectors), LAN remote control (web + OSC). No cloud, no proprietary dependencies.<br>
-  <a href="https://diego-costanzo.github.io/BlindCUE/">Project Website</a> ·
+  <b>Free, open-source QLab alternative for Linux (Wayland), Windows 10/11 &amp; macOS.</b><br>
+  GPU audio/video cue player for theatre, dance, concerts &amp; live events: separate director console, dual independent projectors (6 layers),<br>
+  separate audio/opacity fades, stage countdown, keystone mapping &amp; LAN remote (Web + OSC). 100% offline, MIT licensed.<br>
+  <a href="https://diego-costanzo.github.io/BlindCUE/">Project Website (EN/IT/PL)</a> ·
   <a href="https://github.com/diego-costanzo/BlindCUE/releases">Releases &amp; Windows Installer</a> ·
-  <a href="docs/MANUAL.md">User Manual (IT)</a> ·
+  <a href="docs/MANUAL.md">User Manual</a> ·
   <a href="CONTRIBUTING.md">Contribute / Fork</a>
 </p>
 
@@ -58,7 +58,7 @@ not cover:
 
 ## Project status
 
-**Ready to use, still evolving.** The current version is `0.2.x`: the features
+**Ready to use, still evolving.** The current version is `0.3.x`: the features
 below are implemented and tested, but the project is young.
 
 **How it is built.** BlindCUE is developed by Diego Costanzo with AI pair
@@ -177,7 +177,7 @@ BlindCue vuole essere l'alternativa che mancava:
 
 ## Stato del progetto
 
-**Pronto per l'uso, in evoluzione.** La versione attuale è la `0.2.x`: le funzioni
+**Pronto per l'uso, in evoluzione.** La versione attuale è la `0.3.x`: le funzioni
 descritte qui sotto sono implementate e collaudate, ma il progetto è giovane e
 continua a cambiare.
 
@@ -191,7 +191,7 @@ Linux:
 
 | Verifica | Casi | Copre |
 |---|---|---|
-| `pytest tests/` | 844 | Macchina a stati, sezioni, envelope, persistenza, robustezza, integrazione, regressioni live, sicurezza, fuzzing, parità backend, collisioni multi-modulo, oracoli numerici/WYSIWYG, mutation guards, invarianti stateful, corpus media ostili |
+| `pytest tests/` | 849 | Macchina a stati, sezioni, envelope, persistenza, robustezza, integrazione, regressioni live, sicurezza, fuzzing, parità backend, collisioni multi-modulo, oracoli numerici/WYSIWYG, mutation guards, invarianti stateful, corpus media ostili |
 | suite funzionale | 49 | Rendering pixel-level, media reali, logica, gruppi, persistenza, doppia uscita |
 | sezioni live | 11 | Sezioni, skip, vamp, salti su playback audio e video reale |
 | gruppi live | 6 | STEP, SEQUENCE, SIMULTANEOUS, LOOP, RANDOM su media veri |

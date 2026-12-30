@@ -254,8 +254,8 @@ if vp.is_file():
     if m:
         print(m.group(1))
         raise SystemExit(0)
-print("0.2.1")
-' "${APP_DIR}/blindcue/version.py" 2>/dev/null || echo "0.2.1")"
+print("0.3.0")
+' "${APP_DIR}/blindcue/version.py" 2>/dev/null || echo "0.3.0")"
 
 cat > "${CONTENTS}/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
